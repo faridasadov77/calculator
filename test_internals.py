@@ -1,0 +1,56 @@
+"""Unit tests for the internal pipeline helpers (to_rpn / eval_rpn).
+
+The public entry point, evaluate_expression(), validates its input before the
+shunting-yard and RPN stages run, so these stages' defensive guards cannot be
+reached from the outside. They are still worth pinning: if the validator is
+ever loosened, they are the last line of defence before a malformed stack
+produces a wrong answer instead of an error.
+"""
+import pytest
+
+from calculator import Token, eval_rpn, to_rpn
+
+
+class TestToRpnGuards:
+    """Defensive branches in the shunting-yard conversion."""
+
+    def test_closing_paren_without_opening(self):
+        with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
+            to_rpn([Token('NUMBER', 1.0), Token('RPAREN', ')')])
+
+    def test_unclosed_paren_left_on_stack(self):
+        with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
+            to_rpn([Token('LPAREN', '('), Token('NUMBER', 1.0)])
+
+    def test_well_formed_tokens_convert(self):
+        tokens = [
+            Token('NUMBER', 2.0), Token('OPERATOR', '+'),
+            Token('NUMBER', 3.0), Token('OPERATOR', '*'),
+            Token('NUMBER', 4.0),
+        ]
+        assert to_rpn(tokens) == [2.0, 3.0, 4.0, '*', '+']
+
+
+class TestEvalRpnGuards:
+    """Defensive branches in the RPN stack machine."""
+
+    def test_unary_minus_with_empty_stack(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn(['u-'])
+
+    def test_function_with_empty_stack(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn(['sqrt'])
+
+    def test_binary_operator_with_one_operand(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn([5.0, '+'])
+
+    def test_leftover_operands_on_stack(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn([5.0, 3.0])
+
+    def test_well_formed_rpn_evaluates(self):
+        assert eval_rpn([2.0, 3.0, 4.0, '*', '+']) == 14.0
+        assert eval_rpn([5.0, 'u-']) == -5.0
+        assert eval_rpn([9.0, 'sqrt']) == 3.0

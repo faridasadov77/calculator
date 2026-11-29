@@ -2,7 +2,8 @@
 import math
 
 import pytest
-from calculator import Calculator, parse_number, evaluate_expression, Token
+
+from calculator import Calculator, evaluate_expression, parse_number
 
 
 class TestCalculator:
@@ -216,7 +217,7 @@ class TestEvaluateExpression:
         assert evaluate_expression("10 ** -1") == 0.1
         assert evaluate_expression("(-2) ** 3") == -8.0
 
-    def test_exponentiation_precedence(self):
+    def test_exponentiation_precedence_and_associativity(self):
         # ** has higher precedence than * and /
         assert evaluate_expression("2 * 3 ** 2") == 18.0  # 2 * (3**2) = 18
         assert evaluate_expression("2 ** 3 * 4") == 32.0  # (2**3) * 4 = 32
@@ -272,4 +273,3 @@ class TestEvaluateExpression:
         assert evaluate_expression("sin(pi/2) + cos(0)") == 2.0
         assert evaluate_expression("log(100) + ln(e)") == 3.0
         assert evaluate_expression("sqrt(2 ** 4)") == 4.0
-        assert evaluate_expression("2 ** 3 ** 2") == 512.0  # Right associative

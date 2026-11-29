@@ -1,6 +1,8 @@
 """Tests for strict syntax validation in calculator module."""
 import re
+
 import pytest
+
 from calculator import evaluate_expression
 
 
@@ -153,3 +155,40 @@ class TestStrictSyntax:
         
         with pytest.raises(ValueError, match="Doğal logaritma"):
             evaluate_expression("ln(0)")
+
+
+class TestValidationBranches:
+    """Cover each predecessor rule in the token validator directly.
+
+    These guard the `allowed_predecessors` table: a regression there would
+    otherwise let malformed input reach the RPN evaluator.
+    """
+
+    @pytest.mark.parametrize("expr", [
+        "5(3)",         # LPAREN directly after a number
+        "5 sqrt(4)",    # FUNCTION directly after a number
+        "()",           # RPAREN directly after LPAREN (no operand)
+        "5 pi",         # CONSTANT directly after a number
+        "pi(2)",        # LPAREN directly after a constant
+    ])
+    def test_token_after_operand_rejected(self, expr):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            evaluate_expression(expr)
+
+    @pytest.mark.parametrize("expr", [
+        "* 5",          # expression starts with a binary operator
+        "/ 5",
+        "** 2",
+        ") 5",          # expression starts with a closing parenthesis
+    ])
+    def test_invalid_first_token_rejected(self, expr):
+        with pytest.raises(ValueError):
+            evaluate_expression(expr)
+
+    def test_unary_minus_still_accepted_where_legal(self):
+        """UNARY_MINUS stays valid after start, operator, '(' and itself."""
+        assert evaluate_expression("-5") == -5.0
+        assert evaluate_expression("5 * -2") == -10.0
+        assert evaluate_expression("(-3)") == -3.0
+        assert evaluate_expression("--5") == 5.0
+        assert evaluate_expression("5 - -3") == 8.0

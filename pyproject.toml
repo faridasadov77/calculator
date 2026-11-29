@@ -1,0 +1,36 @@
+[tool.ruff]
+# Ruff's default formatter/source width.
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+# This pins the rule set the project is checked with, so `ruff check` gives the
+# same result on every machine instead of drifting with ruff's defaults:
+#   E4/E7/E9 pycodestyle (imports, statements, runtime errors)
+#   F         Pyflakes
+#   I         isort
+#   SIM       flake8-simplify
+#   TRY       tryceratops
+# E501 (line-too-long) is intentionally not enforced; the docstring-heavy
+# style keeps a few long lines and wrapping them is not worth the churn.
+select = ["E4", "E7", "E9", "F", "I", "SIM", "TRY"]
+
+# TRY003 wants error messages wrapped in dedicated exception classes. Here the
+# message *is* the user-facing output of the calculator (raised as ValueError
+# and printed by the CLI loop), so inline Turkish messages are intentional.
+# TRY004 (raise TypeError) is suppressed at its single call site in
+# calculator.py instead, where keeping one ValueError family is deliberate.
+ignore = ["TRY003"]
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-q"
+
+[tool.mypy]
+python_version = "3.11"
+files = [
+    "calculator.py",
+    "test_calculator.py",
+    "test_strict_syntax.py",
+    "test_internals.py",
+]

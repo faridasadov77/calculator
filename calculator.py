@@ -2,6 +2,7 @@
 
 import math
 from dataclasses import dataclass
+from typing import NoReturn
 
 
 @dataclass
@@ -67,7 +68,9 @@ def _check_power(a: float, b: float) -> float:
     except ZeroDivisionError:
         raise ValueError("Sıfır negatif bir üsse yükseltilemez") from None
     if isinstance(result, complex):
-        raise ValueError("Negatif sayının kesirli üssü tanımsızdır")
+        # ValueError (not TypeError) is deliberate: it keeps the calculator's
+        # whole error surface as one catchable family for the CLI loop.
+        raise ValueError("Negatif sayının kesirli üssü tanımsızdır")  # noqa: TRY004
     return result
 
 
@@ -163,46 +166,33 @@ def _validate_tokens(tokens: list[Token]) -> None:
     if depth != 0:
         raise ValueError("Eşleşmeyen parantez")
 
-    # Check that operands and operators alternate properly
-    for i in range(len(tokens)):
-        token = tokens[i]
-        
+    # Check that operands and operators alternate properly.
+    # Each token type lists the token types allowed immediately before it.
+    # UNARY_MINUS is listed for completeness: the tokenizer only emits it after
+    # the start of the expression, an operator, or '(', but keeping the entry
+    # means a future tokenizer change fails loudly instead of silently passing.
+    allowed_predecessors = {
+        'NUMBER': {'OPERATOR', 'LPAREN', 'UNARY_MINUS'},
+        'CONSTANT': {'OPERATOR', 'LPAREN', 'UNARY_MINUS'},
+        'FUNCTION': {'OPERATOR', 'LPAREN', 'UNARY_MINUS'},
+        'UNARY_MINUS': {'OPERATOR', 'LPAREN', 'UNARY_MINUS'},
+        'LPAREN': {'OPERATOR', 'LPAREN', 'UNARY_MINUS', 'FUNCTION'},
+        'OPERATOR': {'NUMBER', 'CONSTANT', 'RPAREN'},
+        'RPAREN': {'NUMBER', 'CONSTANT', 'RPAREN'},
+    }
+    valid_first = {'NUMBER', 'CONSTANT', 'UNARY_MINUS', 'LPAREN', 'FUNCTION'}
+
+    for i, token in enumerate(tokens):
         if i == 0:
-            # First token can be: NUMBER, CONSTANT, UNARY_MINUS, LPAREN, FUNCTION
-            if token.type not in ['NUMBER', 'CONSTANT', 'UNARY_MINUS', 'LPAREN', 'FUNCTION']:
+            if token.type not in valid_first:
                 raise ValueError("Geçersiz ifade")
-        else:
-            prev_token = tokens[i-1]
-            
-            # Current token can be: NUMBER, CONSTANT, UNARY_MINUS, LPAREN, FUNCTION, OPERATOR, RPAREN
-            if token.type == 'NUMBER':
-                # Previous must be: OPERATOR, LPAREN, UNARY_MINUS
-                if prev_token.type not in ['OPERATOR', 'LPAREN', 'UNARY_MINUS']:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'CONSTANT':
-                # Previous must be: OPERATOR, LPAREN, UNARY_MINUS
-                if prev_token.type not in ['OPERATOR', 'LPAREN', 'UNARY_MINUS']:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'UNARY_MINUS':
-                # Previous must be: OPERATOR, LPAREN, UNARY_MINUS, or start
-                if prev_token.type not in ['OPERATOR', 'LPAREN', 'UNARY_MINUS'] and i > 0:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'LPAREN':
-                # Previous must be: OPERATOR, LPAREN, UNARY_MINUS, FUNCTION
-                if prev_token.type not in ['OPERATOR', 'LPAREN', 'UNARY_MINUS', 'FUNCTION']:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'FUNCTION':
-                # Previous must be: OPERATOR, LPAREN, UNARY_MINUS
-                if prev_token.type not in ['OPERATOR', 'LPAREN', 'UNARY_MINUS']:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'OPERATOR':
-                # Previous must be: NUMBER, CONSTANT, RPAREN
-                if prev_token.type not in ['NUMBER', 'CONSTANT', 'RPAREN']:
-                    raise ValueError("Geçersiz ifade")
-            elif token.type == 'RPAREN':
-                # Previous must be: NUMBER, CONSTANT, RPAREN
-                if prev_token.type not in ['NUMBER', 'CONSTANT', 'RPAREN']:
-                    raise ValueError("Geçersiz ifade")
+            continue
+        if token.type not in allowed_predecessors:
+            # Unknown token types can only come from a hand-built token list;
+            # treat them as invalid rather than raising KeyError.
+            raise ValueError("Geçersiz ifade")
+        if tokens[i - 1].type not in allowed_predecessors[token.type]:
+            raise ValueError("Geçersiz ifade")
 
 
 # Operator and function dispatch dictionaries
@@ -224,19 +214,22 @@ FUNCTIONS = {
 }
 
 
-def _raise_sqrt_negative():
+# The three helpers below never return: they exist so a function can be used
+# as an expression (``math.sqrt(a) if a >= 0 else _raise_sqrt_negative()``)
+# without confusing the type checker about the result type.
+def _raise_sqrt_negative() -> NoReturn:
     raise ValueError("Karekök negatif sayı için tanımsızdır")
 
 
-def _raise_log_negative():
+def _raise_log_negative() -> NoReturn:
     raise ValueError("Logaritma sıfır veya negatif için tanımsızdır")
 
 
-def _raise_ln_negative():
+def _raise_ln_negative() -> NoReturn:
     raise ValueError("Doğal logaritma sıfır veya negatif için tanımsızdır")
 
 
-def to_rpn(tokens: list[Token]) -> list:
+def to_rpn(tokens: list[Token]) -> list[str | float]:
     """Convert tokens to Reverse Polish Notation using Shunting Yard algorithm."""
     output = []
     operators: list[str] = []
@@ -270,12 +263,15 @@ def to_rpn(tokens: list[Token]) -> list:
         elif token.type == 'OPERATOR':
             # '**' is right-associative: pop only strictly higher precedence.
             # Other operators are left-associative: also pop equal precedence.
+            # `token.value` is str | float, so narrow it once to a str.
+            op = str(token.value)
+            op_precedence = precedence.get(op, 0)
             while (operators and operators[-1] != '(' and
-                   (precedence.get(operators[-1], 0) > precedence.get(token.value, 0) or
-                    (token.value != '**' and
-                     precedence.get(operators[-1], 0) == precedence.get(token.value, 0)))):
+                   (precedence.get(operators[-1], 0) > op_precedence or
+                    (op != '**' and
+                     precedence.get(operators[-1], 0) == op_precedence))):
                 output.append(operators.pop())
-            operators.append(str(token.value))
+            operators.append(op)
     
     while operators:
         if operators[-1] in '()':

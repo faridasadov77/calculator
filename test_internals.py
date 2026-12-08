@@ -6,9 +6,12 @@ reached from the outside. They are still worth pinning: if the validator is
 ever loosened, they are the last line of defence before a malformed stack
 produces a wrong answer instead of an error.
 """
+
+from typing import cast
+
 import pytest
 
-from calculator import Token, TokenType, eval_rpn, to_rpn
+from calculator import Token, TokenType, _validate_tokens, eval_rpn, to_rpn
 
 
 class TestToRpnGuards:
@@ -16,19 +19,34 @@ class TestToRpnGuards:
 
     def test_closing_paren_without_opening(self):
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
-            to_rpn([Token(TokenType.NUMBER, 1.0), Token(TokenType.RPAREN, ')')])
+            to_rpn([Token(TokenType.NUMBER, 1.0), Token(TokenType.RPAREN, ")")])
 
     def test_unclosed_paren_left_on_stack(self):
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
-            to_rpn([Token(TokenType.LPAREN, '('), Token(TokenType.NUMBER, 1.0)])
+            to_rpn([Token(TokenType.LPAREN, "("), Token(TokenType.NUMBER, 1.0)])
+
+    def test_empty_token_sequence_is_rejected(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            _validate_tokens([])
+
+    def test_unknown_token_type_is_rejected(self):
+        unknown_type = cast(TokenType, "UNKNOWN")
+        tokens = [
+            Token(TokenType.NUMBER, 1.0),
+            Token(unknown_type, "?"),
+        ]
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            _validate_tokens(tokens)
 
     def test_well_formed_tokens_convert(self):
         tokens = [
-            Token(TokenType.NUMBER, 2.0), Token(TokenType.OPERATOR, '+'),
-            Token(TokenType.NUMBER, 3.0), Token(TokenType.OPERATOR, '*'),
+            Token(TokenType.NUMBER, 2.0),
+            Token(TokenType.OPERATOR, "+"),
+            Token(TokenType.NUMBER, 3.0),
+            Token(TokenType.OPERATOR, "*"),
             Token(TokenType.NUMBER, 4.0),
         ]
-        assert to_rpn(tokens) == [2.0, 3.0, 4.0, '*', '+']
+        assert to_rpn(tokens) == [2.0, 3.0, 4.0, "*", "+"]
 
 
 class TestEvalRpnGuards:
@@ -36,21 +54,30 @@ class TestEvalRpnGuards:
 
     def test_unary_minus_with_empty_stack(self):
         with pytest.raises(ValueError, match="Geçersiz ifade"):
-            eval_rpn(['u-'])
+            eval_rpn(["u-"])
 
     def test_function_with_empty_stack(self):
         with pytest.raises(ValueError, match="Geçersiz ifade"):
-            eval_rpn(['sqrt'])
+            eval_rpn(["sqrt"])
 
     def test_binary_operator_with_one_operand(self):
         with pytest.raises(ValueError, match="Geçersiz ifade"):
-            eval_rpn([5.0, '+'])
+            eval_rpn([5.0, "+"])
+
+    def test_unknown_operator_is_rejected(self):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn([5.0, 3.0, "^"])
+
+    def test_non_string_rpn_token_is_rejected(self):
+        invalid_rpn = cast(list[str | float], [object()])
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn(invalid_rpn)
 
     def test_leftover_operands_on_stack(self):
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([5.0, 3.0])
 
     def test_well_formed_rpn_evaluates(self):
-        assert eval_rpn([2.0, 3.0, 4.0, '*', '+']) == 14.0
-        assert eval_rpn([5.0, 'u-']) == -5.0
-        assert eval_rpn([9.0, 'sqrt']) == 3.0
+        assert eval_rpn([2.0, 3.0, 4.0, "*", "+"]) == 14.0
+        assert eval_rpn([5.0, "u-"]) == -5.0
+        assert eval_rpn([9.0, "sqrt"]) == 3.0

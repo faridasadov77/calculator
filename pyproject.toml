@@ -1,11 +1,35 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "faridasadov-expression-calculator"
+version = "0.1.0"
+description = "A small expression calculator with a Turkish-language CLI."
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+calculator = "calculator:main"
+
+[project.optional-dependencies]
+dev = [
+    "mypy>=1.10",
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "ruff>=0.5",
+]
+
+[tool.setuptools]
+py-modules = ["calculator"]
+
 [tool.ruff]
 # Ruff's default formatter/source width.
 line-length = 88
-target-version = "py311"
+target-version = "py310"
 
 [tool.ruff.lint]
-# This pins the rule set the project is checked with, so `ruff check` gives the
-# same result on every machine instead of drifting with ruff's defaults:
+# Keep the checked rule set explicit instead of relying on Ruff's changing defaults:
 #   E4/E7/E9 pycodestyle (imports, statements, runtime errors)
 #   F         Pyflakes
 #   I         isort
@@ -16,10 +40,8 @@ target-version = "py311"
 select = ["E4", "E7", "E9", "F", "I", "SIM", "TRY"]
 
 # TRY003 wants error messages wrapped in dedicated exception classes. Here the
-# message *is* the user-facing output of the calculator (raised as ValueError
-# and printed by the CLI loop), so inline Turkish messages are intentional.
-# TRY004 (raise TypeError) is suppressed at its single call site in
-# calculator.py instead, where keeping one ValueError family is deliberate.
+# message is the user-facing output of the calculator, so inline Turkish messages
+# are intentional. TRY004 is suppressed at deliberate ValueError call sites.
 ignore = ["TRY003"]
 
 [tool.pytest.ini_options]
@@ -27,7 +49,7 @@ testpaths = ["."]
 addopts = "-q"
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.10"
 files = [
     "calculator.py",
     "test_calculator.py",

@@ -1,5 +1,8 @@
 # Code review — `faridasadov77/calculator`
 
+> **Historical snapshot.** This report describes revision `1df5616`; follow-up changes have
+> addressed some findings. Do not treat the findings below as a current status report.
+
 Reviewed at `main` = `1df5616` (repo is a single squashed commit; PRs #1–#3 merged, no open
 issues/PRs, **no license**, 159 KB, 7 tracked files, 949 lines of Python).
 

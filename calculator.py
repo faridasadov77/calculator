@@ -21,6 +21,7 @@ class TokenType(str, Enum):
 @dataclass
 class Token:
     """Represents a token in the expression."""
+
     type: TokenType
     value: str | float
 
@@ -48,17 +49,17 @@ def parse_number(s: str) -> float:
     s = s.strip()
     if not s:
         raise ValueError("Boş sayı girişi")
-    
+
     try:
         value = float(s)
     except ValueError:
         raise ValueError(f"Geçersiz sayı formatı: '{s}'")
-    
+
     if math.isnan(value):
         raise ValueError("NaN (Not a Number) geçersizdir")
     if math.isinf(value):
         raise ValueError("Sonsuz değer geçersizdir")
-    
+
     return value
 
 
@@ -71,11 +72,11 @@ def _checked(value: float) -> float:
 
 def _check_power(a: float, b: float) -> float:
     """Raise ValueError if a ** b would overflow, be complex, or divide by zero.
-    
+
     Returns the validated result if successful.
     """
     try:
-        result = a ** b
+        result = a**b
     except OverflowError:
         raise ValueError("Sonuç çok büyük (taşma)") from None
     except ZeroDivisionError:
@@ -84,7 +85,7 @@ def _check_power(a: float, b: float) -> float:
         # ValueError (not TypeError) is deliberate: it keeps the calculator's
         # whole error surface as one catchable family for the CLI loop.
         raise ValueError("Negatif sayının kesirli üssü tanımsızdır")  # noqa: TRY004
-    return result
+    return _checked(result)
 
 
 def tokenize(expr: str) -> list[Token]:
@@ -92,45 +93,50 @@ def tokenize(expr: str) -> list[Token]:
     tokens = []
     i = 0
     expr = expr.strip()
-    
+
     while i < len(expr):
         ch = expr[i]
-        
+
         if ch.isspace():
             i += 1
             continue
-        
-        if ch == '*' and i + 1 < len(expr) and expr[i + 1] == '*':
+
+        if ch == "*" and i + 1 < len(expr) and expr[i + 1] == "*":
             # Exponentiation operator ** (must be checked before single-char operators)
-            tokens.append(Token(TokenType.OPERATOR, '**'))
+            tokens.append(Token(TokenType.OPERATOR, "**"))
             i += 2
-        elif ch in '+-*/()':
+        elif ch in "+-*/()":
             # Handle unary minus (negative numbers)
             # Unary minus occurs after: start of expression, an operator, opening parenthesis, or another unary minus
-            if ch == '-' and (i == 0 or not tokens or tokens[-1].type in (TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS)):
+            if ch == "-" and (
+                i == 0
+                or not tokens
+                or tokens[-1].type
+                in (TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS)
+            ):
                 # This is a unary minus
                 tokens.append(Token(TokenType.UNARY_MINUS, ch))
                 i += 1
             else:
-                if ch == '(':
+                if ch == "(":
                     tokens.append(Token(TokenType.LPAREN, ch))
-                elif ch == ')':
+                elif ch == ")":
                     tokens.append(Token(TokenType.RPAREN, ch))
                 else:
                     tokens.append(Token(TokenType.OPERATOR, ch))
                 i += 1
-        elif '0' <= ch <= '9' or ch == '.':
+        elif "0" <= ch <= "9" or ch == ".":
             j = i
-            while j < len(expr) and ('0' <= expr[j] <= '9' or expr[j] == '.'):
+            while j < len(expr) and ("0" <= expr[j] <= "9" or expr[j] == "."):
                 j += 1
             # Optional exponent (1e5, 2.5E-3). Only consumed when digits follow,
             # so "2 * e" and "2e" keep treating 'e' as Euler's constant.
-            if j < len(expr) and expr[j] in 'eE':
+            if j < len(expr) and expr[j] in "eE":
                 k = j + 1
-                if k < len(expr) and expr[k] in '+-':
+                if k < len(expr) and expr[k] in "+-":
                     k += 1
-                if k < len(expr) and '0' <= expr[k] <= '9':
-                    while k < len(expr) and '0' <= expr[k] <= '9':
+                if k < len(expr) and "0" <= expr[k] <= "9":
+                    while k < len(expr) and "0" <= expr[k] <= "9":
                         k += 1
                     j = k
             num_str = expr[i:j]
@@ -141,29 +147,34 @@ def tokenize(expr: str) -> list[Token]:
             j = i
             while j < len(expr) and expr[j].isalpha():
                 j += 1
-            word = expr[i:j].replace('İ', 'i').lower()
-            if word in ('sqrt', 'sin', 'cos', 'tan', 'log', 'ln'):
+            word = expr[i:j].replace("İ", "i").lower()
+            if word in ("sqrt", "sin", "cos", "tan", "log", "ln"):
                 tokens.append(Token(TokenType.FUNCTION, word))
-            elif word in ('pi', 'e'):
+            elif word in ("pi", "e"):
                 tokens.append(Token(TokenType.CONSTANT, word))
             else:
                 raise ValueError(f"Bilinmeyen fonksiyon veya sabit: '{word}'")
             i = j
         else:
             raise ValueError(f"Geçersiz karakter: '{ch}'")
-    
+
     return tokens
 
 
 def _validate_tokens(tokens: list[Token]) -> None:
     """Validate token sequence to ensure proper alternation between operands and operators.
-    
+
     Functions must be called with parentheses (e.g., sqrt(25) not sqrt 25).
     Operands and operators must alternate properly.
     """
+    if not tokens:
+        raise ValueError("Geçersiz ifade")
+
     # A function name must be immediately followed by '('.
     for i, token in enumerate(tokens):
-        if token.type == TokenType.FUNCTION and (i + 1 >= len(tokens) or tokens[i + 1].type != TokenType.LPAREN):
+        if token.type == TokenType.FUNCTION and (
+            i + 1 >= len(tokens) or tokens[i + 1].type != TokenType.LPAREN
+        ):
             raise ValueError(f"'{token.value}' fonksiyonundan sonra '(' gerekir")
 
     # Check parenthesis balance up front, so a stray ')' (e.g. ")5 + 3(")
@@ -186,14 +197,37 @@ def _validate_tokens(tokens: list[Token]) -> None:
     # means a future tokenizer change fails loudly instead of silently passing.
     allowed_predecessors = {
         TokenType.NUMBER: {TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS},
-        TokenType.CONSTANT: {TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS},
-        TokenType.FUNCTION: {TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS},
-        TokenType.UNARY_MINUS: {TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS},
-        TokenType.LPAREN: {TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS, TokenType.FUNCTION},
+        TokenType.CONSTANT: {
+            TokenType.OPERATOR,
+            TokenType.LPAREN,
+            TokenType.UNARY_MINUS,
+        },
+        TokenType.FUNCTION: {
+            TokenType.OPERATOR,
+            TokenType.LPAREN,
+            TokenType.UNARY_MINUS,
+        },
+        TokenType.UNARY_MINUS: {
+            TokenType.OPERATOR,
+            TokenType.LPAREN,
+            TokenType.UNARY_MINUS,
+        },
+        TokenType.LPAREN: {
+            TokenType.OPERATOR,
+            TokenType.LPAREN,
+            TokenType.UNARY_MINUS,
+            TokenType.FUNCTION,
+        },
         TokenType.OPERATOR: {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN},
         TokenType.RPAREN: {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN},
     }
-    valid_first = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.UNARY_MINUS, TokenType.LPAREN, TokenType.FUNCTION}
+    valid_first = {
+        TokenType.NUMBER,
+        TokenType.CONSTANT,
+        TokenType.UNARY_MINUS,
+        TokenType.LPAREN,
+        TokenType.FUNCTION,
+    }
 
     for i, token in enumerate(tokens):
         if i == 0:
@@ -207,23 +241,27 @@ def _validate_tokens(tokens: list[Token]) -> None:
         if tokens[i - 1].type not in allowed_predecessors[token.type]:
             raise ValueError("Geçersiz ifade")
 
+    valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
+    if tokens[-1].type not in valid_last:
+        raise ValueError("Eksik operand")
+
 
 # Operator and function dispatch dictionaries
 OPERATORS = {
-    '+': lambda a, b: _checked(Calculator().add(a, b)),
-    '-': lambda a, b: _checked(Calculator().subtract(a, b)),
-    '*': lambda a, b: _checked(Calculator().multiply(a, b)),
-    '/': lambda a, b: _checked(Calculator().divide(a, b)),
-    '**': lambda a, b: _check_power(a, b)
+    "+": lambda a, b: _checked(Calculator().add(a, b)),
+    "-": lambda a, b: _checked(Calculator().subtract(a, b)),
+    "*": lambda a, b: _checked(Calculator().multiply(a, b)),
+    "/": lambda a, b: _checked(Calculator().divide(a, b)),
+    "**": lambda a, b: _check_power(a, b),
 }
 
 FUNCTIONS = {
-    'sqrt': lambda a: math.sqrt(a) if a >= 0 else _raise_sqrt_negative(),
-    'sin': lambda a: math.sin(a),
-    'cos': lambda a: math.cos(a),
-    'tan': lambda a: math.tan(a),
-    'log': lambda a: math.log10(a) if a > 0 else _raise_log_negative(),
-    'ln': lambda a: math.log(a) if a > 0 else _raise_ln_negative()
+    "sqrt": lambda a: math.sqrt(a) if a >= 0 else _raise_sqrt_negative(),
+    "sin": lambda a: math.sin(a),
+    "cos": lambda a: math.cos(a),
+    "tan": lambda a: math.tan(a),
+    "log": lambda a: math.log10(a) if a > 0 else _raise_log_negative(),
+    "ln": lambda a: math.log(a) if a > 0 else _raise_ln_negative(),
 }
 
 
@@ -246,24 +284,31 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
     """Convert tokens to Reverse Polish Notation using Shunting Yard algorithm."""
     output = []
     operators: list[str] = []
-    
-    precedence = {'+': 1, '-': 1, '*': 2, '/': 2, 'u-': 3, '**': 4}  # ** has highest precedence
-    
+
+    precedence = {
+        "+": 1,
+        "-": 1,
+        "*": 2,
+        "/": 2,
+        "u-": 3,
+        "**": 4,
+    }  # ** has highest precedence
+
     for token in tokens:
         if token.type == TokenType.NUMBER:
             output.append(token.value)
         elif token.type == TokenType.CONSTANT:
-            if token.value == 'pi':
+            if token.value == "pi":
                 output.append(math.pi)
-            elif token.value == 'e':
+            elif token.value == "e":
                 output.append(math.e)
         elif token.type == TokenType.UNARY_MINUS:
             # Unary minus has lower precedence than ** (standard math convention)
-            operators.append('u-')  # Use 'u-' to distinguish from binary '-'
+            operators.append("u-")  # Use 'u-' to distinguish from binary '-'
         elif token.type == TokenType.LPAREN:
             operators.append(str(token.value))
         elif token.type == TokenType.RPAREN:
-            while operators and operators[-1] != '(':
+            while operators and operators[-1] != "(":
                 output.append(operators.pop())
             if not operators:
                 raise ValueError("Eşleşmeyen parantez")
@@ -279,58 +324,67 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
             # `token.value` is str | float, so narrow it once to a str.
             op = str(token.value)
             op_precedence = precedence.get(op, 0)
-            while (operators and operators[-1] != '(' and
-                   (precedence.get(operators[-1], 0) > op_precedence or
-                    (op != '**' and
-                     precedence.get(operators[-1], 0) == op_precedence))):
+            while (
+                operators
+                and operators[-1] != "("
+                and (
+                    precedence.get(operators[-1], 0) > op_precedence
+                    or (
+                        op != "**" and precedence.get(operators[-1], 0) == op_precedence
+                    )
+                )
+            ):
                 output.append(operators.pop())
             operators.append(op)
-    
+
     while operators:
-        if operators[-1] in ('(', ')'):
+        if operators[-1] in ("(", ")"):
             raise ValueError("Eşleşmeyen parantez")
         output.append(operators.pop())
-    
+
     return output
 
 
-def eval_rpn(rpn: list) -> float:
+def eval_rpn(rpn: list[str | float]) -> float:
     """Evaluate Reverse Polish Notation expression."""
-    stack = []
-    
+    stack: list[float] = []
+
     for token in rpn:
         if isinstance(token, float):
             stack.append(token)
+        elif not isinstance(token, str):
+            raise ValueError("Geçersiz ifade")  # noqa: TRY004
+        elif token == "u-":
+            # Unary minus - only one operand needed
+            if len(stack) < 1:
+                raise ValueError("Geçersiz ifade")
+            a = stack.pop()
+            stack.append(-a)
+        elif token in FUNCTIONS:
+            # Functions - one operand
+            if len(stack) < 1:
+                raise ValueError("Geçersiz ifade")
+            a = stack.pop()
+            stack.append(FUNCTIONS[token](a))
+        elif token in OPERATORS:
+            # Binary operators - need two operands
+            if len(stack) < 2:
+                raise ValueError("Geçersiz ifade")
+            b = stack.pop()
+            a = stack.pop()
+            stack.append(OPERATORS[token](a, b))
         else:
-            if token == 'u-':
-                # Unary minus - only one operand needed
-                if len(stack) < 1:
-                    raise ValueError("Geçersiz ifade")
-                a = stack.pop()
-                stack.append(-a)
-            elif token in FUNCTIONS:
-                # Functions - one operand
-                if len(stack) < 1:
-                    raise ValueError("Geçersiz ifade")
-                a = stack.pop()
-                stack.append(FUNCTIONS[token](a))
-            else:
-                # Binary operators - need two operands
-                if len(stack) < 2:
-                    raise ValueError("Geçersiz ifade")
-                b = stack.pop()
-                a = stack.pop()
-                stack.append(OPERATORS[token](a, b))
-    
+            raise ValueError("Geçersiz ifade")
+
     if len(stack) != 1:
         raise ValueError("Geçersiz ifade")
-    
+
     return stack[0]
 
 
 def evaluate_expression(expr: str) -> float:
     """Evaluate a full mathematical expression with operator precedence.
-    
+
     Supports:
     - Basic operations: +, -, *, /
     - Operator precedence: * and / before + and -
@@ -348,20 +402,20 @@ def evaluate_expression(expr: str) -> float:
     """
     if not expr or not expr.strip():
         raise ValueError("Boş ifade girilemez.")
-    
+
     tokens = tokenize(expr)
-    
+
     # Validate token sequence for strict syntax
     _validate_tokens(tokens)
-    
+
     # Convert to RPN
     rpn = to_rpn(tokens)
-    
+
     # Evaluate RPN
     return eval_rpn(rpn)
 
 
-def main():
+def main() -> None:
     print("Hesap Makinesi")
     print("İşlemler: +, -, *, /, ** (üs alma)")
     print("Fonksiyonlar: sqrt, sin, cos, tan, log, ln")
@@ -373,10 +427,14 @@ def main():
     while True:
         try:
             expr = input("\nİşlem girin (örn: 5 + 3): ")
-            if expr.strip().lower() == 'q':
+            if expr.strip().lower() == "q":
                 break
+            if not expr.strip():
+                continue
 
             result = evaluate_expression(expr)
+            if result == 0:
+                result = 0.0
             print(f"Sonuç: {result:.15g}")
 
         except (ValueError, ArithmeticError) as e:
@@ -392,4 +450,3 @@ def main():
 
 if __name__ == "__main__":
     main()
- 

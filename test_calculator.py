@@ -243,6 +243,19 @@ class TestEvaluateExpression:
         assert evaluate_expression("sin(pi/2)") == pytest.approx(1.0)
         assert evaluate_expression("cos(pi)") == pytest.approx(-1.0)
 
+    @pytest.mark.parametrize("expression", ["SİN(1)", "Sİn(1)", "SIN(1)", "sin(1)"])
+    def test_sin_case_variants(self, expression):
+        assert evaluate_expression(expression) == pytest.approx(math.sin(1))
+
+    @pytest.mark.parametrize("expression", ["Pİ", "pİ", "PI", "pi"])
+    def test_pi_case_variants(self, expression):
+        assert evaluate_expression(expression) == pytest.approx(math.pi)
+
+    def test_turkish_uppercase_in_expression(self):
+        assert evaluate_expression("SİN(Pİ/2)") == pytest.approx(1.0)
+        with pytest.raises(ValueError):
+            evaluate_expression("SİNEX(1)")
+
     def test_log_functions(self):
         assert evaluate_expression("log(100)") == 2.0
         assert evaluate_expression("log(10)") == 1.0

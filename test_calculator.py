@@ -1,4 +1,5 @@
 """Tests for calculator module."""
+
 import math
 
 import pytest
@@ -104,6 +105,60 @@ class TestEvaluateExpression:
         assert "Sonuç: 14\n" in output
         assert "Sonuç: 0.3\n" in output
         assert "0.30000000000000004" not in output
+
+    def test_cli_skips_blank_input(self, monkeypatch, capsys):
+        expressions = iter(("   ", "2 + 3", "q"))
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+
+        main()
+
+        output = capsys.readouterr().out
+        assert "Hata:" not in output
+        assert "Sonuç: 5\n" in output
+
+    def test_cli_displays_negative_zero_as_zero(self, monkeypatch, capsys):
+        expressions = iter(("-0", "0 / -1", "q"))
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+
+        main()
+
+        output = capsys.readouterr().out
+        assert output.count("Sonuç: 0\n") == 2
+        assert "Sonuç: -0\n" not in output
+
+    def test_cli_reports_invalid_input_and_continues(self, monkeypatch, capsys):
+        expressions = iter(("?", "q"))
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+
+        main()
+
+        output = capsys.readouterr().out
+        assert "Hata: Geçersiz karakter: '?'" in output
+        assert "Güle güle!" in output
+
+    def test_cli_handles_keyboard_interrupt(self, monkeypatch, capsys):
+        def interrupt(_prompt):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr("builtins.input", interrupt)
+
+        main()
+
+        output = capsys.readouterr().out
+        assert "Çıkılıyor..." in output
+        assert "Güle güle!" in output
+
+    def test_cli_handles_eof(self, monkeypatch, capsys):
+        def eof(_prompt):
+            raise EOFError
+
+        monkeypatch.setattr("builtins.input", eof)
+
+        main()
+
+        output = capsys.readouterr().out
+        assert "Çıkılıyor..." not in output
+        assert "Güle güle!" in output
 
     def test_basic_operations(self):
         assert evaluate_expression("5 + 3") == 8.0
@@ -238,7 +293,9 @@ class TestEvaluateExpression:
         assert evaluate_expression("2 * 3 ** 2") == 18.0  # 2 * (3**2) = 18
         assert evaluate_expression("2 ** 3 * 4") == 32.0  # (2**3) * 4 = 32
         assert evaluate_expression("2 + 3 ** 2") == 11.0  # 2 + (3**2) = 11
-        assert evaluate_expression("2 ** 3 ** 2") == 512.0  # Right-associative: 2 ** (3**2) = 2**9 = 512
+        assert (
+            evaluate_expression("2 ** 3 ** 2") == 512.0
+        )  # Right-associative: 2 ** (3**2) = 2**9 = 512
 
     def test_sqrt(self):
         assert evaluate_expression("sqrt(25)") == 5.0
@@ -294,7 +351,7 @@ class TestEvaluateExpression:
         assert evaluate_expression("pi") == pytest.approx(math.pi)
         assert evaluate_expression("e") == pytest.approx(math.e)
         assert evaluate_expression("2 * pi") == pytest.approx(2 * math.pi)
-        assert evaluate_expression("e ** 2") == pytest.approx(math.e ** 2)
+        assert evaluate_expression("e ** 2") == pytest.approx(math.e**2)
 
     def test_complex_expressions_with_new_features(self):
         assert evaluate_expression("sqrt(25) + 3 * 2") == 11.0

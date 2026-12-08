@@ -128,7 +128,7 @@ def tokenize(expr: str) -> list[Token]:
             j = i
             while j < len(expr) and expr[j].isalpha():
                 j += 1
-            word = expr[i:j].lower()
+            word = expr[i:j].replace('İ', 'i').lower()
             if word in ('sqrt', 'sin', 'cos', 'tan', 'log', 'ln'):
                 tokens.append(Token('FUNCTION', word))
             elif word in ('pi', 'e'):

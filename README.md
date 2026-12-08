@@ -95,3 +95,11 @@ and formatting check on Python 3.10 and 3.11.
   floating-point artifacts such as `0.30000000000000004`. Negative zero is
   displayed as `0`. Trig results are not rounded or snapped to exact values:
   `sin(pi)` still displays a tiny nonzero value.
+
+## License
+
+This project is dedicated to the public domain under the [CC0 1.0 Universal
+license](LICENSE). To the extent permitted by law, you may copy, modify,
+distribute, and use this work, including for commercial purposes, without
+asking permission. Where a public-domain dedication is not legally effective,
+CC0 provides a broad license as a fallback.

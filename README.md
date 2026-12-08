@@ -34,10 +34,12 @@ Sonuç: 14
 | `+`, `-`, `*`, `/` with precedence | `2 + 3 * 4` | `14` |
 | Parentheses | `(5 + 3) * 2 ** 2` | `32` |
 | Exponentiation `**` (right-associative) | `2 ** 3 ** 2` | `512` |
+| `^` as an alias for `**` | `2 ^ 3` | `8` |
 | Unary minus (binds looser than `**`) | `-2 ** 2` | `-4` |
 | Functions: `sqrt`, `sin`, `cos`, `tan`, `log` (base 10), `ln` | `sqrt(25) + log(100)` | `7` |
 | Constants: `pi`, `e` | `sin(pi / 2)` | `1` |
 | Scientific notation | `2.5e-3` | `0.0025` |
+| Decimal comma between digits | `2,5 + 1` | `3.5` |
 | Flexible spacing | `(5+3)*2` | `16` |
 
 Functions must be called with parentheses: `sqrt(25)`, not `sqrt 25`.
@@ -73,14 +75,16 @@ and formatting check on Python 3.10 and 3.11.
 
 | File | Covers |
 | --- | --- |
-| `test_calculator.py` | `Calculator`, `parse_number`, expression evaluation and CLI behavior |
+| `test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
 | `test_strict_syntax.py` | syntax validation and error messages |
 | `test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
+| `test_oracle.py` | differential tests against CPython's `eval` as an oracle |
 
 ## Known limitations
 
-- The division-by-zero message is currently the English string
-  `Cannot divide by zero`; tests assert on it.
+- The decimal comma must sit directly between digits: `2,5` works, but
+  `2 , 5` is rejected. There are no thousand separators — `1,000` and `1.000`
+  both parse as `1`.
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
   rejected.

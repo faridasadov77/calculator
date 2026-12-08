@@ -4,42 +4,7 @@ import math
 
 import pytest
 
-from calculator import Calculator, evaluate_expression, main, parse_number
-
-
-class TestCalculator:
-    """Test cases for Calculator class."""
-
-    def setup_method(self):
-        self.calc = Calculator()
-
-    def test_add(self):
-        assert self.calc.add(2, 3) == 5
-        assert self.calc.add(-1, 1) == 0
-        assert self.calc.add(0, 0) == 0
-        assert self.calc.add(1.5, 2.5) == 4.0
-
-    def test_subtract(self):
-        assert self.calc.subtract(5, 3) == 2
-        assert self.calc.subtract(0, 5) == -5
-        assert self.calc.subtract(-2, -3) == 1
-        assert self.calc.subtract(3.5, 1.2) == 2.3
-
-    def test_multiply(self):
-        assert self.calc.multiply(3, 4) == 12
-        assert self.calc.multiply(-2, 3) == -6
-        assert self.calc.multiply(0, 100) == 0
-        assert self.calc.multiply(1.5, 2) == 3.0
-
-    def test_divide(self):
-        assert self.calc.divide(10, 2) == 5
-        assert self.calc.divide(7, 2) == 3.5
-        assert self.calc.divide(-6, 2) == -3
-        assert self.calc.divide(0, 5) == 0
-
-    def test_divide_by_zero(self):
-        with pytest.raises(ValueError, match="Cannot divide by zero"):
-            self.calc.divide(5, 0)
+from calculator import evaluate_expression, main, parse_number
 
 
 class TestParseNumber:
@@ -228,8 +193,6 @@ class TestEvaluateExpression:
     def test_invalid_format(self):
         with pytest.raises(ValueError, match="Geçersiz karakter"):
             evaluate_expression("5 % 3")
-        with pytest.raises(ValueError, match="Geçersiz karakter"):
-            evaluate_expression("5 ^ 3")
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
             evaluate_expression("(5 + 3")
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
@@ -257,8 +220,34 @@ class TestEvaluateExpression:
             evaluate_expression("1" + "0" * 400)
 
     def test_divide_by_zero(self):
-        with pytest.raises(ValueError, match="Cannot divide by zero"):
+        with pytest.raises(ValueError, match="Sıfıra bölme"):
             evaluate_expression("5 / 0")
+
+    def test_caret_exponent_alias(self):
+        # '^' is an alias for '**': same precedence, same associativity.
+        assert evaluate_expression("2 ^ 3") == 8.0
+        assert evaluate_expression("2 ^ 3 ^ 2") == 512.0  # right-associative
+        assert evaluate_expression("2 + 3 ^ 2") == 11.0  # binds tighter than +
+        assert evaluate_expression("2 * 3 ^ 2") == 18.0
+        assert evaluate_expression("-2 ^ 2") == -4.0  # like -2 ** 2
+        assert evaluate_expression("(2 + 1) ^ 2") == 9.0
+
+    def test_decimal_comma(self):
+        # A comma directly between digits is a decimal separator.
+        assert evaluate_expression("2,5") == 2.5
+        assert evaluate_expression("2,5 + 1") == 3.5
+        assert evaluate_expression("(2,5 + 1,5) * 2") == 8.0
+        assert evaluate_expression("2,5e-1") == 0.25
+
+    def test_decimal_comma_must_touch_digits(self):
+        # A spaced or trailing comma is still an invalid character...
+        with pytest.raises(ValueError, match="Geçersiz karakter"):
+            evaluate_expression("2 ,5")
+        with pytest.raises(ValueError, match="Geçersiz karakter"):
+            evaluate_expression("5,")
+        # ...and repeated commas do not form a number.
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            evaluate_expression("2,5,6")
 
     def test_overflow_raises_value_error(self):
         with pytest.raises(ValueError, match="çok büyük"):

@@ -165,7 +165,7 @@ class TestStrictSyntax:
             evaluate_expression("5.2.3 + 1")
 
         # Division by zero
-        with pytest.raises(ValueError, match="Cannot divide by zero"):
+        with pytest.raises(ValueError, match="Sıfıra bölme"):
             evaluate_expression("5 / 0")
 
         # Square root of negative

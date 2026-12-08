@@ -1,6 +1,8 @@
 """Simple calculator implementation."""
 
 import math
+import operator
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import NoReturn
@@ -24,24 +26,6 @@ class Token:
 
     type: TokenType
     value: str | float
-
-
-class Calculator:
-    """Basic calculator supporting four operations."""
-
-    def add(self, a: float, b: float) -> float:
-        return a + b
-
-    def subtract(self, a: float, b: float) -> float:
-        return a - b
-
-    def multiply(self, a: float, b: float) -> float:
-        return a * b
-
-    def divide(self, a: float, b: float) -> float:
-        if b == 0:
-            raise ValueError("Cannot divide by zero")
-        return a / b
 
 
 def parse_number(s: str) -> float:
@@ -93,6 +77,10 @@ def tokenize(expr: str) -> list[Token]:
     tokens = []
     i = 0
     expr = expr.strip()
+    # Turkish decimal comma: a comma directly between digits is a decimal
+    # separator ("2,5" behaves exactly like "2.5"). Spaced or repeated commas
+    # are not normalised and stay invalid characters.
+    expr = re.sub(r"(?<=\d),(?=\d)", ".", expr)
 
     while i < len(expr):
         ch = expr[i]
@@ -105,12 +93,15 @@ def tokenize(expr: str) -> list[Token]:
             # Exponentiation operator ** (must be checked before single-char operators)
             tokens.append(Token(TokenType.OPERATOR, "**"))
             i += 2
+        elif ch == "^":
+            # '^' is the exponent key on most calculator keypads: alias for '**'.
+            tokens.append(Token(TokenType.OPERATOR, "**"))
+            i += 1
         elif ch in "+-*/()":
             # Handle unary minus (negative numbers)
             # Unary minus occurs after: start of expression, an operator, opening parenthesis, or another unary minus
             if ch == "-" and (
-                i == 0
-                or not tokens
+                not tokens
                 or tokens[-1].type
                 in (TokenType.OPERATOR, TokenType.LPAREN, TokenType.UNARY_MINUS)
             ):
@@ -246,13 +237,22 @@ def _validate_tokens(tokens: list[Token]) -> None:
         raise ValueError("Eksik operand")
 
 
-# Operator and function dispatch dictionaries
+def _divide(a: float, b: float) -> float:
+    """Divide a by b, rejecting a zero divisor and non-finite results."""
+    if b == 0:
+        raise ValueError("Sıfıra bölme tanımsızdır")
+    return _checked(a / b)
+
+
+# Operator dispatch table. Every result passes through _checked (or
+# _check_power) so overflow to inf and NaN surface as ValueError, the
+# single exception family the CLI loop catches.
 OPERATORS = {
-    "+": lambda a, b: _checked(Calculator().add(a, b)),
-    "-": lambda a, b: _checked(Calculator().subtract(a, b)),
-    "*": lambda a, b: _checked(Calculator().multiply(a, b)),
-    "/": lambda a, b: _checked(Calculator().divide(a, b)),
-    "**": lambda a, b: _check_power(a, b),
+    "+": lambda a, b: _checked(operator.add(a, b)),
+    "-": lambda a, b: _checked(operator.sub(a, b)),
+    "*": lambda a, b: _checked(operator.mul(a, b)),
+    "/": _divide,
+    "**": _check_power,
 }
 
 FUNCTIONS = {
@@ -393,11 +393,12 @@ def evaluate_expression(expr: str) -> float:
     - Negative numbers
     - Decimals
     - Flexible spacing
-    - Exponentiation with ** (right-associative)
+    - Exponentiation with ** (right-associative), also written ^
     - Functions: sqrt, sin, cos, tan, log (base 10), ln.
       They must be called with parentheses (e.g., sqrt(25)).
     - Constants: pi, e
     - Scientific notation: 1e5, 2.5E-3
+    - Decimal comma between digits: 2,5 is the same number as 2.5
     - Exponentiation binds tighter than unary minus, so -2 ** 2 == -4 (like Python)
     """
     if not expr or not expr.strip():
@@ -417,7 +418,7 @@ def evaluate_expression(expr: str) -> float:
 
 def main() -> None:
     print("Hesap Makinesi")
-    print("İşlemler: +, -, *, /, ** (üs alma)")
+    print("İşlemler: +, -, *, /, ** veya ^ (üs alma)")
     print("Fonksiyonlar: sqrt, sin, cos, tan, log, ln")
     print("Sabitler: pi, e")
     print("Parantez desteklenir: (5 + 3) * 2")
@@ -437,7 +438,7 @@ def main() -> None:
                 result = 0.0
             print(f"Sonuç: {result:.15g}")
 
-        except (ValueError, ArithmeticError) as e:
+        except ValueError as e:
             print(f"Hata: {e}")
         except KeyboardInterrupt:
             print("\nÇıkılıyor...")

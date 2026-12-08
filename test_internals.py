@@ -8,7 +8,7 @@ produces a wrong answer instead of an error.
 """
 import pytest
 
-from calculator import Token, eval_rpn, to_rpn
+from calculator import Token, TokenType, eval_rpn, to_rpn
 
 
 class TestToRpnGuards:
@@ -16,17 +16,17 @@ class TestToRpnGuards:
 
     def test_closing_paren_without_opening(self):
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
-            to_rpn([Token('NUMBER', 1.0), Token('RPAREN', ')')])
+            to_rpn([Token(TokenType.NUMBER, 1.0), Token(TokenType.RPAREN, ')')])
 
     def test_unclosed_paren_left_on_stack(self):
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
-            to_rpn([Token('LPAREN', '('), Token('NUMBER', 1.0)])
+            to_rpn([Token(TokenType.LPAREN, '('), Token(TokenType.NUMBER, 1.0)])
 
     def test_well_formed_tokens_convert(self):
         tokens = [
-            Token('NUMBER', 2.0), Token('OPERATOR', '+'),
-            Token('NUMBER', 3.0), Token('OPERATOR', '*'),
-            Token('NUMBER', 4.0),
+            Token(TokenType.NUMBER, 2.0), Token(TokenType.OPERATOR, '+'),
+            Token(TokenType.NUMBER, 3.0), Token(TokenType.OPERATOR, '*'),
+            Token(TokenType.NUMBER, 4.0),
         ]
         assert to_rpn(tokens) == [2.0, 3.0, 4.0, '*', '+']
 

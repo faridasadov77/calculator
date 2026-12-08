@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from calculator import Calculator, evaluate_expression, parse_number
+from calculator import Calculator, evaluate_expression, main, parse_number
 
 
 class TestCalculator:
@@ -94,6 +94,17 @@ class TestParseNumber:
 class TestEvaluateExpression:
     """Test cases for evaluate_expression function (full expression evaluation)."""
 
+    def test_cli_formats_results_to_15_significant_digits(self, monkeypatch, capsys):
+        expressions = iter(("2 + 3 * 4", "0.1 + 0.2", "q"))
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+
+        main()
+
+        output = capsys.readouterr().out
+        assert "Sonuç: 14\n" in output
+        assert "Sonuç: 0.3\n" in output
+        assert "0.30000000000000004" not in output
+
     def test_basic_operations(self):
         assert evaluate_expression("5 + 3") == 8.0
         assert evaluate_expression("10 - 4") == 6.0
@@ -153,6 +164,11 @@ class TestEvaluateExpression:
             evaluate_expression("")
         with pytest.raises(ValueError, match="Boş ifade"):
             evaluate_expression("   ")
+
+    def test_ascii_digits_only(self):
+        for expression in ("١٢ + 1", "2²"):
+            with pytest.raises(ValueError):
+                evaluate_expression(expression)
 
     def test_invalid_format(self):
         with pytest.raises(ValueError, match="Geçersiz karakter"):

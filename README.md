@@ -27,6 +27,37 @@ Sonuç: 14
 
 `q` or `quit` quits (case-insensitive). Pressing Enter on an empty line simply returns to the prompt.
 
+### Non-interactive usage
+
+For scripting and automation, the CLI can evaluate a single expression without
+entering the interactive loop:
+
+```console
+$ calculator -e "2 + 3 * 4"
+Sonuç: 14
+$ calculator -e "1 / 0"
+Hata: Sıfıra bölme tanımsızdır
+$ echo $?
+1
+```
+
+A failed expression prints a `Hata:` message and exits with a non-zero code,
+while a successful one exits with zero. The `--number-style` option works the
+same way in this mode.
+
+Expressions can also be read in batch, one per line, from a file or from
+standard input:
+
+```console
+$ calculator expressions.txt
+$ calculator - < expressions.txt
+$ cat expressions.txt | calculator -
+```
+
+Blank lines are skipped and a bad line is reported as `Hata:` without aborting
+the rest of the batch. The interactive loop (the default when no arguments are
+given) is unchanged.
+
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
 and for why ambiguous literals are rejected. `calculator --help` lists the

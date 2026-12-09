@@ -4,9 +4,10 @@ import argparse
 import math
 import operator
 import re
+import sys
 from dataclasses import dataclass
 from enum import Enum
-from typing import NoReturn, Sequence
+from typing import Iterable, NoReturn, Sequence
 
 # The only numeric literal grammar the calculator accepts: an optional sign,
 # ASCII digits with at most one dot, and an optional exponent. float() on its
@@ -651,6 +652,18 @@ def _build_parser() -> argparse.ArgumentParser:
             "(diğeri binlik ayırıcı sayılır ve desteklenmez)"
         ),
     )
+    parser.add_argument(
+        "-e",
+        "--expression",
+        metavar="İFADE",
+        help="değerlendirilecek tek bir ifade; sonucu yazdırıp çıkılır",
+    )
+    parser.add_argument(
+        "file",
+        nargs="?",
+        metavar="DOSYA",
+        help='satır satır okunacak ifade dosyası; "-" standart girdiyi okur',
+    )
     return parser
 
 
@@ -661,16 +674,59 @@ def _format_result(result: float) -> str:
     return f"{result:.15g}"
 
 
+def _run_batch(source: Iterable[str], number_style: NumberStyle) -> None:
+    """Read expressions from ``source`` one per line and print each result.
+
+    Blank lines are skipped. A ``ValueError`` on one line is reported as a
+    ``Hata:`` line and processing continues with the next line, so a single
+    bad expression does not abort the whole batch.
+    """
+    for line in source:
+        expr = line.strip()
+        if not expr:
+            continue
+        try:
+            result = evaluate_expression(expr, number_style)
+        except ValueError as error:
+            print(f"Hata: {error}")
+            continue
+        print(f"Sonuç: {_format_result(result)}")
+
+
 def main(
     argv: Sequence[str] | None = None, *, style: NumberStyle | str | None = None
 ) -> None:
-    """Run the interactive CLI.
+    """Run the interactive CLI, or a non-interactive batch/single-expression mode.
 
     ``argv`` and ``style`` exist so tests and embedders can supply the parsed
     arguments directly; ``style`` overrides what ``argv`` would select.
+
+    When ``-e``/``--expression`` is given, the single expression is evaluated
+    and the result is printed (no banner), exiting non-zero on error. When a
+    positional ``file`` is given, expressions are read from it one per line
+    (use ``-`` for standard input). Otherwise the interactive loop runs.
     """
     args = _build_parser().parse_args(argv)
     number_style = _coerce_style(style) if style is not None else args.number_style
+
+    # Single-expression mode: clean, scripting-friendly output, no banner.
+    if args.expression is not None:
+        try:
+            result = evaluate_expression(args.expression, number_style)
+        except ValueError as error:
+            print(f"Hata: {error}")
+            sys.exit(1)
+        print(f"Sonuç: {_format_result(result)}")
+        return
+
+    # Batch mode: expressions from a file (one per line) or from stdin ("-").
+    if args.file is not None:
+        if args.file == "-":
+            _run_batch(sys.stdin, number_style)
+        else:
+            with open(args.file, encoding="utf-8") as source:
+                _run_batch(source, number_style)
+        return
 
     print("Hesap Makinesi")
     print("İşlemler: +, -, *, /, ** veya ^ (üs alma)")

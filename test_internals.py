@@ -7,6 +7,7 @@ ever loosened, they are the last line of defence before a malformed stack
 produces a wrong answer instead of an error.
 """
 
+import math
 from typing import cast
 
 import pytest
@@ -37,6 +38,33 @@ class TestToRpnGuards:
         ]
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             _validate_tokens(tokens)
+
+    def test_unknown_constant_is_rejected(self) -> None:
+        # The tokenizer only emits pi/e, so an unknown constant can only come
+        # from a hand-built token list. Dropping it would silently change the
+        # result: this used to convert to [1.0] and evaluate as 1.0.
+        tokens = [Token(TokenType.CONSTANT, "tau"), Token(TokenType.NUMBER, 1.0)]
+        with pytest.raises(ValueError, match="Bilinmeyen sabit: 'tau'"):
+            to_rpn(tokens)
+
+    def test_unknown_token_type_is_rejected_by_to_rpn(self) -> None:
+        unknown_type = cast(TokenType, "UNKNOWN")
+        tokens = [
+            Token(TokenType.NUMBER, 1.0),
+            Token(unknown_type, "?"),
+            Token(TokenType.OPERATOR, "+"),
+            Token(TokenType.NUMBER, 2.0),
+        ]
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            to_rpn(tokens)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("pi", math.pi), ("e", math.e)],
+    )
+    def test_known_constants_convert(self, value: str, expected: float) -> None:
+        tokens = [Token(TokenType.CONSTANT, value)]
+        assert to_rpn(tokens) == [expected]
 
     def test_well_formed_tokens_convert(self) -> None:
         tokens = [

@@ -370,6 +370,10 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
                 output.append(math.pi)
             elif token.value == "e":
                 output.append(math.e)
+            else:
+                # The tokenizer only emits pi/e; anything else is a hand-built
+                # token. Dropping it would silently change the result.
+                raise ValueError(f"Bilinmeyen sabit: '{token.value}'")
         elif token.type == TokenType.UNARY_MINUS:
             # Unary minus has lower precedence than ** (standard math convention)
             operators.append("u-")  # Use 'u-' to distinguish from binary '-'
@@ -404,6 +408,10 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
             ):
                 output.append(operators.pop())
             operators.append(op)
+        else:
+            # Unknown token types can only come from a hand-built token list;
+            # treat them as invalid rather than silently discarding them.
+            raise ValueError("Geçersiz ifade")
 
     while operators:
         if operators[-1] in ("(", ")"):

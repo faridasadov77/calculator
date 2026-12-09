@@ -32,10 +32,9 @@ class NumberStyle(str, Enum):
     separator it is ``1000``. Silently picking one of the two readings is the
     failure mode this style exists to prevent.
 
-    ``DECIMAL_POINT`` reads ``.`` as the decimal separator, so ``1,000`` can
-    only be a thousands group — and thousands separators are not supported,
-    so it is rejected. ``DECIMAL_COMMA`` is the mirror image, reading ``,``
-    as the decimal separator.
+    ``DECIMAL_POINT`` accepts only ``.`` as the decimal separator and rejects
+    commas. ``DECIMAL_COMMA`` accepts only ``,`` and rejects dots. Thousands
+    separators are not supported in either style.
 
     A plain string (``"auto"``, ``"point"``, ``"comma"``) compares equal to
     the matching member, so callers can pass either.
@@ -148,8 +147,8 @@ def _check_power(a: float, b: float) -> float:
 def _decimal_separator_hint(style: NumberStyle) -> str:
     """Return the separator advice appropriate for ``style``.
 
-    In a fixed style the other separator is a thousands group, which is not
-    supported, so suggesting it as a decimal separator would be wrong.
+    In a fixed style the other separator is rejected, so suggesting it as
+    a decimal separator would be wrong.
     """
     if style == NumberStyle.DECIMAL_COMMA:
         return "ondalık ayırıcı olarak ',' kullanın"
@@ -159,7 +158,7 @@ def _decimal_separator_hint(style: NumberStyle) -> str:
 
 
 def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None:
-    """Reject literals whose intended value depends on the locale.
+    """Enforce the selected separator policy on a numeric literal.
 
     ``literal`` is the input as typed (exponent included) and is quoted in
     the messages; ``mantissa`` is the same literal without its exponent,
@@ -174,10 +173,16 @@ def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> Non
             f"Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; "
             + _decimal_separator_hint(style)
         )
-    if not _AMBIGUOUS_GROUPING_RE.fullmatch(mantissa):
+    if style != NumberStyle.AUTO:
+        forbidden = "," if style == NumberStyle.DECIMAL_POINT else "."
+        if forbidden in mantissa:
+            raise ValueError(
+                f"Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{forbidden}'; "
+                "binlik ayırıcı desteklenmez; " + _decimal_separator_hint(style)
+            )
         return
 
-    if style == NumberStyle.AUTO:
+    if _AMBIGUOUS_GROUPING_RE.fullmatch(mantissa):
         point = mantissa.replace(",", ".")
         integer, fraction = point.split(".")
         as_thousands = f"{int(integer)}{fraction}"  # 1,000 -> 1000
@@ -189,16 +194,6 @@ def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> Non
             "virgül için --number-style comma kullanın; "
             "binlik ayırıcı desteklenmez."
         )
-
-    # In a fixed style exactly one separator is the decimal separator; the
-    # other can only have been meant as a thousands group.
-    decimal = "." if style == NumberStyle.DECIMAL_POINT else ","
-    if decimal in mantissa:
-        return  # A valid decimal such as "12.345" in DECIMAL_POINT.
-    raise ValueError(
-        f"Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; "
-        + _decimal_separator_hint(style)
-    )
 
 
 def _coerce_style(style: NumberStyle | str) -> NumberStyle:
@@ -606,7 +601,7 @@ def evaluate_expression(
     depends on the assumed decimal separator, rather than returning one of
     the two possible answers without saying so. Pass ``NumberStyle.DECIMAL_POINT``
     or ``NumberStyle.DECIMAL_COMMA`` to fix the locale explicitly; the other
-    separator then reads as a (rejected) thousands group.
+    separator is rejected, regardless of the number of fractional digits.
     """
     if not expr or not expr.strip():
         raise ValueError("Boş ifade girilemez")

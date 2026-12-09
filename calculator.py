@@ -5,6 +5,7 @@ import math
 import operator
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from typing import Iterable, NoReturn, Sequence
@@ -302,11 +303,18 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
             tokens.append(Token(TokenType.NUMBER, number))
             i = j
         elif ch.isalpha():
-            # Functions and constants
+            # Functions and constants. Include U+0307 (combining dot above) so
+            # decomposed Turkish 'I\u0307' / 'i\u0307' stays attached to the
+            # word and normalizes the same way as precomposed 'İ'.
             j = i
-            while j < len(expr) and expr[j].isalpha():
+            while j < len(expr) and (expr[j].isalpha() or expr[j] == "\u0307"):
                 j += 1
-            word = expr[i:j].replace("İ", "i").lower()
+            word = (
+                unicodedata.normalize("NFC", expr[i:j])
+                .replace("İ", "i")
+                .replace("i\u0307", "i")
+                .lower()
+            )
             if word in ("sqrt", "sin", "cos", "tan", "log", "ln"):
                 tokens.append(Token(TokenType.FUNCTION, word))
             elif word in ("pi", "e"):
@@ -556,10 +564,14 @@ def eval_rpn(rpn: list[str | float]) -> float:
     stack: list[float] = []
 
     for token in rpn:
-        if isinstance(token, float):
-            if not math.isfinite(token):
-                raise ValueError("Geçersiz ifade")  # noqa: TRY004
-            stack.append(token)
+        if isinstance(token, (int, float)) and not isinstance(token, bool):
+            try:
+                number = float(token)
+            except OverflowError:
+                raise ValueError("Sonuç çok büyük (taşma)") from None
+            if not math.isfinite(number):
+                raise ValueError("Geçersiz ifade")
+            stack.append(number)
         elif not isinstance(token, str):
             raise ValueError("Geçersiz ifade")  # noqa: TRY004
         elif token == "u-":
@@ -649,10 +661,26 @@ def parse_style(value: str) -> NumberStyle:
         ) from None
 
 
+class _SingleExpressionAction(argparse.Action):
+    """Store a single ``-e``/``--expression`` value, rejecting duplicates."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: str | Sequence[object] | None,
+        option_string: str | None = None,
+    ) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            parser.error(f"argument {option_string}: yalnızca bir kez belirtilebilir")
+        setattr(namespace, self.dest, values)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="calculator",
         description="Türkçe arayüzlü ifade hesap makinesi.",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--number-style",
@@ -669,6 +697,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "-e",
         "--expression",
+        action=_SingleExpressionAction,
         metavar="İFADE",
         help="değerlendirilecek tek bir ifade; sonucu yazdırıp çıkılır",
     )
@@ -688,13 +717,15 @@ def _format_result(result: float) -> str:
     return f"{result:.15g}"
 
 
-def _run_batch(source: Iterable[str], number_style: NumberStyle) -> None:
+def _run_batch(source: Iterable[str], number_style: NumberStyle) -> bool:
     """Read expressions from ``source`` one per line and print each result.
 
     Blank lines are skipped. A ``ValueError`` on one line is reported as a
     ``Hata:`` line and processing continues with the next line, so a single
-    bad expression does not abort the whole batch.
+    bad expression does not abort the whole batch. Returns ``True`` if every
+    evaluated line succeeded, or ``False`` if at least one line failed.
     """
+    had_error = False
     for line in source:
         expr = line.strip()
         if not expr:
@@ -703,28 +734,36 @@ def _run_batch(source: Iterable[str], number_style: NumberStyle) -> None:
             result = evaluate_expression(expr, number_style)
         except ValueError as error:
             print(f"Hata: {error}")
+            had_error = True
             continue
         print(f"Sonuç: {_format_result(result)}")
+    return not had_error
 
 
 def _expression_args(argv: Sequence[str]) -> list[str]:
     """Attach explicit expression values so argparse accepts leading minuses.
 
     Preserve recognized options and the end-of-options marker, so missing
-    values still produce argparse's normal diagnostics.
+    values still produce argparse's normal diagnostics. ``-e`` itself is a
+    valid expression (negated Euler's constant), so ``["-e", "-e"]`` attaches
+    the second ``-e`` as the expression value rather than treating it as a
+    missing-argument error.
     """
     normalized: list[str] = []
-    options = {"-h", "--help", "-e", "--expression", "--number-style", "--"}
+    non_expr_options = {"-h", "--help", "--expression", "--number-style", "--"}
     i = 0
     while i < len(argv):
         arg = argv[i]
         if arg == "--":
             normalized.extend(argv[i:])
             break
-        if (
+        if arg == "--number-style" and i + 1 < len(argv):
+            normalized.extend(argv[i : i + 2])
+            i += 2
+        elif (
             arg in {"-e", "--expression"}
             and i + 1 < len(argv)
-            and argv[i + 1].split("=", 1)[0] not in options
+            and argv[i + 1].split("=", 1)[0] not in non_expr_options
         ):
             normalized.append(f"{arg}={argv[i + 1]}")
             i += 2
@@ -745,7 +784,8 @@ def main(
     When ``-e``/``--expression`` is given, the single expression is evaluated
     and the result is printed (no banner), exiting non-zero on error. When a
     positional ``file`` is given, expressions are read from it one per line
-    (use ``-`` for standard input). Otherwise the interactive loop runs.
+    (use ``-`` for standard input), exiting non-zero after the batch if any
+    line failed. Otherwise the interactive loop runs.
     """
     parser = _build_parser()
     args = parser.parse_args(_expression_args(sys.argv[1:] if argv is None else argv))
@@ -767,12 +807,14 @@ def main(
     if args.file is not None:
         try:
             if args.file == "-":
-                _run_batch(sys.stdin, number_style)
+                succeeded = _run_batch(sys.stdin, number_style)
             else:
                 with open(args.file, encoding="utf-8") as source:
-                    _run_batch(source, number_style)
+                    succeeded = _run_batch(source, number_style)
         except (OSError, UnicodeError) as error:
             print(f"Hata: Girdi okunamadı: {error}", file=sys.stderr)
+            sys.exit(1)
+        if not succeeded:
             sys.exit(1)
         return
 

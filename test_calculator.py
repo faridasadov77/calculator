@@ -542,6 +542,11 @@ class TestEvaluateExpression:
 
     def test_turkish_uppercase_in_expression(self) -> None:
         assert evaluate_expression("SİN(Pİ/2)") == pytest.approx(1.0)
+        # Decomposed Turkish 'I\u0307' / 'i\u0307' normalizes identically.
+        assert evaluate_expression("SI\u0307N(PI\u0307/2)") == pytest.approx(1.0)
+        assert evaluate_expression("si\u0307n(pi\u0307/2)") == pytest.approx(1.0)
+        with pytest.raises(ValueError, match="Sonsuz"):
+            evaluate_expression("I\u0307NF")
         with pytest.raises(ValueError):
             evaluate_expression("SİNEX(1)")
 
@@ -836,14 +841,29 @@ def test_file_mode_reads_expressions_from_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     expressions_file = tmp_path / "expressions.txt"
-    expressions_file.write_text("2 + 3\n\n1 / 0\n4 * 5\n", encoding="utf-8")
+    expressions_file.write_text("2 + 3\n\n4 * 5\n", encoding="utf-8")
     main([str(expressions_file)])
+    out = capsys.readouterr().out
+    assert "Sonuç: 5" in out
+    assert "Sonuç: 20" in out
+    assert out.index("Sonuç: 5") < out.index("Sonuç: 20")
+    # No banner in batch mode.
+    assert "Hesap Makinesi" not in out
+
+
+def test_file_mode_reports_errors_continues_and_exits_nonzero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expressions_file = tmp_path / "expressions.txt"
+    expressions_file.write_text("2 + 3\n\n1 / 0\n4 * 5\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as raised:
+        main([str(expressions_file)])
+    assert raised.value.code == 1
     out = capsys.readouterr().out
     assert "Sonuç: 5" in out
     assert "Hata: Sıfıra bölme tanımsızdır" in out
     assert "Sonuç: 20" in out
     assert out.index("Sonuç: 5") < out.index("Hata:") < out.index("Sonuç: 20")
-    # No banner in batch mode.
     assert "Hesap Makinesi" not in out
 
 
@@ -887,3 +907,46 @@ def test_end_of_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     source.write_text("2+3\n", encoding="utf-8")
     main(["--", str(source)])
     assert capsys.readouterr().out == "Sonuç: 5\n"
+
+
+def test_expression_flag_accepts_negated_euler_constant(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(["-e", "-e"])
+    assert capsys.readouterr().out == f"Sonuç: {-math.e:.15g}\n"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["-e", "1+1", "-e", "2+2"],
+        ["-e", "1+1", "--expression", "2+2"],
+        ["--expression=1+1", "-e", "2+2"],
+    ],
+)
+def test_duplicate_expression_flag_rejected(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(argv)
+    assert raised.value.code == 2
+    assert "yalnızca bir kez belirtilebilir" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [["--expr", "2+2"], ["--expr", "-2**2"]])
+def test_abbreviated_long_options_rejected(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(argv)
+    assert raised.value.code == 2
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+
+def test_missing_number_style_before_expression_flag_rejected(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["--number-style", "-e", "2+2"])
+    assert raised.value.code == 2
+    assert "--number-style" in capsys.readouterr().err

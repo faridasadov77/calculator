@@ -4,6 +4,8 @@ import math
 import re
 from enum import Enum
 
+from .errors import AmbiguousNumberError, CalculatorError
+
 # The only numeric literal grammar the calculator accepts: an optional sign,
 # ASCII digits with at most one dot, and an optional exponent. float() on its
 # own additionally takes underscores ("1_000") and non-ASCII digits ("١٢"),
@@ -14,7 +16,7 @@ _ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]
 # parse_number (to give dedicated messages instead of the generic format
 # error) and by the tokenizer (to recognize nan/inf in an expression as
 # invalid numbers rather than unknown function/constant names).
-_NAN_INF_RE = re.compile(r"[+-]?(nan|inf|infinity)")
+NAN_INF_RE = re.compile(r"[+-]?(nan|inf|infinity)")
 # A mantissa that is exactly one thousands group plus one group of three
 # digits: "1,000", "12.345", "999,999". Both a thousands-separated integer
 # and a plain decimal fit, so the intended value depends on the locale.
@@ -43,15 +45,6 @@ class NumberStyle(str, Enum):
     DECIMAL_COMMA = "comma"
 
 
-class AmbiguousNumberError(ValueError):
-    """A literal whose value depends on the assumed decimal separator.
-
-    A ``ValueError`` subclass, so existing ``except ValueError`` handlers keep
-    working while callers that want to react to ambiguity specifically (and
-    not to other malformed input) can catch this class.
-    """
-
-
 def parse_number(s: str) -> float:
     """Parse a string to float with validation.
 
@@ -69,23 +62,25 @@ def parse_number(s: str) -> float:
     """
     s = s.strip()
     if not s:
-        raise ValueError("Boş sayı girişi")
+        raise CalculatorError("empty_number")
 
     if _ASCII_NUMBER_RE.fullmatch(s):
         value = float(s)
-    elif _NAN_INF_RE.fullmatch(s.lower()):
+    elif NAN_INF_RE.fullmatch(s.lower()):
         # Preserve the dedicated NaN/infinity messages float() used to produce.
         value = float(s.lower())
     else:
-        raise ValueError(f"Geçersiz sayı formatı: '{s}'")
+        raise CalculatorError("invalid_number", literal=s)
 
     if math.isnan(value):
-        raise ValueError("NaN (Not a Number) geçersizdir")
+        raise CalculatorError("nan")
     if math.isinf(value):
-        raise ValueError("Sonsuz değer geçersizdir")
+        raise CalculatorError(
+            "infinity" if NAN_INF_RE.fullmatch(s.lower()) else "overflow"
+        )
 
     if value == 0.0 and any(ch in "123456789" for ch in s.lower().split("e")[0]):
-        raise ValueError("Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)")
+        raise CalculatorError("underflow")
 
     # Normalise negative zero to 0.0 so the standalone API agrees with the
     # expression-result formatting, which also shows negative zero as 0.
@@ -108,7 +103,7 @@ def _decimal_separator_hint(style: NumberStyle) -> str:
     return "nokta veya virgül ondalık ayırıcıdır"
 
 
-def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None:
+def check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None:
     """Enforce the selected separator policy on a numeric literal.
 
     ``literal`` is the input as typed (exponent included) and is quoted in
@@ -120,16 +115,20 @@ def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> Non
     # this first also keeps "1,000,000.5" from being silently normalised to
     # 1000000.5 by the comma-to-dot rewrite below.
     if sum(mantissa.count(ch) for ch in ".,") > 1:
-        raise ValueError(
-            f"Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; "
-            + _decimal_separator_hint(style)
-        )
+        # Only suggest grouping when the literal actually resembles grouped digits.
+        if re.fullmatch(r"[1-9][0-9]{0,2}([.,][0-9]{3})+([.,][0-9]+)?", mantissa):
+            raise CalculatorError(
+                "grouping", literal=literal, hint=_decimal_separator_hint(style)
+            )
+        raise CalculatorError("invalid_number", literal=literal)
     if style != NumberStyle.AUTO:
         forbidden = "," if style == NumberStyle.DECIMAL_POINT else "."
         if forbidden in mantissa:
-            raise ValueError(
-                f"Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{forbidden}'; "
-                "binlik ayırıcı desteklenmez; " + _decimal_separator_hint(style)
+            raise CalculatorError(
+                "separator",
+                literal=literal,
+                separator=forbidden,
+                hint=_decimal_separator_hint(style),
             )
         return
 
@@ -139,19 +138,15 @@ def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> Non
         as_thousands = f"{int(integer)}{fraction}"  # 1,000 -> 1000
         as_decimal = point  # 1,000 -> 1.000 -> 1
         raise AmbiguousNumberError(
-            f"Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {as_thousands}, "
-            f"ondalık ayırıcı olarak {as_decimal} demek. "
-            "Ondalık ayırıcı olarak nokta için --number-style point, "
-            "virgül için --number-style comma kullanın; "
-            "binlik ayırıcı desteklenmez."
+            "ambiguous", literal=literal, thousands=as_thousands, decimal=as_decimal
         )
 
 
-def _coerce_style(style: NumberStyle | str) -> NumberStyle:
+def coerce_style(style: NumberStyle | str) -> NumberStyle:
     """Normalize a NumberStyle or its string value, rejecting unknown values."""
     if isinstance(style, NumberStyle):
         return style
     try:
         return NumberStyle(style)
     except ValueError:
-        raise ValueError(f"Bilinmeyen sayı biçimi: '{style}'") from None
+        raise CalculatorError("unknown_style", style=style) from None

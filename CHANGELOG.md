@@ -7,9 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration and fixes
+
+- The installed Python API is now `faridasadov_calculator`; replace imports
+  from `calculator`. The `calculator` command and checkout script remain.
+- Set the CLI default via `CALCULATOR_NUMBER_STYLE`, overridden by the CLI
+  option or `main(style=...)`; the Python API default remains `auto`.
+- Localized errors use stable codes and details; malformed decimals and numeric
+  overflow have more accurate diagnostics.
+- CLI display corrects exact trig roots within larger expressions, falling
+  back to the raw result if the display-only evaluation fails.
+- CI coverage now measures the entire package and mypy discovers new tests.
+
 ### Added
 
-- `calculator.__version__` (currently `0.1.0`, matching `pyproject.toml`).
+- `faridasadov_calculator.__version__` (currently `0.2.0`, matching `pyproject.toml`).
 - `test_english.py`: exhaustive tests for the English CLI surface —
   every `_english_error` translation branch, English single/batch/interactive
   modes, and the trig display fix-up. This closes the previous coverage gap

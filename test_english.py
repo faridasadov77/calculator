@@ -2,10 +2,7 @@
 
 The Python API always reports errors in Turkish; only the CLI translates
 them when ``--language en`` is selected. These tests pin every translation
-branch in ``calculator_cli._english_error`` (previously the only uncovered
-code in the project) and the English end-to-end behaviour, so a reworded
-Turkish message cannot silently degrade English output to the generic
-fallback.
+catalogue and the English end-to-end behaviour.
 """
 
 import math
@@ -14,13 +11,14 @@ import sys
 
 import pytest
 
-from calculator import NumberStyle, evaluate_expression, main, parse_number
-from calculator_cli import _display_result, _english_error, _format_result
+from faridasadov_calculator import NumberStyle, evaluate_expression, main, parse_number
+from faridasadov_calculator.cli import _display_result, _english_error, _format_result
+from faridasadov_calculator.errors import MESSAGES, CalculatorError
 
 
 def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "calculator", *args],
+        [sys.executable, "-m", "faridasadov_calculator", *args],
         input=input_text,
         text=True,
         encoding="utf-8",
@@ -80,7 +78,10 @@ def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[st
     ],
 )
 def test_english_error_exact_messages(turkish: str, english: str) -> None:
-    assert _english_error(ValueError(turkish)) == english
+    code = next(code for code, pair in MESSAGES.items() if pair[0] == turkish)
+    error = CalculatorError(code)
+    assert str(error) == turkish
+    assert _english_error(error) == english
 
 
 @pytest.mark.parametrize(
@@ -107,60 +108,18 @@ def test_inverse_trig_domain_errors_do_not_leak_math_messages(
 
 
 def test_english_error_ambiguous_number() -> None:
-    message = (
-        "Belirsiz sayı: '1,000' — binlik ayırıcı olarak 1000, "
-        "ondalık ayırıcı olarak 1.000 demek. Ondalık ayırıcı olarak nokta "
-        "için --number-style point, virgül için --number-style comma "
-        "kullanın; binlik ayırıcı desteklenmez."
-    )
-    assert _english_error(ValueError(message)) == (
+    with pytest.raises(ValueError) as excinfo:
+        evaluate_expression("1,000")
+    assert _english_error(excinfo.value) == (
         "Ambiguous number: '1,000' — 1000 with a thousands separator, "
         "1.000 with a decimal separator. Use --number-style point or comma; "
         "thousands separators are unsupported."
     )
 
 
-def test_english_error_invalid_number_format() -> None:
-    with_advice = (
-        "Geçersiz sayı formatı: '1,000,000' — binlik ayırıcı desteklenmez; "
-        "nokta veya virgül ondalık ayırıcıdır"
-    )
-    assert _english_error(ValueError(with_advice)) == (
-        "Invalid number format: '1,000,000' — check --number-style; "
-        "thousands separators are unsupported"
-    )
+def test_unexpected_errors_keep_details() -> None:
     assert (
-        _english_error(ValueError("Geçersiz sayı formatı: 'abc'"))
-        == "Invalid number format: 'abc'"
-    )
-
-
-@pytest.mark.parametrize(
-    ("turkish", "english"),
-    [
-        (
-            "Bilinmeyen fonksiyon veya sabit: 'foo'",
-            "Unknown function or constant: 'foo'",
-        ),
-        ("Bilinmeyen sabit: 'tau'", "Unknown constant: 'tau'"),
-        ("Bilinmeyen sayı biçimi: 'x'", "Unknown number style: 'x'"),
-        ("Geçersiz karakter: '@'", "Invalid character: '@'"),
-    ],
-)
-def test_english_error_prefixed_messages(turkish: str, english: str) -> None:
-    assert _english_error(ValueError(turkish)) == english
-
-
-def test_english_error_function_paren_hint() -> None:
-    assert (
-        _english_error(ValueError("'sqrt' fonksiyonundan sonra '(' gerekir"))
-        == "'sqrt' must be followed by '('"
-    )
-
-
-def test_english_error_unknown_falls_back_to_generic() -> None:
-    assert _english_error(ValueError("something entirely new")) == (
-        "Invalid expression"
+        _english_error(ValueError("something entirely new")) == "something entirely new"
     )
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from calculator import (
+from faridasadov_calculator import (
     AmbiguousNumberError,
     NumberStyle,
     evaluate_expression,
@@ -107,7 +107,7 @@ class TestParseNumber:
             parse_number("1e_5")
 
     def test_overflow_and_underflow_messages_preserved(self) -> None:
-        with pytest.raises(ValueError, match="Sonsuz"):
+        with pytest.raises(ValueError, match="taşma"):
             parse_number("1e400")
         with pytest.raises(ValueError, match="alt taşma"):
             parse_number("1e-400")
@@ -308,7 +308,7 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Sonsuz"):
             evaluate_expression("INFINITY - 1")
         # A literal too large for a float overflows to inf and is rejected
-        with pytest.raises(ValueError, match="Sonsuz"):
+        with pytest.raises(ValueError, match="taşma"):
             evaluate_expression("1" + "0" * 400)
 
     def test_divide_by_zero(self) -> None:

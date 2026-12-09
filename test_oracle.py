@@ -17,7 +17,7 @@ import random
 
 import pytest
 
-from calculator import NumberStyle, evaluate_expression
+from faridasadov_calculator import NumberStyle, evaluate_expression
 
 _OPS = ("+", "-", "*", "/", "**")
 _SEED_ORACLE = 20261208

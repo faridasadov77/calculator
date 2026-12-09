@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from calculator import (
+from faridasadov_calculator import (
     NumberStyle,
     Token,
     TokenType,
@@ -62,7 +62,7 @@ def test_comma_and_point_expressions_agree_when_unambiguous(style: NumberStyle) 
 
 def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "calculator", *args],
+        [sys.executable, "-m", "faridasadov_calculator", *args],
         input=input_text,
         text=True,
         encoding="utf-8",

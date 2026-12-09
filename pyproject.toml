@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "faridasadov-expression-calculator"
-version = "0.1.0"
+version = "0.2.0"
 description = "A small expression calculator with Turkish and English CLI support."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 license = "CC0-1.0"
 
 [project.scripts]
-calculator = "calculator:main"
+calculator = "faridasadov_calculator:main"
 
 [project.optional-dependencies]
 dev = [
@@ -23,7 +23,7 @@ dev = [
 ]
 
 [tool.setuptools]
-py-modules = ["calculator", "calculator_core", "calculator_locale", "calculator_cli"]
+packages = ["faridasadov_calculator"]
 
 [tool.ruff]
 # Ruff's default formatter/source width.
@@ -53,18 +53,5 @@ addopts = "-q"
 [tool.mypy]
 strict = true
 python_version = "3.10"
-files = [
-    "calculator.py",
-    "calculator_core.py",
-    "calculator_locale.py",
-    "calculator_cli.py",
-    "test_features.py",
-    "test_calculator.py",
-    "test_strict_syntax.py",
-    "test_internals.py",
-    "test_oracle.py",
-    "test_integration.py",
-    "test_readme.py",
-    "test_english.py",
-    "test_fuzz.py",
-]
+files = ["."]
+exclude = ["^build/", "^dist/"]

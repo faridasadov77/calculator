@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from calculator import (
+from faridasadov_calculator import (
     AmbiguousNumberError,
     NumberStyle,
     evaluate_expression,

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import calculator
-from calculator import NumberStyle, evaluate_expression, main
+import faridasadov_calculator as calculator
+from faridasadov_calculator import NumberStyle, evaluate_expression, main
 
 
 @pytest.mark.parametrize(
@@ -61,7 +61,7 @@ def test_implicit_multiplication_respects_number_style() -> None:
 
 def test_public_wildcard_namespace() -> None:
     namespace: dict[str, object] = {}
-    exec("from calculator import *", namespace)  # noqa: S102
+    exec("from faridasadov_calculator import *", namespace)  # noqa: S102
     assert set(namespace) - {"__builtins__"} == set(calculator.__all__)
     assert "math" not in namespace and "argparse" not in namespace
 
@@ -121,3 +121,117 @@ def test_display_precision(expression: str, expected: str) -> None:
 
 def test_api_keeps_raw_float() -> None:
     assert evaluate_expression("sin(pi)") == math.sin(math.pi) != 0
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("-sin(pi)", "0"),
+        ("2*sin(pi)", "0"),
+        ("1+2*sin(pi)", "1"),
+        ("sin(pi)+1e-20", "1e-20"),
+        ("abs(cos(pi/2))", "0"),
+        ("sin(pi+1e-10)", None),
+    ],
+)
+def test_nested_trig_display(expression: str, expected: str | None) -> None:
+    from faridasadov_calculator.cli import _display_result
+
+    result = evaluate_expression(expression)
+    displayed = _display_result(expression, result, NumberStyle.AUTO)
+    if expected is None:
+        assert float(displayed) == pytest.approx(result)
+        assert float(displayed) != 0
+    else:
+        assert displayed == expected
+
+
+def test_display_falls_back_when_snapping_makes_expression_invalid() -> None:
+    from faridasadov_calculator.cli import _display_result
+
+    expression = "1/sin(pi)"
+    result = evaluate_expression(expression)
+    assert _display_result(expression, result, NumberStyle.AUTO) == f"{result:.15g}"
+    assert evaluate_expression("sin(pi)") != 0.0
+
+
+def test_environment_style_precedence(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "point")
+    main(["-e", "3.142"])
+    assert "3.142" in capsys.readouterr().out
+    # Explicit option wins over environment; explicit API argument wins over both.
+    main(["--number-style", "comma", "-e", "1,414"])
+    assert "1.414" in capsys.readouterr().out
+    main(["--number-style", "comma", "-e", "9.807"], style="point")
+    assert "9.807" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        evaluate_expression("3.142")  # Environment does not alter the Python API.
+
+
+def test_environment_style_invalid_and_override(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "invalid")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--language", "en", "-e", "1"])
+    assert excinfo.value.code == 2
+    assert "Unknown number style: 'invalid'" in capsys.readouterr().err
+    main(["--number-style", "point", "-e", "3.142"])
+    assert "3.142" in capsys.readouterr().out
+    main(["-e", "3.142"], style="point")
+    assert "3.142" in capsys.readouterr().out
+
+
+def test_environment_style_batch_and_interactive(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "comma")
+    inputs = iter(["1,414", "q"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    main([])
+    assert "1.414" in capsys.readouterr().out
+    monkeypatch.setattr("sys.stdin", iter(["9,807\n"]))
+    main(["-"])
+    assert "9.807" in capsys.readouterr().out
+
+
+def test_error_codes_and_diagnostics() -> None:
+    from faridasadov_calculator import CalculatorError, parse_number
+
+    with pytest.raises(CalculatorError) as error:
+        evaluate_expression("5.2.3")
+    assert error.value.code == "invalid_number"
+    assert "binlik" not in str(error.value)
+    assert error.value.localized("en") == "Invalid number format: '5.2.3'"
+    with pytest.raises(CalculatorError) as error:
+        evaluate_expression("1,000,000")
+    assert error.value.code == "grouping"
+    assert "thousands separators" in error.value.localized("en")
+    for literal, code in [("1e400", "overflow"), ("inf", "infinity")]:
+        with pytest.raises(CalculatorError) as error:
+            parse_number(literal)
+        assert error.value.code == code
+
+
+def test_environment_option_can_restore_auto(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "point")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--number-style", "auto", "-e", "3.142"])
+    assert excinfo.value.code == 1
+    assert "Belirsiz" in capsys.readouterr().out
+
+
+def test_file_batch_uses_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "point")
+    path = tmp_path / "expressions.txt"
+    path.write_text("3.142\n1.414\n", encoding="utf-8")
+    main([str(path)])
+    assert capsys.readouterr().out.splitlines() == ["Sonuç: 3.142", "Sonuç: 1.414"]

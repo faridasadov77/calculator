@@ -22,10 +22,20 @@ jobs:
       - name: Install project and development tools
         run: python -m pip install -e ".[dev]"
       - name: Run tests with coverage
-        run: python -m pytest --cov=calculator --cov-report=term-missing --cov-fail-under=95
+        run: python -m pytest --cov=faridasadov_calculator --cov-report=term-missing --cov-fail-under=95
       - name: Type-check
         run: python -m mypy
       - name: Lint
         run: python -m ruff check .
       - name: Check formatting
         run: python -m ruff format --check .
+      - name: Verify installed wheel in isolation
+        if: matrix.python-version == '3.11'
+        run: |
+          python -m pip wheel . --no-deps --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m venv "$RUNNER_TEMP/calculator-smoke"
+          "$RUNNER_TEMP/calculator-smoke/bin/pip" install --no-index --find-links "$RUNNER_TEMP/wheels" faridasadov-expression-calculator
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/calculator-smoke/bin/python" -c 'import importlib.util, faridasadov_calculator; assert importlib.util.find_spec("calculator") is None'
+          "$RUNNER_TEMP/calculator-smoke/bin/calculator" --language en --number-style point -e '2*sin(pi)+3.142' | grep -Fx 'Result: 3.142'
+          "$RUNNER_TEMP/calculator-smoke/bin/python" -m faridasadov_calculator --language en -e '-sin(pi)' | grep -Fx 'Result: 0'

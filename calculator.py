@@ -1,35 +1,7 @@
-"""Public calculator API and executable entry point."""
+"""Legacy checkout-only entry point. Installed users should import faridasadov_calculator."""
 
-from calculator_cli import main, parse_style
-from calculator_core import (
-    FUNCTIONS,
-    OPERATORS,
-    Token,
-    TokenType,
-    eval_rpn,
-    evaluate_expression,
-    to_rpn,
-    tokenize,
-)
-from calculator_locale import AmbiguousNumberError, NumberStyle, parse_number
-
-__version__ = "0.1.0"
-
-__all__ = [
-    "AmbiguousNumberError",
-    "FUNCTIONS",
-    "NumberStyle",
-    "OPERATORS",
-    "Token",
-    "TokenType",
-    "eval_rpn",
-    "evaluate_expression",
-    "main",
-    "parse_number",
-    "parse_style",
-    "to_rpn",
-    "tokenize",
-]
+from faridasadov_calculator import *  # noqa: F403
+from faridasadov_calculator import __all__, __version__, main  # noqa: F401
 
 if __name__ == "__main__":
     main()

@@ -15,7 +15,8 @@ $ python -m pip install .
 $ calculator
 ```
 
-You can also run it directly from the checkout:
+You can also run `python -m faridasadov_calculator`, or run the legacy script
+directly from the checkout:
 
 ```console
 $ python calculator.py
@@ -140,6 +141,20 @@ not `1,000,000`. For example, start the CLI in comma mode with:
 $ calculator --number-style comma
 ```
 
+To set a persistent CLI default without changing every command, set the
+`CALCULATOR_NUMBER_STYLE` environment variable to `auto`, `point`, or `comma`:
+
+```console
+$ export CALCULATOR_NUMBER_STYLE=point
+$ calculator -e "3.142"
+Sonuç: 3.142
+```
+
+The precedence is the embedding `main(style=...)` argument, then the explicit
+`--number-style` option, then the environment variable, then `auto`. An invalid
+variable is an error unless overridden. The environment variable affects only
+the CLI; the Python API still defaults to `auto` and accepts an explicit style.
+
 Literals outside the group-of-three pattern, such as `0.125`, `0,125`,
 `0.000`, `2,5`, `1234.5`, and `0,5000`, are accepted in `auto`. In a fixed
 style they are accepted only if they use that style's decimal separator.
@@ -147,7 +162,7 @@ style they are accepted only if they use that style's decimal separator.
 The Python API takes the same choice:
 
 ```python
-from calculator import NumberStyle, evaluate_expression
+from faridasadov_calculator import NumberStyle, evaluate_expression
 
 evaluate_expression("2,5 + 1")  # 3.5
 evaluate_expression("1.000")  # raises AmbiguousNumberError (a ValueError)
@@ -177,11 +192,18 @@ the user, so the CLI loop catches a single exception family:
 
 ## Code organization and public API
 
-`calculator.py` is the public facade and CLI entry point; `calculator_locale.py`
-handles numeric formats, `calculator_core.py` parses and evaluates expressions,
-and `calculator_cli.py` implements the interface. `calculator.__all__` lists
-the supported wildcard exports. Existing explicit imports such as
-`evaluate_expression`, `NumberStyle`, `Token`, and `main` continue to work.
+The installed Python API lives under the project-specific
+`faridasadov_calculator` package, with `core`, `number`, `errors`, and `cli`
+modules. Import supported symbols from `faridasadov_calculator` (see its
+`__all__`). This replaces the old installed top-level `calculator` module: change
+`from calculator import ...` to `from faridasadov_calculator import ...` when
+upgrading. `calculator.py` remains a compatibility shim for running from a
+checkout, but is not installed. The `calculator` command is unchanged.
+
+Evaluation errors are `CalculatorError` subclasses of `ValueError`; their
+stable `code` and `details` fields are independent of the Turkish API message.
+`error.localized("en")` provides the English message, and
+`AmbiguousNumberError` remains available for specifically catching ambiguity.
 
 ## Development
 
@@ -189,7 +211,7 @@ the supported wildcard exports. Existing explicit imports such as
 $ python -m venv .venv
 $ .venv/bin/pip install -e ".[dev]"
 
-$ .venv/bin/python -m pytest --cov=calculator --cov-report=term-missing
+$ .venv/bin/python -m pytest --cov=faridasadov_calculator --cov-report=term-missing --cov-fail-under=95
 $ .venv/bin/python -m mypy
 $ .venv/bin/python -m ruff check .
 $ .venv/bin/python -m ruff format --check .
@@ -231,10 +253,12 @@ and formatting check on Python 3.10 through 3.15.
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
 - CLI results are formatted to 15 significant digits, which removes common
   floating-point artifacts such as `0.30000000000000004`. Negative zero is
-  displayed as `0`. When the final operation is `sin` or `tan` at an exact
-  float multiple of pi, or `cos` at an odd multiple of pi/2, the CLI displays
-  zero (for multiples up to one million); small nonzero values are not generally
-  rounded to zero. The Python API returns the raw floating-point result, so
+  displayed as `0`. For CLI display, `sin` and `tan` at an exact float
+  multiple of pi, and `cos` at an odd multiple of pi/2, are treated as zero
+  during a separate evaluation (for multiples up to one million), even inside
+  larger expressions. If this would make the expression invalid, the raw result
+  is displayed instead. Small nonzero values are not generally rounded to zero.
+  The Python API returns the raw floating-point result, so
   `evaluate_expression("sin(pi)")` still has a tiny residue. This is a display
   convention, not arbitrary-precision arithmetic; other floating-point errors
   and underflow remain possible.

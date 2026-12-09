@@ -4,6 +4,7 @@ import math
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -118,3 +119,52 @@ def test_cli_process_help_does_not_start_interactive_loop() -> None:
     assert "--number-style" in result.stdout
     assert "İşlem girin" not in result.stdout
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize("flag", ["-e", "--expression"])
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [("-2**2", "-4"), ("-(2+3)", "-5"), ("-sin(pi/2)", "-1"), ("--2", "2")],
+)
+def test_cli_negative_expression(flag: str, expression: str, expected: str) -> None:
+    result = _run_cli(flag, expression)
+    assert result.returncode == 0
+    assert result.stdout == f"Sonuç: {expected}\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("args", [("-e",), ("-e", "--number-style", "point")])
+def test_cli_missing_expression(args: tuple[str, ...]) -> None:
+    result = _run_cli(*args)
+    assert result.returncode == 2
+    assert "expected one argument" in result.stderr
+
+
+@pytest.mark.parametrize("filename", ["expressions.txt", "-"])
+def test_cli_rejects_conflicting_input_modes(filename: str) -> None:
+    result = _run_cli("-e", "2+2", filename)
+    assert result.returncode == 2
+    assert "birlikte kullanılamaz" in result.stderr
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "invalid_utf8"])
+def test_cli_file_read_errors(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "expressions.txt"
+    if kind == "directory":
+        source.mkdir()
+    elif kind == "invalid_utf8":
+        source.write_bytes(b"\xff\n")
+    result = _run_cli(str(source))
+    assert result.returncode == 1
+    assert "Hata: Girdi okunamadı:" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert result.stdout == ""
+
+
+def test_cli_end_of_options_preserves_filename(tmp_path: Path) -> None:
+    source = tmp_path / "expressions.txt"
+    source.write_text("2+3\n", encoding="utf-8")
+    result = _run_cli("--", str(source))
+    assert result.returncode == 0
+    assert result.stdout == "Sonuç: 5\n"

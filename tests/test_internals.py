@@ -58,11 +58,11 @@ class TestToRpnGuards:
             _validate_tokens(tokens)
 
     def test_unknown_constant_is_rejected(self) -> None:
-        # The tokenizer only emits pi/e, so an unknown constant can only come
-        # from a hand-built token list. Dropping it would silently change the
-        # result: this used to convert to [1.0] and evaluate as 1.0.
-        tokens = [Token(TokenType.CONSTANT, "tau"), Token(TokenType.NUMBER, 1.0)]
-        with pytest.raises(ValueError, match="Bilinmeyen sabit: 'tau'"):
+        # The tokenizer only emits pi/e/tau, so an unknown constant can only
+        # come from a hand-built token list. Dropping it would silently change
+        # the result: this used to convert to [1.0] and evaluate as 1.0.
+        tokens = [Token(TokenType.CONSTANT, "phi"), Token(TokenType.NUMBER, 1.0)]
+        with pytest.raises(ValueError, match="Bilinmeyen sabit: 'phi'"):
             to_rpn(tokens)
 
     def test_unknown_token_type_is_rejected_by_to_rpn(self) -> None:
@@ -78,7 +78,7 @@ class TestToRpnGuards:
 
     @pytest.mark.parametrize(
         ("value", "expected"),
-        [("pi", math.pi), ("e", math.e)],
+        [("pi", math.pi), ("e", math.e), ("tau", math.tau)],
     )
     def test_known_constants_convert(self, value: str, expected: float) -> None:
         tokens = [Token(TokenType.CONSTANT, value)]

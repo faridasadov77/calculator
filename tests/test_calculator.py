@@ -596,7 +596,8 @@ class TestEntryPoint:
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
         runpy.run_path(
-            str(Path(__file__).parent / "calculator.py"), run_name="__main__"
+            str(Path(__file__).resolve().parents[1] / "calculator.py"),
+            run_name="__main__",
         )
 
         output = capsys.readouterr().out
@@ -815,9 +816,9 @@ def test_expression_flag_reports_error_and_exits_nonzero(
     with pytest.raises(SystemExit) as raised:
         main(["-e", "1/0"])
     assert raised.value.code == 1
-    out = capsys.readouterr().out
-    assert "Hata: Sıfıra bölme tanımsızdır" in out
-    assert "Sonuç:" not in out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "Hata: Sıfıra bölme tanımsızdır\n"
 
 
 def test_expression_flag_respects_number_style(
@@ -832,9 +833,10 @@ def test_expression_flag_rejects_forbidden_separator(
 ) -> None:
     with pytest.raises(SystemExit):
         main(["-e", "2,5 + 1", "--number-style", "point"])
-    out = capsys.readouterr().out
-    assert "Hata:" in out
-    assert "Sonuç:" not in out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Hata: Geçersiz sayı formatı: '2,5'" in captured.err
+    assert "  2,5 + 1\n  ^\n" in captured.err
 
 
 def test_file_mode_reads_expressions_from_file(
@@ -859,12 +861,10 @@ def test_file_mode_reports_errors_continues_and_exits_nonzero(
     with pytest.raises(SystemExit) as raised:
         main([str(expressions_file)])
     assert raised.value.code == 1
-    out = capsys.readouterr().out
-    assert "Sonuç: 5" in out
-    assert "Hata: Sıfıra bölme tanımsızdır" in out
-    assert "Sonuç: 20" in out
-    assert out.index("Sonuç: 5") < out.index("Hata:") < out.index("Sonuç: 20")
-    assert "Hesap Makinesi" not in out
+    captured = capsys.readouterr()
+    assert captured.out == "Sonuç: 5\nSonuç: 20\n"
+    assert captured.err == "Satır 3: Hata: Sıfıra bölme tanımsızdır\n"
+    assert "Hesap Makinesi" not in captured.out
 
 
 def test_file_mode_dash_reads_from_stdin(

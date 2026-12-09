@@ -1,6 +1,8 @@
 """Regression tests for shared parsing, resource limits and raw CLI mode."""
 
 import contextlib
+import math
+from typing import Callable
 from unittest.mock import patch
 
 import pytest
@@ -33,7 +35,9 @@ def test_raw_preserves_domain_error(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as error:
         main(["--language", "en", "--raw", "-e", "(-1) ** sin(pi)"])
     assert error.value.code == 1
-    assert "fractional exponent" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "fractional exponent" in captured.err
 
 
 def test_display_parses_once() -> None:
@@ -105,18 +109,30 @@ def test_oversized_blank_expression_reports_the_documented_cli_error(
     with pytest.raises(SystemExit) as error:
         main(["--language", "en", "-e", " " * (MAX_EXPRESSION_LENGTH + 1)])
     assert error.value.code == 1
-    output = capsys.readouterr().out
-    assert "Expression is too long" in output
-    assert str(MAX_EXPRESSION_LENGTH) in output
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Expression is too long" in captured.err
+    assert str(MAX_EXPRESSION_LENGTH) in captured.err
 
 
-def test_display_without_fallback_propagates_error() -> None:
+def test_display_without_raw_result_propagates_error() -> None:
     with pytest.raises(CalculatorError) as error:
         evaluate_display("1/0", NumberStyle.AUTO)
     assert error.value.code == "division_zero"
 
 
-def test_display_retains_raw_result_when_snapping_invalidates_expression() -> None:
-    assert evaluate_for_display("1/sin(pi)", NumberStyle.AUTO) == evaluate_expression(
-        "1/sin(pi)"
-    )
+@pytest.mark.parametrize("expression", ["1/sin(pi)", "1%cos(pi/2)", "log(sin(pi))"])
+def test_display_reports_operations_undefined_at_snapped_roots(
+    expression: str,
+) -> None:
+    """Displaying sin(pi) as 0 while 1/sin(pi) prints 8.16e15 was incoherent."""
+    assert math.isfinite(evaluate_expression(expression))
+    evaluators: list[Callable[[], float]] = [
+        lambda: evaluate_for_display(expression, NumberStyle.AUTO),
+        lambda: evaluate_display(
+            expression, NumberStyle.AUTO, evaluate_expression(expression)
+        ),
+    ]
+    for evaluate in evaluators:
+        with pytest.raises(CalculatorError):
+            evaluate()

@@ -14,11 +14,11 @@ MESSAGES: dict[str, tuple[str, str]] = {
     ),
     "grouping": (
         "Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; {hint}",
-        "Invalid number format: '{literal}' — check --number-style; thousands separators are unsupported",
+        "Invalid number format: '{literal}' — thousands separators are unsupported; {hint_en}",
     ),
     "separator": (
         "Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{separator}'; binlik ayırıcı desteklenmez; {hint}",
-        "Invalid number format: '{literal}' — check --number-style; thousands separators are unsupported",
+        "Invalid number format: '{literal}' — separator '{separator}' is not allowed in this number style; thousands separators are unsupported; {hint_en}",
     ),
     "ambiguous": (
         "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcı olarak nokta için --number-style point, virgül için --number-style comma kullanın; binlik ayırıcı desteklenmez.",
@@ -83,20 +83,45 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Fonksiyonun tanım kümesi dışında",
         "Argument is outside the function's domain",
     ),
+    "tan_pole": (
+        "Tanjant π/2'nin tek katlarında tanımsızdır",
+        "Tangent is undefined at odd multiples of pi/2",
+    ),
+    "trig_precision": (
+        "Trigonometri girdisi çok büyük; açı duyarlılığı kayboldu",
+        "Trigonometric argument is too large for meaningful angle precision",
+    ),
+    "invalid_name_value": (
+        "'{name}' değeri sonlu bir gerçek sayı olmalıdır",
+        "'{name}' must be a finite real number",
+    ),
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
 }
 
 
 class CalculatorError(ValueError):
-    """A calculator failure with a stable code and structured parameters."""
+    """A calculator failure with a stable code and structured parameters.
 
-    def __init__(self, code: str, **details: object) -> None:
+    ``position`` is an optional zero-based character offset into the original
+    expression, used by the CLI to point at the offending input. It is kept
+    separate from ``details`` so message templates never depend on it.
+    """
+
+    def __init__(
+        self, code: str, *, position: int | None = None, **details: object
+    ) -> None:
         self.code = code
+        self.position = position
         self.details = details
         super().__init__(self.localized("tr"))
 
     def localized(self, language: str) -> str:
-        return MESSAGES[self.code][1 if language == "en" else 0].format(**self.details)
+        details = self.details
+        if language == "en" and "hint" in details and "hint_en" not in details:
+            # Embedders constructing separator/grouping errors by hand may only
+            # supply ``hint``; degrade gracefully instead of raising KeyError.
+            details = {**details, "hint_en": details["hint"]}
+        return MESSAGES[self.code][1 if language == "en" else 0].format(**details)
 
 
 class AmbiguousNumberError(CalculatorError):

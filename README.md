@@ -8,7 +8,7 @@ so expressions cannot execute arbitrary code.
 
 ## Installation and usage
 
-Install the project to get the `calculator` command:
+Python 3.10 or later is required. Install the project to get the `calculator` command:
 
 ```console
 $ python -m pip install .
@@ -72,20 +72,21 @@ the way to state the locale:
 | `--number-style` | `.` | `,` | `1,000` | `1.000` | `1.000e2` | `12.345` |
 | --- | --- | --- | --- | --- | --- | --- |
 | `auto` (default) | decimal | decimal | error: ambiguous | error: ambiguous | error: ambiguous | error: ambiguous |
-| `point` | decimal | thousands group → error | error | `1` | `100` | `12.345` |
-| `comma` | thousands group → error | decimal | `1` | error | error | error |
+| `point` | decimal | rejected | error | `1` | `100` | `12.345` |
+| `comma` | rejected | decimal | `1` | error | error | error |
 
-In a fixed style the separator that is not the decimal separator can only be
-a thousands group, and since thousands separators are not supported, it is
-rejected rather than reinterpreted. That is why `1,000` is an error in `point`
-as well: the fix for thousands input is to write the digits out (`1000`), not
-to switch style. Multi-group literals such as `1,000,000` are always rejected
-with a thousands-separator error in every style.
+In a fixed style, the other separator is always rejected, even when the
+literal is not ambiguous: `2,5` is an error in `point`, and `2.5` is an
+error in `comma`. Thousands separators are never supported; write `1000000`,
+not `1,000,000`. For example, start the CLI in comma mode with:
 
-Literals that fall outside the group-of-three pattern keep their decimal
-meaning wherever the separator is a decimal separator: `0.125`, `0,125`,
-`0.000`, `2,5`, `1234.5`, and even `0,5000`. In `auto` these are never
-ambiguous, because a leading zero cannot be a thousands group.
+```console
+$ calculator --number-style comma
+```
+
+Literals outside the group-of-three pattern, such as `0.125`, `0,125`,
+`0.000`, `2,5`, `1234.5`, and `0,5000`, are accepted in `auto`. In a fixed
+style they are accepted only if they use that style's decimal separator.
 
 The Python API takes the same choice:
 
@@ -149,7 +150,7 @@ and formatting check on Python 3.10 through 3.15.
 - The decimal comma must sit directly between digits: `2,5` works, but
   `2 , 5` is rejected. There are no thousand separators, and literals whose
   value depends on the decimal separator (`1,000`, `1.000`, `1.000e2`,
-  `12.345`) are rejected instead of being interpreted silently. Select a
+  `12.345`) are rejected in `auto` instead of being interpreted silently. Select a
   locale with `--number-style point|comma` (or the `style` argument of
   `evaluate_expression`) when your input uses a fixed decimal separator; see
   [Number formats and locale](#number-formats-and-locale).

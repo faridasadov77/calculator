@@ -107,9 +107,7 @@ def _matrix_cases() -> tuple[
     """Split the matrix into value cells and error cells.
 
     'error: ambiguous' names AmbiguousNumberError; a plain 'error' cell
-    (including 'thousands group -> error') is a different ValueError. The '.'
-    and ',' columns classify the separator characters and carry no literal of
-    their own to evaluate, so they are skipped.
+    is a different ValueError. Separator columns are exercised separately.
     """
     values: list[tuple[NumberStyle, str, float]] = []
     errors: list[tuple[NumberStyle, str, type[ValueError]]] = []
@@ -182,14 +180,31 @@ def test_test_layout_table_lists_every_test_file() -> None:
 def test_non_group_literals_keep_their_decimal_meaning(
     style: NumberStyle, literal: str, expected: float
 ) -> None:
-    """'Number formats and locale': the paragraph listing these literals.
+    forbidden = (style == NumberStyle.DECIMAL_POINT and "," in literal) or (
+        style == NumberStyle.DECIMAL_COMMA and "." in literal
+    )
+    if forbidden:
+        with pytest.raises(ValueError):
+            evaluate_expression(literal, style)
+    else:
+        assert evaluate_expression(literal, style) == expected
 
-    A mantissa that cannot be a thousands group has a single possible
-    reading, so it keeps its decimal meaning even in a fixed style: the
-    style only decides literals that could be read either way ('1,000',
-    '12.345'), as the matrix above shows.
-    """
-    assert evaluate_expression(literal, style) == expected
+
+@pytest.mark.parametrize("row", _table(_MATRIX_HEADER))
+def test_number_format_matrix_separator_columns(row: list[str]) -> None:
+    style = _matrix_style(row[0])
+    for separator, description in zip((".", ","), row[1:3]):
+        for fraction in ("5", "50", "5000"):
+            literal = f"2{separator}{fraction}"
+            if description == "decimal":
+                assert evaluate_expression(literal, style) == float(
+                    literal.replace(",", ".")
+                )
+            elif description == "rejected":
+                with pytest.raises(ValueError):
+                    evaluate_expression(literal, style)
+            else:
+                raise AssertionError(f"unparseable separator cell {description!r}")
 
 
 def test_floating_point_operations_may_still_underflow() -> None:

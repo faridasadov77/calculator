@@ -91,6 +91,20 @@ def test_cli_process_respects_number_style() -> None:
     assert result.stdout.rstrip().endswith("Güle güle!")
 
 
+@pytest.mark.parametrize(
+    ("style", "invalid", "valid"),
+    [("point", "2,5 + 1,5", "2.5 + 1.5"), ("comma", "2.5 + 1.5", "2,5 + 1,5")],
+)
+def test_cli_fixed_style_rejects_other_decimal_and_recovers(
+    style: str, invalid: str, valid: str
+) -> None:
+    result = _run_cli("--number-style", style, input_text=f"{invalid}\n{valid}\nquit\n")
+    assert result.returncode == 0
+    assert "Hata:" in result.stdout
+    assert "Sonuç: 4" in result.stdout
+    assert result.stdout.index("Hata:") < result.stdout.index("Sonuç: 4")
+
+
 def test_cli_process_rejects_invalid_option_before_starting() -> None:
     result = _run_cli("--number-style", "unknown")
     assert result.returncode == 2

@@ -431,6 +431,25 @@ class TestEvaluateExpression:
             evaluate_expression(src, style)
         assert not isinstance(_raised(style, src), AmbiguousNumberError)
 
+    @pytest.mark.parametrize(
+        ("style", "src"),
+        [
+            (NumberStyle.DECIMAL_POINT, "2,5"),
+            (NumberStyle.DECIMAL_POINT, "2,5 + 1,5"),
+            (NumberStyle.DECIMAL_POINT, "0,0001e-2"),
+            (NumberStyle.DECIMAL_COMMA, "2.5"),
+            (NumberStyle.DECIMAL_COMMA, "2.5 + 1.5"),
+            (NumberStyle.DECIMAL_COMMA, ".5e2"),
+            (NumberStyle.DECIMAL_COMMA, "2."),
+        ],
+    )
+    def test_fixed_style_rejects_other_decimal_separator(
+        self, style: NumberStyle, src: str
+    ) -> None:
+        with pytest.raises(ValueError, match="ayırıcı") as excinfo:
+            evaluate_expression(src, style)
+        assert not isinstance(excinfo.value, AmbiguousNumberError)
+
     def test_style_accepts_its_string_value(self) -> None:
         assert evaluate_expression("1.000", "point") == 1.0
         assert evaluate_expression("1,000", "comma") == 1.0

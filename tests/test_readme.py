@@ -17,7 +17,7 @@ from faridasadov_calculator import (
     main,
 )
 
-_README = Path(__file__).with_name("README.md")
+_README = Path(__file__).resolve().parents[1] / "README.md"
 
 
 def _is_separator_row(row: list[str]) -> bool:
@@ -155,8 +155,10 @@ def test_number_format_matrix_error_cells(
 
 
 def test_test_layout_table_lists_every_test_file() -> None:
-    documented = {_code(file_cell) for file_cell, _covers in _table(["File", "Covers"])}
-    present = {path.name for path in _README.parent.glob("test_*.py")}
+    paths = [_code(file_cell) for file_cell, _covers in _table(["File", "Covers"])]
+    assert all(path.startswith("tests/") for path in paths)
+    documented = {Path(path).name for path in paths}
+    present = {path.name for path in (_README.parent / "tests").glob("test_*.py")}
     assert documented == present
 
 
@@ -207,9 +209,11 @@ def test_number_format_matrix_separator_columns(row: list[str]) -> None:
                 raise AssertionError(f"unparseable separator cell {description!r}")
 
 
-def test_floating_point_operations_may_still_underflow() -> None:
-    """'Known limitations': operations can underflow even though literals cannot."""
-    assert evaluate_expression("1e-300 * 1e-300") == 0.0
+def test_floating_point_underflow_to_zero_is_reported() -> None:
+    """'Known limitations': nonzero results that round to zero raise underflow."""
+    with pytest.raises(ValueError, match="alt taşma"):
+        evaluate_expression("1e-300 * 1e-300")
+    assert evaluate_expression("0 * 1e-300") == 0.0
 
 
 @pytest.mark.parametrize(("src", "expected"), [("+5", 5), ("5 + +3", 8)])

@@ -2,6 +2,7 @@
 
 from .cli import main, parse_style
 from .core import (
+    CONSTANTS,
     FUNCTIONS,
     OPERATORS,
     Token,
@@ -18,6 +19,7 @@ __version__ = "0.2.0"
 
 __all__ = [
     "AmbiguousNumberError",
+    "CONSTANTS",
     "CalculatorError",
     "FUNCTIONS",
     "NumberStyle",

@@ -4,9 +4,10 @@ import argparse
 import os
 import re
 import sys
-from typing import Iterable, Sequence
+from typing import Iterable, Mapping, Sequence, TextIO
 
 from .core import (
+    CONSTANTS,
     FUNCTIONS,
     evaluate_display,
     evaluate_expression,
@@ -20,13 +21,16 @@ _STYLE_LABELS = {
     NumberStyle.DECIMAL_POINT: "ondalık ayırıcı nokta; virgül reddedilir",
     NumberStyle.DECIMAL_COMMA: "ondalık ayırıcı virgül; nokta reddedilir",
 }
+_FUNCTION_LIST = ", ".join(FUNCTIONS)
+_CONSTANT_LIST = ", ".join(CONSTANTS)
+_CARET_WINDOW = 78
 
 # A bare option-like token after -e/--expression is ambiguous with valid
 # double-unary expressions such as --2 and --pi. Preserve unknown options so
 # argparse can diagnose them, while still attaching values that are clearly
 # expressions or begin with a known calculator name.
 _OPTION_LIKE_RE = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*(?:=.*)?$")
-_EXPRESSION_NAMES = frozenset(FUNCTIONS) | {"pi", "e"}
+_EXPRESSION_NAMES = frozenset(FUNCTIONS) | frozenset(CONSTANTS) | {"ans"}
 
 
 def _is_unknown_option(value: str) -> bool:
@@ -155,21 +159,75 @@ def _english_error(error: ValueError) -> str:
     return error.localized("en") if isinstance(error, CalculatorError) else str(error)
 
 
-def _error_text(error: ValueError, language: str) -> str:
+def _error_text(error: ValueError, language: str, *, line: int | None = None) -> str:
+    location = (
+        (f"Line {line}: " if language == "en" else f"Satır {line}: ")
+        if line is not None
+        else ""
+    )
     label = "Error" if language == "en" else "Hata"
     message = _english_error(error) if language == "en" else str(error)
-    return f"{label}: {message}"
+    return f"{location}{label}: {message}"
 
 
-def _evaluate_for_display(expr: str, style: NumberStyle, raw: bool = False) -> float:
-    """Select raw API semantics or the backward-compatible CLI convention."""
-    return (
-        evaluate_expression(expr, style) if raw else evaluate_for_display(expr, style)
-    )
+def _caret_lines(expr: str, error: ValueError) -> list[str]:
+    """Return a two-line single-row excerpt pointing at ``error.position``.
+
+    Multi-line input, errors without a source offset (such as division by
+    zero), and out-of-range offsets produce no excerpt. Long expressions are
+    windowed around the offset so the caret stays on screen; tabs are shown
+    as one space so character offsets match display columns one-to-one.
+    """
+    position = error.position if isinstance(error, CalculatorError) else None
+    if (
+        position is None
+        or "\n" in expr
+        or "\r" in expr
+        or position < 0
+        or position > len(expr)
+    ):
+        return []
+    if len(expr) <= _CARET_WINDOW:
+        start = 0
+    else:
+        start = max(0, min(position - _CARET_WINDOW // 2, len(expr) - _CARET_WINDOW))
+    end = min(len(expr), start + _CARET_WINDOW)
+    before = "..." if start > 0 else ""
+    after = "..." if end < len(expr) else ""
+    body = expr[start:end].replace("\t", " ")
+    column = 2 + len(before) + (position - start)
+    return [f"  {before}{body}{after}", " " * column + "^"]
+
+
+def _print_diagnostic(
+    error: ValueError,
+    language: str,
+    stream: TextIO,
+    *,
+    expr: str | None = None,
+    line: int | None = None,
+) -> None:
+    print(_error_text(error, language, line=line), file=stream)
+    if expr is not None:
+        for row in _caret_lines(expr, error):
+            print(row, file=stream)
+
+
+def _evaluate_for_display(
+    expr: str,
+    style: NumberStyle,
+    raw: bool = False,
+    *,
+    names: Mapping[str, float] | None = None,
+) -> float:
+    """Select raw API semantics or the CLI exact-root display convention."""
+    if raw:
+        return evaluate_expression(expr, style, names=names)
+    return evaluate_for_display(expr, style, names=names)
 
 
 def _display_result(expr: str, result: float, style: NumberStyle) -> str:
-    """Format a display-only re-evaluation with exact trig roots."""
+    """Format using the shared single-parse display evaluator and raw ``result``."""
     return _format_result(evaluate_display(expr, style, result))
 
 
@@ -188,22 +246,28 @@ def _run_batch(
 ) -> bool:
     """Read expressions from ``source`` one per line and print each result.
 
-    Blank lines are skipped. A ``ValueError`` on one line is reported as a
-    ``Hata:`` line and processing continues with the next line, so a single
-    bad expression does not abort the whole batch. Returns ``True`` if every
-    evaluated line succeeded, or ``False`` if at least one line failed.
+    Results go to stdout; a ``ValueError`` on one line is reported to stderr
+    with its 1-based line number (and a caret when available) while processing
+    continues with the next line. Blank lines are skipped; non-blank lines
+    keep leading and trailing whitespace so the expression length limit means
+    the same thing as in ``-e`` and the Python API. ``ans`` holds the last
+    successful result once one exists; failed lines leave it unchanged.
+    Returns ``True`` if every evaluated line succeeded, else ``False``.
     """
     had_error = False
-    for line in source:
-        expr = line.strip()
-        if not expr:
+    ans: float | None = None
+    for line_number, raw_line in enumerate(source, start=1):
+        expr = raw_line.rstrip("\r\n")
+        if not expr.strip():
             continue
+        names = {"ans": ans} if ans is not None else None
         try:
-            result = _evaluate_for_display(expr, number_style, raw)
+            result = _evaluate_for_display(expr, number_style, raw, names=names)
         except ValueError as error:
-            print(_error_text(error, language))
+            _print_diagnostic(error, language, sys.stderr, expr=expr, line=line_number)
             had_error = True
             continue
+        ans = result
         print(f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}")
     return not had_error
 
@@ -291,12 +355,12 @@ def main(
                 f"CALCULATOR_NUMBER_STYLE: {_english_error(error) if lang == 'en' else error}"
             )
 
-    # Single-expression mode: clean, scripting-friendly output, no banner.
+    # Single-expression mode: result on stdout, diagnostics on stderr, no banner.
     if args.expression is not None:
         try:
             result = _evaluate_for_display(args.expression, number_style, args.raw)
         except ValueError as error:
-            print(_error_text(error, lang))
+            _print_diagnostic(error, lang, sys.stderr, expr=args.expression)
             sys.exit(1)
         print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
         return
@@ -324,19 +388,16 @@ def main(
         print(
             "Operators: +, -, *, /, %, ** or ^ (power); implicit multiplication supported"
         )
-        print(
-            "Functions: sqrt, sin, cos, tan, asin, acos, atan, log, ln, exp, abs, floor, ceil"
-        )
-        print("Constants: pi, e")
+        print(f"Functions: {_FUNCTION_LIST}")
+        print(f"Constants: {_CONSTANT_LIST}")
         print(f"Number style: {number_style.value}")
+        print("Previous result is available as 'ans'")
         print("Enter 'q' or 'quit' to exit")
     else:
         print("Hesap Makinesi")
         print("İşlemler: +, -, *, /, %, ** veya ^ (üs alma)")
-        print(
-            "Fonksiyonlar: sqrt, sin, cos, tan, asin, acos, atan, log, ln, exp, abs, floor, ceil"
-        )
-        print("Sabitler: pi, e")
+        print(f"Fonksiyonlar: {_FUNCTION_LIST}")
+        print(f"Sabitler: {_CONSTANT_LIST}")
         print("Parantez desteklenir: (5 + 3) * 2")
         print("Örnekler: 5 + 3 * 2, (5 + 3) * 2, sqrt(25), 2 ** 3, sin(pi/2)")
         if number_style == NumberStyle.AUTO:
@@ -345,7 +406,11 @@ def main(
             )
         else:
             print(f"Sayı biçimi: {number_style.value} ({_STYLE_LABELS[number_style]})")
+        print("Önceki sonuç 'ans' ile kullanılabilir")
         print("Çıkmak için 'q' veya 'quit' yazın")
+    # Interactive errors stay on stdout so prompts, results and diagnostics
+    # remain in order in a terminal transcript (unlike -e and batch mode).
+    ans: float | None = None
     while True:
         try:
             expr = input(
@@ -358,11 +423,13 @@ def main(
             if not expr.strip():
                 continue
 
-            result = _evaluate_for_display(expr, number_style, args.raw)
+            names = {"ans": ans} if ans is not None else None
+            result = _evaluate_for_display(expr, number_style, args.raw, names=names)
+            ans = result
             print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
 
         except ValueError as e:
-            print(_error_text(e, lang))
+            _print_diagnostic(e, lang, sys.stdout, expr=expr)
         except KeyboardInterrupt:
             print("\nExiting..." if lang == "en" else "\nÇıkılıyor...")
             break

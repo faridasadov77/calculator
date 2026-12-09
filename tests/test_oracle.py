@@ -8,8 +8,9 @@ associativity, and any change that lets an exception outside the documented
 
 A handful of oracle outcomes map to an expected `ValueError` on the
 calculator side: `ZeroDivisionError` / `OverflowError` from CPython,
-a `complex` result from a negative base with a fractional exponent, and
-results that overflowed to inf.
+a `complex` result from a negative base with a fractional exponent,
+results that overflowed to inf, and operations CPython silently underflows
+to `0.0` (which the calculator reports as `underflow`).
 """
 
 import math
@@ -17,7 +18,7 @@ import random
 
 import pytest
 
-from faridasadov_calculator import NumberStyle, evaluate_expression
+from faridasadov_calculator import CalculatorError, NumberStyle, evaluate_expression
 
 _OPS = ("+", "-", "*", "/", "**")
 _SEED_ORACLE = 20261208
@@ -50,8 +51,38 @@ def _evaluate(src: str) -> float:
     return evaluate_expression(src, _PYTHON_NUMBERS)
 
 
-def test_matches_python_eval_oracle() -> None:
-    """Every generated expression must equal Python's own result exactly."""
+def _allow_underflow_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore CPython's silent underflow-to-zero in the operator table only."""
+    import operator
+
+    import faridasadov_calculator.core as core
+
+    def raw_divide(a: float, b: float) -> float:
+        if b == 0:
+            raise CalculatorError("division_zero")
+        return core._checked(a / b)
+
+    def raw_power(a: float, b: float) -> float:
+        try:
+            result = a**b
+        except OverflowError:
+            raise CalculatorError("overflow") from None
+        except ZeroDivisionError:
+            raise CalculatorError("zero_power") from None
+        if isinstance(result, complex):
+            raise CalculatorError("complex_power")  # noqa: TRY004
+        return core._checked(result)
+
+    monkeypatch.setitem(
+        core._OPERATORS, "*", lambda a, b: core._checked(operator.mul(a, b))
+    )
+    monkeypatch.setitem(core._OPERATORS, "/", raw_divide)
+    monkeypatch.setitem(core._OPERATORS, "**", raw_power)
+    monkeypatch.setitem(core._FUNCTIONS, "exp", math.exp)
+
+
+def test_matches_python_eval_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every generated expression equals Python's result, or stops at underflow."""
     rng = random.Random(_SEED_ORACLE)
     for _ in range(_CASES):
         src = _expression(rng)
@@ -67,7 +98,18 @@ def test_matches_python_eval_oracle() -> None:
             with pytest.raises(ValueError):
                 _evaluate(src)
             continue
-        assert _evaluate(src) == expected, src
+        try:
+            actual = _evaluate(src)
+        except CalculatorError as error:
+            # An intermediate result (e.g. 9.975 ** -1e65) underflowing to 0.0
+            # aborts evaluation instead of continuing with a rounded zero.
+            # With only that guard lifted, CPython's exact result must return.
+            assert error.code == "underflow", src
+            with monkeypatch.context() as relaxed:
+                _allow_underflow_to_zero(relaxed)
+                assert _evaluate(src) == expected, src
+            continue
+        assert actual == expected, src
 
 
 def test_garbage_inputs_never_leak_other_exceptions() -> None:

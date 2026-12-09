@@ -80,7 +80,11 @@ def test_english_interactive(
 
 def run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(Path(__file__).with_name("calculator.py")), *args],
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "calculator.py"),
+            *args,
+        ],
         input=input_text,
         text=True,
         capture_output=True,
@@ -91,12 +95,10 @@ def run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str
 def test_english_batch_and_help() -> None:
     result = run_cli("--language", "en", "-", input_text="2pi\n1/0\n1,000\n")
     assert result.returncode == 1
-    assert "Result: 6.28318530717959" in result.stdout
-    assert (
-        "Error: Division" in result.stdout
-        and "Error: Ambiguous number" in result.stdout
-    )
-    assert "1000" in result.stdout and "1.000" in result.stdout
+    assert result.stdout == "Result: 6.28318530717959\n"
+    assert "Line 2: Error: Division" in result.stderr
+    assert "Line 3: Error: Ambiguous number" in result.stderr
+    assert "1000" in result.stderr and "1.000" in result.stderr
     help_result = run_cli("--language", "en", "--help")
     assert (
         help_result.returncode == 0 and "Expression calculator." in help_result.stdout
@@ -146,8 +148,8 @@ def test_cli_display_roots_apply_before_reporting_errors(
 def test_cli_display_rescue_does_not_hide_genuine_domain_errors() -> None:
     result = run_cli("--language", "en", "-e", "sqrt(-1)")
     assert result.returncode == 1
-    assert result.stdout == ("Error: Square root of a negative number is undefined\n")
-    assert result.stderr == ""
+    assert result.stdout == ""
+    assert result.stderr == ("Error: Square root of a negative number is undefined\n")
 
 
 @pytest.mark.parametrize(
@@ -173,12 +175,14 @@ def test_nested_trig_display(expression: str, expected: str | None) -> None:
         assert displayed == expected
 
 
-def test_display_falls_back_when_snapping_makes_expression_invalid() -> None:
+def test_display_rejects_division_by_snapped_root_with_precomputed_raw() -> None:
     from faridasadov_calculator.cli import _display_result
 
     expression = "1/sin(pi)"
     result = evaluate_expression(expression)
-    assert _display_result(expression, result, NumberStyle.AUTO) == f"{result:.15g}"
+    with pytest.raises(calculator.CalculatorError) as error:
+        _display_result(expression, result, NumberStyle.AUTO)
+    assert error.value.code == "division_zero"
     assert evaluate_expression("sin(pi)") != 0.0
 
 
@@ -249,7 +253,7 @@ def test_environment_option_can_restore_auto(
     with pytest.raises(SystemExit) as excinfo:
         main(["--number-style", "auto", "-e", "3.142"])
     assert excinfo.value.code == 1
-    assert "Belirsiz" in capsys.readouterr().out
+    assert "Belirsiz" in capsys.readouterr().err
 
 
 def test_file_batch_uses_environment(

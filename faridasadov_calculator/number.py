@@ -90,17 +90,29 @@ def parse_number(s: str) -> float:
     return value
 
 
-def _decimal_separator_hint(style: NumberStyle) -> str:
-    """Return the separator advice appropriate for ``style``.
+def _decimal_separator_hint(style: NumberStyle, language: str = "tr") -> str:
+    """Return the separator advice appropriate for ``style`` and ``language``.
 
     In a fixed style the other separator is rejected, so suggesting it as
     a decimal separator would be wrong.
     """
     if style == NumberStyle.DECIMAL_COMMA:
-        return "ondalık ayırıcı olarak ',' kullanın"
+        return (
+            "use ',' as the decimal separator"
+            if language == "en"
+            else "ondalık ayırıcı olarak ',' kullanın"
+        )
     if style == NumberStyle.DECIMAL_POINT:
-        return "ondalık ayırıcı olarak '.' kullanın"
-    return "nokta veya virgül ondalık ayırıcıdır"
+        return (
+            "use '.' as the decimal separator"
+            if language == "en"
+            else "ondalık ayırıcı olarak '.' kullanın"
+        )
+    return (
+        "use '.' or ',' as the decimal separator (one per number)"
+        if language == "en"
+        else "nokta veya virgül ondalık ayırıcıdır"
+    )
 
 
 def check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None:
@@ -118,7 +130,10 @@ def check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None
         # Only suggest grouping when the literal actually resembles grouped digits.
         if re.fullmatch(r"[1-9][0-9]{0,2}([.,][0-9]{3})+([.,][0-9]+)?", mantissa):
             raise CalculatorError(
-                "grouping", literal=literal, hint=_decimal_separator_hint(style)
+                "grouping",
+                literal=literal,
+                hint=_decimal_separator_hint(style),
+                hint_en=_decimal_separator_hint(style, "en"),
             )
         raise CalculatorError("invalid_number", literal=literal)
     if style != NumberStyle.AUTO:
@@ -129,6 +144,7 @@ def check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None
                 literal=literal,
                 separator=forbidden,
                 hint=_decimal_separator_hint(style),
+                hint_en=_decimal_separator_hint(style, "en"),
             )
         return
 

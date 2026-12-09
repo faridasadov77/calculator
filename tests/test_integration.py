@@ -161,8 +161,8 @@ def test_cli_missing_expression(args: tuple[str, ...]) -> None:
 def test_cli_attached_option_like_expression_is_still_evaluated() -> None:
     result = _run_cli("-e=--bogus")
     assert result.returncode == 1
-    assert "Bilinmeyen fonksiyon veya sabit: 'bogus'" in result.stdout
-    assert result.stderr == ""
+    assert result.stdout == ""
+    assert "Bilinmeyen fonksiyon veya sabit: 'bogus'" in result.stderr
 
 
 def test_expression_args_distinguishes_options_from_double_unary_names() -> None:
@@ -203,8 +203,8 @@ def test_cli_end_of_options_preserves_filename(tmp_path: Path) -> None:
 def test_cli_batch_exits_nonzero_after_reporting_line_errors() -> None:
     result = _run_cli("-", input_text="2 + 3\n1 / 0\n4 * 5\n")
     assert result.returncode == 1
-    assert result.stderr == ""
-    assert result.stdout == "Sonuç: 5\nHata: Sıfıra bölme tanımsızdır\nSonuç: 20\n"
+    assert result.stdout == "Sonuç: 5\nSonuç: 20\n"
+    assert result.stderr == "Satır 2: Hata: Sıfıra bölme tanımsızdır\n"
 
 
 def test_cli_rejects_duplicate_expression_and_abbreviations() -> None:

@@ -74,6 +74,14 @@ def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[st
             "Fonksiyonun tanım kümesi dışında",
             "Argument is outside the function's domain",
         ),
+        (
+            "Tanjant π/2'nin tek katlarında tanımsızdır",
+            "Tangent is undefined at odd multiples of pi/2",
+        ),
+        (
+            "Trigonometri girdisi çok büyük; açı duyarlılığı kayboldu",
+            "Trigonometric argument is too large for meaningful angle precision",
+        ),
         ("Boş ifade girilemez", "Expression cannot be empty"),
     ],
 )
@@ -151,6 +159,14 @@ def test_unexpected_errors_keep_details() -> None:
         ("inf", NumberStyle.AUTO),
         ("1e-400", NumberStyle.AUTO),
         ("1e400", NumberStyle.AUTO),
+        ("1e-300 * 1e-300", NumberStyle.AUTO),
+        ("1e-300 / 1e300", NumberStyle.AUTO),
+        ("10 ** -400", NumberStyle.AUTO),
+        ("exp(-1000)", NumberStyle.AUTO),
+        ("sin(1e20)", NumberStyle.AUTO),
+        ("cos(1e20)", NumberStyle.AUTO),
+        ("tan(1e20)", NumberStyle.AUTO),
+        ("log2(0)", NumberStyle.AUTO),
     ],
 )
 def test_every_evaluator_error_has_specific_english_translation(
@@ -220,11 +236,19 @@ def test_display_result_does_not_hide_genuinely_small_values() -> None:
 
 def test_display_result_leaves_non_trig_results_untouched() -> None:
     assert _display_result("2+3*4", 14.0, NumberStyle.AUTO) == "14"
-    # tan(pi/2) is huge but finite: pi/2 is not an exact multiple of pi,
-    # so the display fix must not zero it.
-    result = evaluate_expression("tan(pi/2)")
-    assert math.isfinite(result)
-    assert _display_result("tan(pi/2)", result, NumberStyle.AUTO) == (f"{result:.15g}")
+
+
+@pytest.mark.parametrize("expression", ["tan(pi/2)", "tan(-pi/2)", "tan(3*pi/2)"])
+def test_display_result_rejects_tangent_poles(expression: str) -> None:
+    """Raw float tan(pi/2) is ~1.63e16; display mode reports the real pole."""
+    raw = evaluate_expression(expression)
+    assert math.isfinite(raw)
+    with pytest.raises(CalculatorError) as error:
+        _display_result(expression, raw, NumberStyle.AUTO)
+    assert error.value.code == "tan_pole"
+    assert _english_error(error.value) == (
+        "Tangent is undefined at odd multiples of pi/2"
+    )
 
 
 @pytest.mark.parametrize(
@@ -251,17 +275,15 @@ def test_cli_english_single_expression() -> None:
 def test_cli_english_single_expression_error() -> None:
     result = _run_cli("--language", "en", "-e", "1/0")
     assert result.returncode == 1
-    assert result.stdout == ("Error: Division or modulo by zero is undefined\n")
-    assert result.stderr == ""
+    assert result.stdout == ""
+    assert result.stderr == ("Error: Division or modulo by zero is undefined\n")
 
 
 def test_cli_english_batch_mode() -> None:
     result = _run_cli("--language", "en", "-", input_text="2+3\n1/0\n4*5\n")
     assert result.returncode == 1
-    assert result.stdout == (
-        "Result: 5\nError: Division or modulo by zero is undefined\nResult: 20\n"
-    )
-    assert result.stderr == ""
+    assert result.stdout == "Result: 5\nResult: 20\n"
+    assert result.stderr == ("Line 2: Error: Division or modulo by zero is undefined\n")
 
 
 def test_cli_english_interactive_banner_and_recovery() -> None:

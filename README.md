@@ -36,15 +36,29 @@ entering the interactive loop:
 ```console
 $ calculator -e "2 + 3 * 4"
 Sonuç: 14
-$ calculator -e "1 / 0"
+$ calculator -e "1 / 0" >result.txt
 Hata: Sıfıra bölme tanımsızdır
 $ echo $?
 1
+$ cat result.txt
 ```
 
-A failed expression prints a `Hata:` message and exits with a non-zero code,
-while a successful one exits with zero. The `--number-style` option works the
-same way in this mode. Negative expressions work with either spelling:
+A failed expression prints a `Hata:` (or `Error:`) diagnostic to **standard
+error** and exits with code 1, leaving standard output clean for scripts; a
+successful expression prints `Sonuç:` / `Result:` to standard output and exits
+with zero. When the error has a known token or character offset, the
+diagnostic includes a caret excerpt (windowed to 78 characters for long
+input):
+
+```console
+$ calculator --language en -e "2 + ?"
+Error: Invalid character: '?'
+  2 + ?
+      ^
+```
+
+The `--number-style` option works the same way in this mode. Negative
+expressions work with either spelling:
 
 ```console
 $ calculator -e "-2**2"
@@ -66,14 +80,30 @@ $ calculator - < expressions.txt
 $ cat expressions.txt | calculator -
 ```
 
-Blank lines are skipped and a bad line is reported as `Hata:` without aborting
-the rest of the batch; if any line fails, the process exits with code 1 after
-processing the remaining lines. Expression (`-e`, accepted at most once) and
-file input modes cannot be combined.
-File opening and reading failures (including invalid UTF-8) print a `Hata:`
-message to standard error and exit with code 1, without a traceback.
-The interactive loop (the default when no arguments are
-given) is unchanged.
+Blank lines are skipped. Results go to standard output while a bad line is
+reported to standard error with its 1-based line number (`Satır N: Hata: ...`
+or `Line N: Error: ...`, plus a caret when available) without aborting the
+rest of the batch; if any line fails, the process exits with code 1 after
+processing the remaining lines. Non-blank lines keep their leading and
+trailing whitespace, so the 100,000-character limit counts the same text as
+`-e` and the Python API.
+
+In both batch mode and the interactive loop, `ans` refers to the previous
+successful result (case-insensitive); failed lines leave it unchanged, and
+using `ans` before any successful result is an unknown-name error:
+
+```console
+$ printf '6 * 7\nans / 2\n' | calculator --language en -
+Result: 42
+Result: 21
+```
+
+Expression (`-e`, accepted at most once) and file input modes cannot be
+combined. File opening and reading failures (including invalid UTF-8) print a
+`Hata:` message to standard error and exit with code 1, without a traceback.
+The interactive loop (the default when no arguments are given) prints its
+diagnostics to standard output so prompts, results and errors stay in order
+in a terminal transcript.
 
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
@@ -94,21 +124,41 @@ interactive, single-expression, or batch mode (including help with
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
 | Functions: `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log` (base 10), `ln`, `exp`, `abs`, `floor`, `ceil` | `sqrt(25) + log(100)` | `7` |
-| Constants: `pi`, `e` | `sin(pi / 2)` | `1` |
+| Real cube root and base-2 log: `cbrt`, `log2` | `cbrt(-8) + log2(8)` | `1` |
+| Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
+| Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
 | Scientific notation | `2.5e-3` | `0.0025` |
 | Decimal comma between digits | `2,5 + 1` | `3.5` |
 | Flexible spacing | `(5+3)*2` | `16` |
 
 Functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
 Trigonometric functions use radians, including the inverse functions. `asin` and
-`acos` require arguments in [-1, 1]. `%` follows Python's remainder semantics,
-including the sign of the divisor, and rejects zero divisors.
+`acos` require arguments in [-1, 1]. Direct `sin`, `cos` and `tan` reject
+arguments whose floating-point spacing is at least pi radians (`|x| >= 2**54`,
+about `1.8e16`), where even the quadrant is unknowable (`trig_precision`).
+`cbrt` takes the real cube root, so `cbrt(-8)` is `-2`. `%` follows Python's
+remainder semantics, including the sign of the divisor, and rejects zero
+divisors.
 
 Implicit multiplication has the same precedence and associativity as `*`:
 `2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
 Two adjacent number tokens such as `5 3` are still rejected; consecutive
 letters are one identifier, so write `pi e` or `pi * e`, not `pie`.
+Trailing digits join an identifier only when they complete a registered
+function name: `log2(8)` is `3`, while `pi2` still means `pi * 2` and `log10(1)`
+still reports that `log` requires `(`.
 Scientific notation takes priority: `2e3` means 2000, while `2e` means `2 * e`.
+
+### Common pitfalls
+
+- `%` is remainder, not percent: write `100 * 0.10`, not `100 + 10%`.
+- Implicit multiplication has the same precedence as `*`, so `1 / 2pi` is
+  `(1 / 2) * pi`; write `1 / (2pi)` for the reciprocal of `2pi`.
+- `**` follows Python's real-float power rules, so `(-8) ** (1 / 3)` is
+  rejected as a fractional power of a negative base; use `cbrt(-8)` for the
+  real cube root.
+- `calculator -e` and batch mode write diagnostics to standard error; redirect
+  `2>` (not `>`) when capturing errors.
 
 ## Number formats and locale
 
@@ -188,6 +238,11 @@ the user, so the CLI loop catches a single exception family:
 - `sqrt` of a negative number, `log`/`ln` of a value `<= 0`
 - negative base with a fractional exponent (`(-8) ** 0.5`)
 - overflow (`10 ** 400`), NaN and infinity
+- underflow: nonzero literals (`1e-400`) and nonzero arithmetic results that
+  would round all the way to zero (`1e-300 * 1e-300`, `10 ** -400`, `exp(-1000)`)
+- `sin`/`cos`/`tan` arguments too large for meaningful angle precision (`sin(1e20)`)
+- in CLI display mode, `tan` at odd multiples of `pi/2` (`tan_pole`) and
+  operations undefined at an exact snapped root, such as `1 / sin(pi)`
 - a missing operator between two numeric literals (for example `2 3`)
 - ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
   (`AmbiguousNumberError`, unless a number style fixes the locale)
@@ -206,9 +261,20 @@ checkout, but is not installed. The `calculator` command is unchanged.
 
 Evaluation errors are `CalculatorError` subclasses of `ValueError`; their
 stable `code` and `details` fields are independent of the Turkish API message.
-`error.localized("en")` provides the English message, and
-`AmbiguousNumberError` remains available for specifically catching ambiguity.
-The exported `FUNCTIONS` and `OPERATORS` dispatch tables are read-only mappings.
+`error.localized("en")` provides the English message, `error.position` gives a
+zero-based character offset into the unstripped input when one is known (else
+`None`), and `AmbiguousNumberError` remains available for specifically
+catching ambiguity. The exported `FUNCTIONS`, `OPERATORS` and `CONSTANTS`
+tables are read-only mappings.
+
+`evaluate_expression`, `tokenize`, `to_rpn`, `evaluate_display` and
+`evaluate_for_display` accept a keyword-only `names` mapping for per-call
+constants (for example `evaluate_expression("ans * 2", names={"ans": 21})`).
+Without `names` the API is stateless and `ans` is not defined. Named values
+must be finite `int`/`float` numbers (`bool` is rejected). Keys of `names` are
+lowercase canonical names (`"ans"`), matched case-insensitively by identifiers
+in the expression (`ANS`); built-in functions and `pi`/`e`/`tau` cannot be
+shadowed.
 
 ## Development
 
@@ -229,16 +295,17 @@ and formatting check on Python 3.10 through 3.15.
 
 | File | Covers |
 | --- | --- |
-| `test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
-| `test_strict_syntax.py` | syntax validation and error messages |
-| `test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
-| `test_oracle.py` | differential tests against CPython's `eval` as an oracle |
-| `test_integration.py` | parsing pipeline and the real command-line process |
-| `test_readme.py` | the README's tables and documented claims, executed |
-| `test_improvements.py` | raw CLI modes, shared parsing and expression limits |
-| `test_features.py` | extended syntax, functions, localization and display |
-| `test_english.py` | English CLI surface and every error translation |
-| `test_fuzz.py` | deterministic fuzzing across all number styles |
+| `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
+| `tests/test_strict_syntax.py` | syntax validation and error messages |
+| `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
+| `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |
+| `tests/test_integration.py` | parsing pipeline and the real command-line process |
+| `tests/test_readme.py` | the README's tables and documented claims, executed |
+| `tests/test_improvements.py` | raw CLI modes, shared parsing and expression limits |
+| `tests/test_features.py` | extended syntax, functions, localization and display |
+| `tests/test_english.py` | English CLI surface and every error translation |
+| `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
+| `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
 
 ## Known limitations
 
@@ -250,41 +317,66 @@ and formatting check on Python 3.10 through 3.15.
   `evaluate_expression`) when your input uses a fixed decimal separator; see
   [Number formats and locale](#number-formats-and-locale).
 - Nonzero numeric literals too small to represent as a float are rejected rather
-  than silently converted to zero. Floating-point operations can still underflow.
+  than silently converted to zero. Multiplication, division, exponentiation and
+  `exp` likewise raise `underflow` when a nonzero result would round all the
+  way to zero (so `1 / (1e-300 * 1e-300)` reports `underflow`, not division by
+  zero). Exact zeros such as `0 * 1e-300` remain `0`. Nonzero subnormal results
+  are still returned, with the reduced precision inherent to subnormals, and
+  under the CLI display convention an exact trig root can resolve a raw
+  underflow (`1e-320 * sin(pi)` displays as `0`).
+- Arithmetic uses IEEE-754 binary64 floats, not `Decimal` or exact rationals:
+  cancellation and rounding remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`,
+  `5.5 % 0.1` is `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
   rejected. The same ASCII grammar applies to the standalone `parse_number()`
   helper (which additionally tolerates surrounding whitespace and an optional
   leading sign): `float()` conveniences it would otherwise accept, such as
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
-- Expressions are limited to 100,000 characters (including whitespace), in both
-  the CLI and expression API. Oversized input raises a localized
-  `expression_too_long` error before tokenization — and before the blank-input
-  check, so more than 100,000 characters of whitespace alone report
-  `expression_too_long` rather than `empty_expression`; whitespace-only input at
-  or below the limit is still `empty_expression`. This bounds parser input, not
-  an entire batch file; network services should also enforce request limits.
+- Expressions are limited to 100,000 characters (including whitespace), in the
+  expression API, `-e`, interactive input, and non-blank batch lines (batch
+  strips only the line ending; blank lines are skipped). Oversized input raises
+  a localized `expression_too_long` error before tokenization — and before the
+  blank-input check, so more than 100,000 characters of whitespace alone in the
+  API or `-e` report `expression_too_long` rather than `empty_expression`;
+  whitespace-only input at or below the limit is still `empty_expression`.
+  This bounds each parsed expression, not an entire batch file; network
+  services should also enforce request limits.
+- Direct `sin`, `cos` and `tan` reject arguments at or above `2**54` in
+  magnitude (`trig_precision`), where one float ULP is at least pi radians.
+  Below that cutoff, large arguments still lose angle precision through
+  binary64 argument reduction.
 - Use `--raw` in single-expression, batch, or interactive mode to disable the
   exact-root adjustment and use the same numerical semantics as the Python API.
   Output still uses 15 significant digits. For example,
   `calculator --language en --raw -e '0 ** sin(pi)'` prints `Result: 0`,
-  while the backward-compatible default prints `Result: 1`.
+  while the default prints `Result: 1`.
 - CLI results are formatted to 15 significant digits, which removes common
-  floating-point artifacts such as `0.30000000000000004`. Negative zero is
-  displayed as `0`. For CLI display, `sin` and `tan` at an exact float
-  multiple of pi, and `cos` at an odd multiple of pi/2, are treated as zero
-  during a separate evaluation (for multiples up to one million), even inside
-  larger expressions. If this would make a previously valid expression invalid,
-  the raw result is displayed instead. The CLI also tries this exact-root
-  evaluation before reporting a raw domain or complex-power error, so expressions
-  such as `(-1) ** sin(pi)` display as `1`. Genuine invalid expressions still fail.
-  Small nonzero values are not generally rounded to zero. The Python API returns
-  the raw floating-point result, so `evaluate_expression("sin(pi)")` still has a
-  tiny residue and `evaluate_expression("(-1) ** sin(pi)")` still raises. Under
-  the CLI convention, `0 ** sin(pi)` displays as `1` because the exact root is
-  zero and the evaluator follows Python's `0 ** 0 == 1` behavior; the raw API
-  result is `0`. This is a display convention, not arbitrary-precision arithmetic;
-  other floating-point errors and underflow remain possible.
+  display artifacts such as `0.30000000000000004` (but not residuals after
+  further subtraction, such as `0.1 + 0.2 - 0.3`). Negative zero is displayed
+  as `0`. For CLI display, `sin` and `tan` at an exact float multiple of pi,
+  and `cos` at an odd multiple of pi/2, evaluate as zero (for multiples up to
+  one million), even inside larger expressions, and `tan` at an odd multiple
+  of pi/2 within that bound reports `tan_pole`. When raw evaluation succeeds,
+  this exact-root convention is authoritative: `sin(pi)` displays as `0`, so
+  `1 / sin(pi)` reports division by zero just like `1 / sin(pi - pi)` instead
+  of printing `8.16561967659768e+15`. When raw evaluation fails, the CLI tries
+  exact-root evaluation before reporting the raw error, so `(-1) ** sin(pi)`
+  displays as `1`; genuine invalid expressions keep their raw error. Small
+  nonzero values are not generally rounded to zero, and snapping beyond one
+  million multiples is not attempted (for example `sin(1000001 * pi)` keeps its
+  float residue). The Python API returns the raw floating-point result, so
+  `evaluate_expression("sin(pi)")` still has a tiny residue and
+  `evaluate_expression("(-1) ** sin(pi)")` still raises. Under the CLI
+  convention, `0 ** sin(pi)` displays as `1` because the exact root is zero
+  and the evaluator follows Python's `0 ** 0 == 1` behavior; the raw API
+  result is `0`. This is a display convention, not arbitrary-precision
+  arithmetic.
+- Non-interactive diagnostics (`-e` and batch) go to standard error; interactive
+  diagnostics stay on standard output to preserve prompt order. Python API
+  exception strings (`str(error)`) remain Turkish for compatibility; call
+  `error.localized("en")` for English and inspect `error.code` / `error.position`
+  programmatically.
 
 ## License
 

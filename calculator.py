@@ -8,6 +8,15 @@ from enum import Enum
 from typing import NoReturn
 
 _AMBIGUOUS_THOUSANDS_RE = re.compile(r"(?<![\w.,])([0-9]{1,3})[.,][0-9]{3}(?![\w.,])")
+# The only numeric literal grammar the calculator accepts: an optional sign,
+# ASCII digits with at most one dot, and an optional exponent. float() on its
+# own additionally takes underscores ("1_000") and non-ASCII digits ("١٢"),
+# which the expression tokenizer rejects — parse_number() must not let them
+# slip in through the back door.
+_ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+# Spellings that float() additionally accepts for NaN/infinity, kept so those
+# inputs still get the dedicated messages instead of the generic format error.
+_NAN_INF_RE = re.compile(r"[+-]?(nan|inf|infinity)")
 
 
 class TokenType(str, Enum):
@@ -31,14 +40,30 @@ class Token:
 
 
 def parse_number(s: str) -> float:
-    """Parse a string to float with validation."""
+    """Parse a string to float with validation.
+
+    Accepts the calculator's ASCII number grammar — an optional leading sign,
+    ASCII digits with at most one dot, and an optional exponent (``5``,
+    ``-2.5``, ``.5``, ``5.``, ``1e5``, ``2.5e-3``) — plus surrounding
+    whitespace. Everything ``float()`` would take on top of that, such as
+    underscores as digit separators (``1_000``) and non-ASCII digits
+    (``١٢``), is rejected with the same ``ValueError`` as any other invalid
+    format. The expression tokenizer never passes a sign — unary minus is a
+    separate token — so the sign here is a convenience of the standalone API.
+
+    NaN and infinity spellings (``nan``, ``inf``, ``infinity``, case-insensitive)
+    are rejected with dedicated messages.
+    """
     s = s.strip()
     if not s:
         raise ValueError("Boş sayı girişi")
 
-    try:
+    if _ASCII_NUMBER_RE.fullmatch(s):
         value = float(s)
-    except ValueError:
+    elif _NAN_INF_RE.fullmatch(s.lower()):
+        # Preserve the dedicated NaN/infinity messages float() used to produce.
+        value = float(s.lower())
+    else:
         raise ValueError(f"Geçersiz sayı formatı: '{s}'")
 
     if math.isnan(value):

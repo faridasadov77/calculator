@@ -58,6 +58,49 @@ class TestParseNumber:
         with pytest.raises(ValueError, match="Sonsuz"):
             parse_number("infinity")
 
+    def test_ascii_grammar_accepted_forms(self) -> None:
+        assert parse_number("+5") == 5.0
+        assert parse_number(".5") == 0.5
+        assert parse_number("5.") == 5.0
+        assert parse_number("1E5") == 100000.0
+        assert parse_number("5e+3") == 5000.0
+        assert parse_number("2.5E-3") == 0.0025
+
+    def test_non_ascii_digits_rejected(self) -> None:
+        # float() would parse these; the calculator's grammar does not.
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("١٢")
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("１２３")
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("²")
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("1e²")
+
+    def test_underscore_separators_rejected(self) -> None:
+        # float() treats underscores as digit separators; the grammar does not.
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("1_000")
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("1_000.5")
+        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
+            parse_number("1e_5")
+
+    def test_overflow_and_underflow_messages_preserved(self) -> None:
+        with pytest.raises(ValueError, match="Sonsuz"):
+            parse_number("1e400")
+        with pytest.raises(ValueError, match="alt taşma"):
+            parse_number("1e-400")
+        # ...but an all-zero mantissa is an exact zero, not underflow.
+        assert parse_number("0e-400") == 0.0
+
+    def test_expressions_reject_the_same_inputs(self) -> None:
+        # The tokenizer already rejected these; parse_number now agrees.
+        with pytest.raises(ValueError):
+            evaluate_expression("١٢")
+        with pytest.raises(ValueError):
+            evaluate_expression("1_000")
+
 
 class TestEvaluateExpression:
     """Test cases for evaluate_expression function (full expression evaluation)."""

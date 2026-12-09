@@ -178,18 +178,38 @@ def test_cli_rejects_conflicting_input_modes(filename: str) -> None:
     assert result.stdout == ""
 
 
-@pytest.mark.parametrize("kind", ["missing", "directory", "invalid_utf8"])
+@pytest.mark.parametrize("kind", ["missing", "directory"])
 def test_cli_file_read_errors(tmp_path: Path, kind: str) -> None:
     source = tmp_path / "expressions.txt"
     if kind == "directory":
         source.mkdir()
-    elif kind == "invalid_utf8":
-        source.write_bytes(b"\xff\n")
     result = _run_cli(str(source))
     assert result.returncode == 1
     assert "Hata: Girdi okunamadı:" in result.stderr
     assert "Traceback" not in result.stderr
     assert result.stdout == ""
+
+
+def test_cli_file_with_bad_bytes_reports_the_line_and_keeps_going(
+    tmp_path: Path,
+) -> None:
+    """One undecodable byte must not discard the rest of the file."""
+    source = tmp_path / "expressions.txt"
+    source.write_bytes(b"2+3\n\xff\n4*5\n")
+    result = _run_cli(str(source))
+    assert result.returncode == 1
+    assert result.stdout == "Sonuç: 5\nSonuç: 20\n"
+    assert "Satır 2: Hata: Geçersiz UTF-8 baytı (0xff)" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_cli_file_with_bom_is_read_normally(tmp_path: Path) -> None:
+    source = tmp_path / "expressions.txt"
+    source.write_bytes(b"\xef\xbb\xbf2+3\n")
+    result = _run_cli(str(source))
+    assert result.returncode == 0
+    assert result.stdout == "Sonuç: 5\n"
+    assert result.stderr == ""
 
 
 def test_cli_end_of_options_preserves_filename(tmp_path: Path) -> None:

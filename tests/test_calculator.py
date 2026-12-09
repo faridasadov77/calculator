@@ -914,7 +914,9 @@ def test_conflicting_modes_rejected(capsys: pytest.CaptureFixture[str]) -> None:
     assert "birlikte kullanılamaz" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("error", [PermissionError("denied"), UnicodeError("invalid")])
+@pytest.mark.parametrize(
+    "error", [PermissionError("denied"), OSError("is a directory")]
+)
 def test_batch_read_failure(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

@@ -1,9 +1,11 @@
 """Command-line interface for the calculator."""
 
 import argparse
+import contextlib
 import os
 import re
 import sys
+import unicodedata
 from typing import Mapping, NoReturn, Sequence, TextIO
 
 from .core import (
@@ -26,15 +28,88 @@ _FUNCTION_LIST = ", ".join(FUNCTIONS)
 _CONSTANT_LIST = ", ".join(CONSTANTS)
 _CARET_WINDOW = 78
 
+
+def _configure_streams() -> None:
+    """Make stdout/stderr degrade instead of crashing on narrow encodings.
+
+    The Turkish UI always prints characters such as "ç", and diagnostics may
+    echo any character the user typed. On an ASCII-only stdout (for example
+    ``PYTHONIOENCODING=ascii`` under a cron job or CI runner) the default
+    strict error handler would raise ``UnicodeEncodeError`` mid-output and
+    print a traceback. Backslash-escaping keeps the output readable ASCII and
+    the exit status meaningful. Streams without ``reconfigure`` (embedders,
+    pytest capture objects) are left untouched.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        # A closed or already-detached stream is nothing to fix here.
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(errors="backslashreplace")
+
+
+def _exit_after_output_failure(status: int = 1) -> NoReturn:
+    """Replace stdout with /dev/null and exit with ``status``.
+
+    A downstream consumer such as ``head`` closing the pipe (or Ctrl-C during
+    batch input) must not produce a traceback. Redirecting stdout to /dev/null
+    prevents the interpreter's own "Exception ignored in" flush error on
+    shutdown.
+    """
+    _redirect_stdout_to_devnull()
+    sys.exit(status)
+
+
+def _redirect_stdout_to_devnull() -> None:
+    """Point file descriptor 1 at /dev/null, ignoring platforms without it."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(devnull, sys.stdout.fileno())
+        finally:
+            os.close(devnull)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 # A bare option-like token after -e/--expression is ambiguous with valid
 # double-unary expressions such as --2 and --pi. Preserve unknown options so
 # argparse can diagnose them, while still attaching values that are clearly
 # expressions or begin with a known calculator name.
+#
+# Option names start with a letter followed by letters, digits, '-' or '_', and
+# never contain expression punctuation. Requiring that shape keeps real
+# negated calls such as "-log2(8)" or "-floor(2.5)" working: their trailing
+# "(" or "." means no option could have that spelling.
 _OPTION_LIKE_RE = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*(?:=.*)?$")
 _EXPRESSION_NAMES = frozenset(FUNCTIONS) | frozenset(CONSTANTS) | {"ans"}
 
 
+def _is_implicit_multiplication_name(name: str) -> bool:
+    """True for names such as ``pi2``/``e2``/``ans2`` (but not ``ex``).
+
+    The parser reads trailing digits after a known constant as implicit
+    multiplication, so ``-pi2`` is an expression. An option could have the
+    same spelling, which is why only a known name followed by *digits* counts:
+    ``-ex`` stays an unknown-option error.
+    """
+    for candidate in _EXPRESSION_NAMES:
+        rest = name[len(candidate) :]
+        if name.startswith(candidate) and rest and rest.isascii() and rest.isdigit():
+            return True
+    return False
+
+
 def _is_unknown_option(value: str) -> bool:
+    """Decide whether a token after ``-e`` is an option rather than an expression.
+
+    Only letter/digit/dash/underscore names reach this point, so punctuation
+    such as ``-floor(2.5)`` is attached to the expression by the caller. A name
+    that is exactly a calculator name (``--pi``), a NaN/infinity spelling, or a
+    known name plus trailing digits (``-pi2``) is an expression; anything else
+    is left for argparse to diagnose as an unknown option.
+    """
     if not _OPTION_LIKE_RE.fullmatch(value):
         return False
     # Calculator expressions never contain '=', so an attached value is
@@ -42,7 +117,9 @@ def _is_unknown_option(value: str) -> bool:
     if "=" in value:
         return True
     name = value.lstrip("-").lower()
-    return name not in _EXPRESSION_NAMES and not NAN_INF_RE.fullmatch(name)
+    if name in _EXPRESSION_NAMES or NAN_INF_RE.fullmatch(name):
+        return False
+    return not _is_implicit_multiplication_name(name)
 
 
 def parse_style(value: str) -> NumberStyle:
@@ -174,8 +251,31 @@ def _error_text(error: ValueError, language: str, *, line: int | None = None) ->
     return f"{location}{label}: {message}"
 
 
+def _char_width(ch: str) -> int:
+    """Approximate the number of terminal cells ``ch`` occupies.
+
+    Combining marks and other zero-width characters (categories ``Mn``,
+    ``Me``, ``Cf``) ride on the preceding cell. East Asian wide and
+    fullwidth characters occupy two cells. Everything else counts as one.
+    """
+    if unicodedata.combining(ch) or unicodedata.category(ch) in {"Mn", "Me", "Cf"}:
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1
+
+
+def _text_width(text: str) -> int:
+    """Display width of already-escaped diagnostic text."""
+    return sum(_char_width(ch) for ch in text)
+
+
 def _escape_controls(text: str) -> str:
-    """Render terminal controls visibly rather than executing them."""
+    """Render terminal controls visibly rather than executing them.
+
+    Characters with the Unicode "printable" property are left alone (so
+    accented letters and CJK text stay readable), while controls, line and
+    paragraph separators, bidi formatting characters and unassigned code
+    points are replaced by their ``\\x``/``\\u`` escape.
+    """
     return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
 
 
@@ -185,7 +285,9 @@ def _caret_lines(expr: str, error: ValueError) -> list[str]:
     Multi-line input, errors without a source offset (such as division by
     zero), and out-of-range offsets produce no excerpt. Long expressions are
     windowed around the offset so the caret stays on screen. Terminal controls
-    are escaped, and the caret accounts for their expanded representations.
+    are escaped, and the caret is positioned by terminal cell width, so it
+    stays under the offending character in text that mixes ASCII with
+    double-width (CJK) or combining characters.
     """
     position = error.position if isinstance(error, CalculatorError) else None
     if (
@@ -204,7 +306,9 @@ def _caret_lines(expr: str, error: ValueError) -> list[str]:
     before = "..." if start > 0 else ""
     after = "..." if end < len(expr) else ""
     body = _escape_controls(expr[start:end])
-    column = 2 + len(before) + len(_escape_controls(expr[start:position]))
+    column = (
+        2 + _text_width(before) + _text_width(_escape_controls(expr[start:position]))
+    )
     return [f"  {before}{body}{after}", " " * column + "^"]
 
 
@@ -267,6 +371,14 @@ def _read_bounded_line(source: TextIO) -> str | None:
     expr = line.rstrip("\r\n")
     if len(expr) > MAX_EXPRESSION_LENGTH:
         raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+    # Text streams opened with ``surrogateescape`` expose undecodable bytes as
+    # lone surrogates (U+DC80..U+DCFF). Report them as an encoding problem
+    # rather than as an "invalid character" the user never typed.
+    for offset, ch in enumerate(expr):
+        if "\udc80" <= ch <= "\udcff":
+            raise CalculatorError(
+                "invalid_encoding", byte=f"{ord(ch) - 0xDC00:02x}", position=offset
+            )
     return expr
 
 
@@ -321,6 +433,25 @@ def _run_batch(
     return not had_error
 
 
+def _run_batch_file(
+    path: str,
+    number_style: NumberStyle,
+    language: str = "tr",
+    raw: bool = False,
+) -> bool:
+    """Run batch mode on a UTF-8 file, tolerating a BOM and bad bytes.
+
+    ``utf-8-sig`` strips a leading byte-order mark, which editors on some
+    platforms write by default. Undecodable bytes are replaced with
+    surrogate escapes instead of aborting the whole file: the evaluator
+    rejects the character and the diagnostic carries its line number, so
+    every other line still produces a result. Only an I/O failure (missing
+    file, directory, read error) propagates as ``OSError``.
+    """
+    with open(path, encoding="utf-8-sig", errors="surrogateescape") as source:
+        return _run_batch(source, number_style, language, raw)
+
+
 def _expression_args(argv: Sequence[str]) -> list[str]:
     """Attach explicit expression values so argparse accepts leading minuses.
 
@@ -363,20 +494,8 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     return normalized
 
 
-def main(
-    argv: Sequence[str] | None = None, *, style: NumberStyle | str | None = None
-) -> None:
-    """Run the interactive CLI, or a non-interactive batch/single-expression mode.
-
-    ``argv`` and ``style`` exist so tests and embedders can supply the parsed
-    arguments directly; ``style`` overrides what ``argv`` would select.
-
-    When ``-e``/``--expression`` is given, the single expression is evaluated
-    and the result is printed (no banner), exiting non-zero on error. When a
-    positional ``file`` is given, expressions are read from it one per line
-    (use ``-`` for standard input), exiting non-zero after the batch if any
-    line failed. Otherwise the interactive loop runs.
-    """
+def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
+    """Argument parsing and the three run modes, without stream plumbing."""
     normalized = _expression_args(sys.argv[1:] if argv is None else argv)
     # Inspect only actual option positions, not expression or file values.
     probe = _LanguageParser(add_help=False, allow_abbrev=False)
@@ -420,9 +539,12 @@ def main(
             if args.file == "-":
                 succeeded = _run_batch(sys.stdin, number_style, lang, args.raw)
             else:
-                with open(args.file, encoding="utf-8") as source:
-                    succeeded = _run_batch(source, number_style, lang, args.raw)
-        except (OSError, UnicodeError) as error:
+                succeeded = _run_batch_file(args.file, number_style, lang, args.raw)
+        except BrokenPipeError:
+            # A consumer such as `head` stopped reading results; this is not
+            # an input error, so let main() report it as a broken pipe.
+            raise
+        except OSError as error:
             print(
                 _escape_controls(
                     f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}"
@@ -489,3 +611,37 @@ def main(
             break
 
     print("Goodbye!" if lang == "en" else "Güle güle!")
+
+
+def main(
+    argv: Sequence[str] | None = None, *, style: NumberStyle | str | None = None
+) -> None:
+    """Run the interactive CLI, or a non-interactive batch/single-expression mode.
+
+    ``argv`` and ``style`` exist so tests and embedders can supply the parsed
+    arguments directly; ``style`` overrides what ``argv`` would select.
+
+    When ``-e``/``--expression`` is given, the single expression is evaluated
+    and the result is printed (no banner), exiting non-zero on error. When a
+    positional ``file`` is given, expressions are read from it one per line
+    (use ``-`` for standard input), exiting non-zero after the batch if any
+    line failed. Otherwise the interactive loop runs.
+
+    Output streams are switched to a backslash-escaping error handler first,
+    so the Turkish UI cannot crash under an ASCII locale, and a closed
+    downstream pipe (``calculator -e 1+1 | head -0``) exits with status 1
+    and no traceback.
+    """
+    _configure_streams()
+    try:
+        _main(sys.argv[1:] if argv is None else argv, style)
+        # Flush here, inside the handler: a closed downstream pipe otherwise
+        # surfaces as an "Exception ignored" traceback during shutdown.
+        sys.stdout.flush()
+    except KeyboardInterrupt:
+        # Conventional 128 + SIGINT, and no traceback while reading input.
+        _exit_after_output_failure(130)
+    except BrokenPipeError:
+        _exit_after_output_failure()
+    except UnicodeEncodeError:
+        _exit_after_output_failure()

@@ -131,9 +131,11 @@ def test_single_expression_broken_pipe_exits_quietly() -> None:
     )
     assert writer.stdout is not None
     writer.stdout.close()
-    assert writer.wait(timeout=30) == 1
+    returncode = writer.wait(timeout=30)
     assert writer.stderr is not None
-    assert b"BrokenPipe" not in writer.stderr.read()
+    stderr = writer.stderr.read()
+    assert returncode == 1, stderr
+    assert b"BrokenPipe" not in stderr
     writer.stderr.close()
 
 
@@ -149,7 +151,7 @@ def test_batch_broken_pipe_is_not_reported_as_an_input_error() -> None:
     )
     os.close(writer)
     _, stderr = process.communicate(input=b"1+1\n" * 20000, timeout=60)
-    assert process.returncode == 1
+    assert process.returncode == 1, stderr
     assert b"Could not read input" not in stderr
     assert b"Traceback" not in stderr
 
@@ -421,5 +423,5 @@ def test_broken_pipe_exits_without_flushing_errors() -> None:
     assert process.stdout is not None
     process.stdout.close()
     stderr = process.stderr.read() if process.stderr is not None else ""
-    assert process.wait(timeout=30) == 1
+    assert process.wait(timeout=30) == 1, stderr
     assert stderr == ""

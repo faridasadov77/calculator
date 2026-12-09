@@ -61,12 +61,15 @@ def _exit_after_output_failure(status: int = 1) -> NoReturn:
     shutdown.
     """
     _redirect_stdout_to_devnull()
-    if os.name == "nt":
+    if os.name == "nt" and sys.stdout is not None and sys.stdout is sys.__stdout__:
         # Windows FileIO retains the original OS handle even after dup2.
-        # Close the failed stream so interpreter shutdown cannot flush it again.
-        with contextlib.suppress(OSError, ValueError):
-            sys.stdout.close()
+        # Replace both references before closing it to prevent shutdown flushes.
+        original = sys.stdout
+        assert original is not None
         sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+        setattr(sys, "__stdout__", sys.stdout)
+        with contextlib.suppress(OSError, ValueError):
+            original.close()
     sys.exit(status)
 
 

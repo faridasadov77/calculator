@@ -3,6 +3,7 @@
 import argparse
 import builtins
 import contextlib
+import errno
 import os
 import re
 import sys
@@ -30,6 +31,16 @@ _STYLE_LABELS = {
 _FUNCTION_LIST = ", ".join(FUNCTIONS)
 _CONSTANT_LIST = ", ".join(CONSTANTS)
 _CARET_WINDOW = 78
+
+
+def _safe_print(*values: object, **kwargs: Any) -> None:
+    """Translate Windows' EINVAL on a closed output pipe into BrokenPipeError."""
+    try:
+        builtins.print(*values, **kwargs)
+    except OSError as error:
+        if os.name == "nt" and error.errno == errno.EINVAL:
+            raise BrokenPipeError(*error.args) from error
+        raise
 
 
 def _configure_streams() -> None:
@@ -492,7 +503,7 @@ def _run_batch(
             had_error = True
             continue
         ans = result
-        print(
+        _safe_print(
             f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
             file=stdout,
         )
@@ -579,7 +590,7 @@ def _main(
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
-    print = partial(builtins.print, file=stdout)
+    print = partial(_safe_print, file=stdout)
     normalized = _expression_args(sys.argv[1:] if argv is None else argv)
     # Inspect only actual option positions, not expression or file values.
     default_language = _default_language()
@@ -789,3 +800,7 @@ def main(
         _exit_after_output_failure()
     except UnicodeEncodeError:
         _exit_after_output_failure()
+    except OSError as error:
+        if os.name == "nt" and error.errno == errno.EINVAL:
+            _exit_after_output_failure()
+        raise

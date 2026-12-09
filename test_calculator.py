@@ -32,6 +32,16 @@ class TestParseNumber:
         assert parse_number("-2.5") == -2.5
         assert parse_number("0.0") == 0.0
 
+    def test_negative_zero_normalized_to_zero(self) -> None:
+        # The standalone API mirrors the expression-result formatting, which
+        # shows negative zero as 0, so -0.0 normalizes to 0.0.
+        assert parse_number("-0.0") == 0.0
+        assert parse_number("-0") == 0.0
+        assert math.copysign(1.0, parse_number("-0.0")) == 1.0
+        assert math.copysign(1.0, parse_number("-0")) == 1.0
+        # A genuinely nonzero value is unaffected.
+        assert parse_number("-0.5") == -0.5
+
     def test_scientific_notation(self) -> None:
         assert parse_number("1e5") == 100000.0
         assert parse_number("2.5e-3") == 0.0025
@@ -285,12 +295,18 @@ class TestEvaluateExpression:
             evaluate_expression("5.2.3 + 1")
 
     def test_nan_rejected(self) -> None:
-        with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
+        # nan/inf are now recognized as invalid numbers (not unknown names),
+        # so the dedicated NaN/infinity message is used in expressions too.
+        with pytest.raises(ValueError, match="NaN"):
             evaluate_expression("nan + 3")
 
     def test_infinity_rejected(self) -> None:
-        with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
+        # inf/infinity are now recognized as invalid numbers (not unknown
+        # names), so the dedicated infinity message is used in expressions too.
+        with pytest.raises(ValueError, match="Sonsuz"):
             evaluate_expression("inf + 3")
+        with pytest.raises(ValueError, match="Sonsuz"):
+            evaluate_expression("INFINITY - 1")
         # A literal too large for a float overflows to inf and is rejected
         with pytest.raises(ValueError, match="Sonsuz"):
             evaluate_expression("1" + "0" * 400)

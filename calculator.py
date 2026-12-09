@@ -15,8 +15,10 @@ from typing import Iterable, NoReturn, Sequence
 # which the expression tokenizer rejects — parse_number() must not let them
 # slip in through the back door.
 _ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
-# Spellings that float() additionally accepts for NaN/infinity, kept so those
-# inputs still get the dedicated messages instead of the generic format error.
+# Spellings that float() additionally accepts for NaN/infinity. Used both by
+# parse_number (to give dedicated messages instead of the generic format
+# error) and by the tokenizer (to recognize nan/inf in an expression as
+# invalid numbers rather than unknown function/constant names).
 _NAN_INF_RE = re.compile(r"[+-]?(nan|inf|infinity)")
 # A mantissa that is exactly one thousands group plus one group of three
 # digits: "1,000", "12.345", "999,999". Both a thousands-separated integer
@@ -116,6 +118,11 @@ def parse_number(s: str) -> float:
 
     if value == 0.0 and any(ch in "123456789" for ch in s.lower().split("e")[0]):
         raise ValueError("Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)")
+
+    # Normalise negative zero to 0.0 so the standalone API agrees with the
+    # expression-result formatting, which also shows negative zero as 0.
+    if value == 0.0:
+        value = 0.0
 
     return value
 
@@ -304,6 +311,13 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
                 tokens.append(Token(TokenType.FUNCTION, word))
             elif word in ("pi", "e"):
                 tokens.append(Token(TokenType.CONSTANT, word))
+            elif _NAN_INF_RE.fullmatch(word):
+                # nan/inf/infinity are not valid numbers in this calculator.
+                # Route them through parse_number so they get the dedicated
+                # NaN/infinity messages instead of a generic "unknown function
+                # or constant" error, and so the _NAN_INF_RE check in
+                # parse_number stays the single source of truth for that.
+                parse_number(word)  # raises ValueError
             else:
                 raise ValueError(f"Bilinmeyen fonksiyon veya sabit: '{word}'")
             i = j

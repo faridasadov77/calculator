@@ -43,7 +43,14 @@ $ echo $?
 
 A failed expression prints a `Hata:` message and exits with a non-zero code,
 while a successful one exits with zero. The `--number-style` option works the
-same way in this mode.
+same way in this mode. Negative expressions work with either spelling:
+
+```console
+$ calculator -e "-2**2"
+Sonuç: -4
+$ calculator --expression="-sin(pi/2)"
+Sonuç: -1
+```
 
 Expressions can also be read in batch, one per line, from a file or from
 standard input:
@@ -55,7 +62,10 @@ $ cat expressions.txt | calculator -
 ```
 
 Blank lines are skipped and a bad line is reported as `Hata:` without aborting
-the rest of the batch. The interactive loop (the default when no arguments are
+the rest of the batch. Expression (`-e`) and file input modes cannot be combined.
+File opening and reading failures (including invalid UTF-8) print a `Hata:`
+message to standard error and exit with code 1, without a traceback.
+The interactive loop (the default when no arguments are
 given) is unchanged.
 
 Numbers use `.` or `,` as the decimal separator; see

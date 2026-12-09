@@ -693,6 +693,33 @@ def _run_batch(source: Iterable[str], number_style: NumberStyle) -> None:
         print(f"Sonuç: {_format_result(result)}")
 
 
+def _expression_args(argv: Sequence[str]) -> list[str]:
+    """Attach explicit expression values so argparse accepts leading minuses.
+
+    Preserve recognized options and the end-of-options marker, so missing
+    values still produce argparse's normal diagnostics.
+    """
+    normalized: list[str] = []
+    options = {"-h", "--help", "-e", "--expression", "--number-style", "--"}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            normalized.extend(argv[i:])
+            break
+        if (
+            arg in {"-e", "--expression"}
+            and i + 1 < len(argv)
+            and argv[i + 1].split("=", 1)[0] not in options
+        ):
+            normalized.append(f"{arg}={argv[i + 1]}")
+            i += 2
+        else:
+            normalized.append(arg)
+            i += 1
+    return normalized
+
+
 def main(
     argv: Sequence[str] | None = None, *, style: NumberStyle | str | None = None
 ) -> None:
@@ -706,7 +733,10 @@ def main(
     positional ``file`` is given, expressions are read from it one per line
     (use ``-`` for standard input). Otherwise the interactive loop runs.
     """
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(_expression_args(sys.argv[1:] if argv is None else argv))
+    if args.expression is not None and args.file is not None:
+        parser.error("--expression ve DOSYA birlikte kullanılamaz")
     number_style = _coerce_style(style) if style is not None else args.number_style
 
     # Single-expression mode: clean, scripting-friendly output, no banner.
@@ -721,11 +751,15 @@ def main(
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
     if args.file is not None:
-        if args.file == "-":
-            _run_batch(sys.stdin, number_style)
-        else:
-            with open(args.file, encoding="utf-8") as source:
-                _run_batch(source, number_style)
+        try:
+            if args.file == "-":
+                _run_batch(sys.stdin, number_style)
+            else:
+                with open(args.file, encoding="utf-8") as source:
+                    _run_batch(source, number_style)
+        except (OSError, UnicodeError) as error:
+            print(f"Hata: Girdi okunamadı: {error}", file=sys.stderr)
+            sys.exit(1)
         return
 
     print("Hesap Makinesi")

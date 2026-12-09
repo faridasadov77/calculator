@@ -839,3 +839,35 @@ def test_file_mode_dash_reads_from_stdin(
     out = capsys.readouterr().out
     assert "Sonuç: 42" in out
     assert "Sonuç: 4" in out
+
+
+def test_conflicting_modes_rejected(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["-e", "2+2", "-"])
+    assert raised.value.code == 2
+    assert "birlikte kullanılamaz" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("error", [PermissionError("denied"), UnicodeError("invalid")])
+def test_batch_read_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def fail_open(*args: object, **kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr("builtins.open", fail_open)
+    with pytest.raises(SystemExit) as raised:
+        main(["expressions.txt"])
+    assert raised.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Hata: Girdi okunamadı:" in output.err
+
+
+def test_end_of_options(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = tmp_path / "expressions.txt"
+    source.write_text("2+3\n", encoding="utf-8")
+    main(["--", str(source)])
+    assert capsys.readouterr().out == "Sonuç: 5\n"

@@ -1,6 +1,6 @@
 # calculator
 
-A small expression calculator in a single module, with a Turkish-language CLI.
+A small expression calculator with a Python API and a Turkish or English CLI.
 
 Input is tokenized, validated, converted to Reverse Polish Notation with the
 shunting-yard algorithm, and evaluated on a stack. There is no use of `eval()`,
@@ -73,7 +73,9 @@ given) is unchanged.
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
 and for why ambiguous literals are rejected. `calculator --help` lists the
-options.
+options. The UI defaults to Turkish; use `--language en` for English in
+interactive, single-expression, or batch mode (including help with
+`calculator --language en --help`). Python API errors remain in Turkish.
 
 ## Supported syntax
 
@@ -83,14 +85,25 @@ options.
 | Parentheses | `(5 + 3) * 2 ** 2` | `32` |
 | Exponentiation `**` (right-associative) | `2 ** 3 ** 2` | `512` |
 | `^` as an alias for `**` | `2 ^ 3` | `8` |
-| Unary minus (binds looser than `**`) | `-2 ** 2` | `-4` |
-| Functions: `sqrt`, `sin`, `cos`, `tan`, `log` (base 10), `ln` | `sqrt(25) + log(100)` | `7` |
+| Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
+| Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
+| Implicit multiplication | `2(3 + 4)` | `14` |
+| Functions: `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log` (base 10), `ln`, `exp`, `abs`, `floor`, `ceil` | `sqrt(25) + log(100)` | `7` |
 | Constants: `pi`, `e` | `sin(pi / 2)` | `1` |
 | Scientific notation | `2.5e-3` | `0.0025` |
 | Decimal comma between digits | `2,5 + 1` | `3.5` |
 | Flexible spacing | `(5+3)*2` | `16` |
 
-Functions must be called with parentheses: `sqrt(25)`, not `sqrt 25`.
+Functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
+Trigonometric functions use radians, including the inverse functions. `asin` and
+`acos` require arguments in [-1, 1]. `%` follows Python's remainder semantics,
+including the sign of the divisor, and rejects zero divisors.
+
+Implicit multiplication has the same precedence and associativity as `*`:
+`2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
+Two adjacent number tokens such as `5 3` are still rejected; consecutive
+letters are one identifier, so write `pi e` or `pi * e`, not `pie`.
+Scientific notation takes priority: `2e3` means 2000, while `2e` means `2 * e`.
 
 ## Number formats and locale
 
@@ -156,11 +169,19 @@ the user, so the CLI loop catches a single exception family:
 - `sqrt` of a negative number, `log`/`ln` of a value `<= 0`
 - negative base with a fractional exponent (`(-8) ** 0.5`)
 - overflow (`10 ** 400`), NaN and infinity
-- a missing operator between two operands (for example `2pi` — write `2 * pi`)
+- a missing operator between two numeric literals (for example `2 3`)
 - ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
   (`AmbiguousNumberError`, unless a number style fixes the locale)
 - thousands separators (`1,000,000`), which are never supported
 - unknown functions or constants and malformed expressions
+
+## Code organization and public API
+
+`calculator.py` is the public facade and CLI entry point; `calculator_locale.py`
+handles numeric formats, `calculator_core.py` parses and evaluates expressions,
+and `calculator_cli.py` implements the interface. `calculator.__all__` lists
+the supported wildcard exports. Existing explicit imports such as
+`evaluate_expression`, `NumberStyle`, `Token`, and `main` continue to work.
 
 ## Development
 
@@ -187,6 +208,7 @@ and formatting check on Python 3.10 through 3.15.
 | `test_oracle.py` | differential tests against CPython's `eval` as an oracle |
 | `test_integration.py` | parsing pipeline and the real command-line process |
 | `test_readme.py` | the README's tables and documented claims, executed |
+| `test_features.py` | extended syntax, functions, localization and display |
 
 ## Known limitations
 
@@ -205,13 +227,15 @@ and formatting check on Python 3.10 through 3.15.
   helper (which additionally tolerates surrounding whitespace and an optional
   leading sign): `float()` conveniences it would otherwise accept, such as
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
-- Unary plus (for example, `+5`), implicit multiplication (for example,
-  `2pi`), and modulo (`%`) are not supported; use explicit operators such as
-  `2 * pi` instead.
 - CLI results are formatted to 15 significant digits, which removes common
   floating-point artifacts such as `0.30000000000000004`. Negative zero is
-  displayed as `0`. Trig results are not rounded or snapped to exact values:
-  `sin(pi)` still displays a tiny nonzero value.
+  displayed as `0`. When the final operation is `sin` or `tan` at an exact
+  float multiple of pi, or `cos` at an odd multiple of pi/2, the CLI displays
+  zero (for multiples up to one million); small nonzero values are not generally
+  rounded to zero. The Python API returns the raw floating-point result, so
+  `evaluate_expression("sin(pi)")` still has a tiny residue. This is a display
+  convention, not arbitrary-precision arithmetic; other floating-point errors
+  and underflow remain possible.
 
 ## License
 

@@ -278,7 +278,7 @@ class TestEvaluateExpression:
 
     def test_invalid_format(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz karakter"):
-            evaluate_expression("5 % 3")
+            evaluate_expression("5 @ 3")
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
             evaluate_expression("(5 + 3")
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):

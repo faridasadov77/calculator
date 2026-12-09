@@ -53,8 +53,8 @@ class TestStrictSyntax:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             evaluate_expression("5 + * 3")
 
-        # Operator at start (except unary minus)
-        with pytest.raises(ValueError, match="Geçersiz ifade"):
+        # Unary plus does not allow two adjacent numbers
+        with pytest.raises(ValueError, match="İki operand arasında işleç gerekir"):
             evaluate_expression("+ 5 3")
 
         # Missing operator between two operands
@@ -67,7 +67,7 @@ class TestStrictSyntax:
 
         # Invalid sequence with scientific notation
         with pytest.raises(ValueError, match="İki operand arasında işleç gerekir"):
-            evaluate_expression("1e 5")
+            evaluate_expression("1 5")
 
     def test_valid_expressions_still_work(self) -> None:
         """Test that valid expressions continue to work correctly."""
@@ -119,8 +119,8 @@ class TestStrictSyntax:
         ):
             evaluate_expression("sqrt 25 3")
 
-        # Valid function call followed by a missing operator
-        with pytest.raises(ValueError, match="İki operand arasında işleç gerekir"):
+        # Implicit multiplication is valid, but a trailing operator is not
+        with pytest.raises(ValueError, match="Eksik operand"):
             evaluate_expression("sqrt(25) 3 +")
 
         # Multiple function calls without parentheses
@@ -158,7 +158,7 @@ class TestStrictSyntax:
 
         # Invalid characters
         with pytest.raises(ValueError, match="Geçersiz karakter"):
-            evaluate_expression("5 % 3")
+            evaluate_expression("5 @ 3")
 
         # Invalid numbers
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
@@ -190,15 +190,7 @@ class TestValidationBranches:
     @pytest.mark.parametrize(
         ("expr", "message"),
         [
-            # An operand directly followed by anything that can only start
-            # another operand means the operator between them is missing.
-            ("5(3)", "İki operand arasında işleç gerekir"),
-            ("5 sqrt(4)", "İki operand arasında işleç gerekir"),
-            ("5 pi", "İki operand arasında işleç gerekir"),
-            ("pi(2)", "İki operand arasında işleç gerekir"),
-            ("2pi", "İki operand arasında işleç gerekir"),
-            ("5e", "İki operand arasında işleç gerekir"),
-            ("sqrt(25) 3", "İki operand arasında işleç gerekir"),
+            ("5 3", "İki operand arasında işleç gerekir"),
             # RPAREN directly after LPAREN (no operand at all)
             ("()", "Geçersiz ifade"),
         ],

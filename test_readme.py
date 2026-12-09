@@ -212,27 +212,18 @@ def test_floating_point_operations_may_still_underflow() -> None:
     assert evaluate_expression("1e-300 * 1e-300") == 0.0
 
 
-@pytest.mark.parametrize("src", ["+5", "5 + +3"])
-def test_unary_plus_is_not_supported(src: str) -> None:
-    """'Known limitations': unary plus is rejected.
-
-    The standalone parse_number('+5') convenience is tested in
-    test_calculator.py; expressions have no unary plus.
-    """
-    with pytest.raises(ValueError):
-        evaluate_expression(src)
+@pytest.mark.parametrize(("src", "expected"), [("+5", 5), ("5 + +3", 8)])
+def test_unary_plus_is_supported(src: str, expected: float) -> None:
+    assert evaluate_expression(src) == expected
 
 
-def test_cli_does_not_snap_trig_results(
+def test_cli_displays_trig_roots_as_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """'Known limitations': sin(pi) still displays a tiny nonzero value."""
     expressions = iter(("sin(pi)", "q"))
     monkeypatch.setattr("builtins.input", lambda _: next(expressions))
     main([])
-    out = capsys.readouterr().out
-    assert f"Sonuç: {evaluate_expression('sin(pi)'):.15g}\n" in out
-    assert "Sonuç: 0\n" not in out
+    assert "Sonuç: 0\n" in capsys.readouterr().out
 
 
 def test_cli_result_carries_exactly_fifteen_significant_digits(

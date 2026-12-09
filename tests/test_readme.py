@@ -225,16 +225,20 @@ def test_cli_displays_trig_roots_as_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     expressions = iter(("sin(pi)", "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([])
     assert "Sonuç: 0\n" in capsys.readouterr().out
 
 
-def test_cli_result_carries_exactly_fifteen_significant_digits(
+def test_cli_result_round_trips(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """'Known limitations': results are formatted to 15 significant digits."""
+    """CLI results retain enough precision to round-trip."""
     expressions = iter(("1 / 3", "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([])
-    assert "Sonuç: 0.333333333333333\n" in capsys.readouterr().out
+    assert "Sonuç: 0.3333333333333333\n" in capsys.readouterr().out

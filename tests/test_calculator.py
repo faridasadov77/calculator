@@ -134,24 +134,29 @@ def _raised(style: NumberStyle, src: str) -> BaseException | None:
 class TestEvaluateExpression:
     """Test cases for evaluate_expression function (full expression evaluation)."""
 
-    def test_cli_formats_results_to_15_significant_digits(
+    def test_cli_formats_results_to_round_trip_precision(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         expressions = iter(("2 + 3 * 4", "0.1 + 0.2", "q"))
-        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive",
+            lambda _prompt: next(expressions),
+        )
 
         main([])
 
         output = capsys.readouterr().out
         assert "Sonuç: 14\n" in output
-        assert "Sonuç: 0.3\n" in output
-        assert "0.30000000000000004" not in output
+        assert "Sonuç: 0.30000000000000004\n" in output
 
     def test_cli_skips_blank_input(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         expressions = iter(("   ", "2 + 3", "q"))
-        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive",
+            lambda _prompt: next(expressions),
+        )
 
         main([])
 
@@ -163,7 +168,10 @@ class TestEvaluateExpression:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         expressions = iter(("-0", "0 / -1", "q"))
-        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive",
+            lambda _prompt: next(expressions),
+        )
 
         main([])
 
@@ -175,7 +183,10 @@ class TestEvaluateExpression:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         expressions = iter(("?", "q"))
-        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive",
+            lambda _prompt: next(expressions),
+        )
 
         main([])
 
@@ -189,7 +200,7 @@ class TestEvaluateExpression:
         def interrupt(_prompt: str) -> None:
             raise KeyboardInterrupt
 
-        monkeypatch.setattr("builtins.input", interrupt)
+        monkeypatch.setattr("faridasadov_calculator.cli._read_interactive", interrupt)
 
         main([])
 
@@ -203,7 +214,7 @@ class TestEvaluateExpression:
         def eof(_prompt: str) -> None:
             raise EOFError
 
-        monkeypatch.setattr("builtins.input", eof)
+        monkeypatch.setattr("faridasadov_calculator.cli._read_interactive", eof)
 
         main([])
 
@@ -593,7 +604,10 @@ class TestEntryPoint:
         # pinned because the CLI parses its own options from it.
         monkeypatch.setattr("sys.argv", ["calculator"])
         expressions = iter(("2 + 3", "q"))
-        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive",
+            lambda _prompt: next(expressions),
+        )
 
         runpy.run_path(
             str(Path(__file__).resolve().parents[1] / "calculator.py"),
@@ -635,7 +649,9 @@ def test_missing_operand_before_closing_parenthesis(src: str) -> None:
 def test_exit_commands(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
-    monkeypatch.setattr("builtins.input", lambda _: command)
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: command
+    )
     main([])
     assert "Güle güle!" in capsys.readouterr().out
 
@@ -651,7 +667,9 @@ def test_cli_evaluates_unambiguous_decimals(
     expected_result: str,
 ) -> None:
     expressions = iter((src, "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([])
     out = capsys.readouterr().out
     assert "Hata:" not in out
@@ -667,7 +685,9 @@ def test_cli_rejects_ambiguous_grouping(
     # No result is printed at all: the calculator no longer guesses which
     # reading of "1,000" or "1.000e2" the user meant.
     expressions = iter((src, "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([])
     out = capsys.readouterr().out
     assert "Hata: Belirsiz sayı:" in out
@@ -678,7 +698,9 @@ def test_cli_explains_both_readings(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     expressions = iter(("1.000", "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([])
     out = capsys.readouterr().out
     # Both candidate values are named, along with how to pick the locale.
@@ -705,7 +727,9 @@ def test_cli_number_style_flag(
     expected_result: str,
 ) -> None:
     expressions = iter((src, "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main(argv)
     out = capsys.readouterr().out
     assert f"Sonuç: {expected_result}\n" in out
@@ -720,7 +744,9 @@ def test_cli_fixed_style_rejects_the_other_separator(
     # In a fixed style the non-decimal separator is a thousands group, which
     # is still not supported — it is rejected rather than reinterpreted.
     expressions = iter((src, "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main(["--number-style", "comma" if "." in src else "point"])
     out = capsys.readouterr().out
     assert "Hata: Geçersiz sayı formatı:" in out
@@ -732,7 +758,9 @@ def test_cli_style_keyword_overrides_argv(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     expressions = iter(("2,5 + 1", "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([], style=NumberStyle.DECIMAL_COMMA)
     out = capsys.readouterr().out
     assert "Sonuç: 3.5\n" in out
@@ -783,7 +811,9 @@ def test_cli_style_keyword_accepts_plain_string(
     # NumberStyle's docstring: a plain string compares equal to the matching
     # member, so callers can pass either to the style keyword.
     expressions = iter(("2,5 + 1", "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
+    )
     main([], style="comma")
     assert "Sonuç: 3.5\n" in capsys.readouterr().out
 
@@ -913,7 +943,7 @@ def test_expression_flag_accepts_negated_euler_constant(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     main(["-e", "-e"])
-    assert capsys.readouterr().out == f"Sonuç: {-math.e:.15g}\n"
+    assert capsys.readouterr().out == f"Sonuç: {-math.e}\n"
 
 
 @pytest.mark.parametrize(

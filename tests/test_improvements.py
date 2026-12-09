@@ -1,6 +1,7 @@
 """Regression tests for shared parsing, resource limits and raw CLI mode."""
 
 import contextlib
+import io
 import math
 from typing import Callable
 from unittest.mock import patch
@@ -23,10 +24,13 @@ def test_raw_cli_modes(mode: str, capsys: pytest.CaptureFixture[str]) -> None:
     if mode == "expression":
         main([*args, "-e", "0 ** sin(pi)"])
     elif mode == "batch":
-        with patch("sys.stdin", iter(["0 ** sin(pi)\n"])):
+        with patch("sys.stdin", io.StringIO("0 ** sin(pi)\n")):
             main([*args, "-"])
     else:
-        with patch("builtins.input", side_effect=["0 ** sin(pi)", "q"]):
+        with patch(
+            "faridasadov_calculator.cli._read_interactive",
+            side_effect=["0 ** sin(pi)", "q"],
+        ):
             main(args)
     assert "Result: 0" in capsys.readouterr().out
 

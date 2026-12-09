@@ -1,5 +1,6 @@
 """Coverage for extended expression syntax and CLI localization."""
 
+import io
 import math
 import subprocess
 import sys
@@ -70,7 +71,9 @@ def test_english_interactive(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     inputs = iter(["sin(pi)", "1/0", "q"])
-    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(inputs)
+    )
     main(["--language", "en"])
     out = capsys.readouterr().out
     assert "Calculator" in out and "Result: 0" in out
@@ -95,7 +98,7 @@ def run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str
 def test_english_batch_and_help() -> None:
     result = run_cli("--language", "en", "-", input_text="2pi\n1/0\n1,000\n")
     assert result.returncode == 1
-    assert result.stdout == "Result: 6.28318530717959\n"
+    assert result.stdout == "Result: 6.283185307179586\n"
     assert "Line 2: Error: Division" in result.stderr
     assert "Line 3: Error: Ambiguous number" in result.stderr
     assert "1000" in result.stderr and "1.000" in result.stderr
@@ -220,10 +223,12 @@ def test_environment_style_batch_and_interactive(
 ) -> None:
     monkeypatch.setenv("CALCULATOR_NUMBER_STYLE", "comma")
     inputs = iter(["1,414", "q"])
-    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr(
+        "faridasadov_calculator.cli._read_interactive", lambda _: next(inputs)
+    )
     main([])
     assert "1.414" in capsys.readouterr().out
-    monkeypatch.setattr("sys.stdin", iter(["9,807\n"]))
+    monkeypatch.setattr("sys.stdin", io.StringIO("9,807\n"))
     main(["-"])
     assert "9.807" in capsys.readouterr().out
 

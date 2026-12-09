@@ -33,6 +33,15 @@ jobs:
         if: matrix.python-version == '3.11'
         run: |
           python -m pip wheel . --no-deps --wheel-dir "$RUNNER_TEMP/wheels"
+          python - "$RUNNER_TEMP/wheels" <<'PY'
+          from pathlib import Path
+          import sys
+          import zipfile
+
+          wheel = next(Path(sys.argv[1]).glob("*.whl"))
+          with zipfile.ZipFile(wheel) as archive:
+              assert "faridasadov_calculator/py.typed" in archive.namelist()
+          PY
           python -m venv "$RUNNER_TEMP/calculator-smoke"
           "$RUNNER_TEMP/calculator-smoke/bin/pip" install --no-index --find-links "$RUNNER_TEMP/wheels" faridasadov-expression-calculator
           cd "$RUNNER_TEMP"

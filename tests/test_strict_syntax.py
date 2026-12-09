@@ -191,8 +191,8 @@ class TestValidationBranches:
         ("expr", "message"),
         [
             ("5 3", "İki operand arasında işleç gerekir"),
-            # RPAREN directly after LPAREN (no operand at all)
-            ("()", "Geçersiz ifade"),
+            # Empty parentheses contain no operand.
+            ("()", "Eksik operand"),
         ],
     )
     def test_token_after_operand_rejected(self, expr: str, message: str) -> None:

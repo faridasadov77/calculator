@@ -21,8 +21,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Invalid number format: '{literal}' — separator '{separator}' is not allowed in this number style; thousands separators are unsupported; {hint_en}",
     ),
     "ambiguous": (
-        "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcı olarak nokta için --number-style point, virgül için --number-style comma kullanın; binlik ayırıcı desteklenmez.",
-        "Ambiguous number: '{literal}' — {thousands} with a thousands separator, {decimal} with a decimal separator. Use --number-style point or comma; thousands separators are unsupported.",
+        "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcıyı açıkça belirtin (Python API'de style='point'/'comma', CLI'de --number-style point/comma); binlik ayırıcı desteklenmez.",
+        "Ambiguous number: '{literal}' — {thousands} with a thousands separator, {decimal} with a decimal separator. Choose the decimal separator explicitly (Python API: style='point' or 'comma'; CLI: --number-style point or comma); thousands separators are unsupported.",
     ),
     "nan": ("NaN (Not a Number) geçersizdir", "NaN is not allowed"),
     "infinity": ("Sonsuz değer geçersizdir", "Infinity is not allowed"),
@@ -30,7 +30,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)",
         "Number is too small to represent (underflow)",
     ),
-    "overflow": ("Sonuç çok büyük (taşma)", "Result is too large (overflow)"),
+    "overflow": (
+        "Sayı veya sonuç çok büyük (taşma)",
+        "Numeric value or result is too large (overflow)",
+    ),
     "unknown_style": (
         "Bilinmeyen sayı biçimi: '{style}'",
         "Unknown number style: '{style}'",
@@ -64,7 +67,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     ),
     "missing_operand": ("Eksik operand", "Missing operand"),
     "division_zero": (
-        "Sıfıra bölme tanımsızdır",
+        "Sıfıra bölme veya mod alma tanımsızdır",
         "Division or modulo by zero is undefined",
     ),
     "sqrt_domain": (
@@ -102,6 +105,19 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
 }
 
+_DETAIL_PREVIEW_LENGTH = 80
+_DETAIL_PREVIEW_PREFIX = 28
+_DETAIL_PREVIEW_SUFFIX = 20
+
+
+def _bounded_detail(value: str, language: str) -> str:
+    """Shorten user-controlled detail text before it reaches an error message."""
+    if len(value) <= _DETAIL_PREVIEW_LENGTH:
+        return value
+    preview = value[:_DETAIL_PREVIEW_PREFIX] + "…" + value[-_DETAIL_PREVIEW_SUFFIX:]
+    count = f"{len(value)} characters" if language == "en" else f"{len(value)} karakter"
+    return f"{preview} ({count})"
+
 
 class CalculatorError(ValueError):
     """A calculator failure with a stable code and structured parameters.
@@ -120,12 +136,35 @@ class CalculatorError(ValueError):
         super().__init__(self.localized("tr"))
 
     def localized(self, language: str) -> str:
-        details = self.details
+        """Render a localized message, including a safe fallback for custom errors."""
+        templates = MESSAGES.get(self.code)
+        if templates is None:
+            code = _bounded_detail(self.code, language)
+            return (
+                f"Bilinmeyen hesaplama hatası: '{code}'"
+                if language != "en"
+                else f"Unknown calculator error: '{code}'"
+            )
+
+        details = {
+            key: _bounded_detail(value, language) if isinstance(value, str) else value
+            for key, value in self.details.items()
+        }
         if language == "en" and "hint" in details and "hint_en" not in details:
             # Embedders constructing separator/grouping errors by hand may only
             # supply ``hint``; degrade gracefully instead of raising KeyError.
-            details = {**details, "hint_en": details["hint"]}
-        return MESSAGES[self.code][1 if language == "en" else 0].format(**details)
+            details["hint_en"] = details["hint"]
+        try:
+            return templates[1 if language == "en" else 0].format(**details)
+        except KeyError as missing:
+            # A public exception constructed manually should remain a usable
+            # ValueError even when its code is known but its details are not.
+            detail = str(missing.args[0]) if missing.args else "?"
+            return (
+                f"Hesaplama hatası '{self.code}': eksik ayrıntı '{detail}'"
+                if language != "en"
+                else f"Calculator error '{self.code}': missing detail '{detail}'"
+            )
 
 
 class AmbiguousNumberError(CalculatorError):

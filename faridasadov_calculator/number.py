@@ -60,6 +60,8 @@ def parse_number(s: str) -> float:
     NaN and infinity spellings (``nan``, ``inf``, ``infinity``, case-insensitive)
     are rejected with dedicated messages.
     """
+    if not isinstance(s, str):
+        raise TypeError("number must be a string")
     s = s.strip()
     if not s:
         raise CalculatorError("empty_number")

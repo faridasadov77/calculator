@@ -4,6 +4,7 @@ import io
 import math
 import subprocess
 import sys
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,17 @@ def test_public_wildcard_namespace() -> None:
     exec("from faridasadov_calculator import *", namespace)  # noqa: S102
     assert set(namespace) - {"__builtins__"} == set(calculator.__all__)
     assert "math" not in namespace and "argparse" not in namespace
+    assert {
+        "MAX_EXPRESSION_LENGTH",
+        "evaluate_display",
+        "evaluate_for_display",
+    } <= set(calculator.__all__)
+
+
+def test_version_is_sourced_once_from_build_metadata() -> None:
+    assert distribution_version("faridasadov-expression-calculator") == (
+        calculator.__version__
+    )
 
 
 def test_english_interactive(

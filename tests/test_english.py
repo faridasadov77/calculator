@@ -12,7 +12,12 @@ import sys
 import pytest
 
 from faridasadov_calculator import NumberStyle, evaluate_expression, main, parse_number
-from faridasadov_calculator.cli import _display_result, _english_error, _format_result
+from faridasadov_calculator.cli import (
+    _default_language,
+    _display_result,
+    _english_error,
+    _format_result,
+)
 from faridasadov_calculator.errors import MESSAGES, CalculatorError
 
 
@@ -29,6 +34,39 @@ def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[st
 
 
 @pytest.mark.parametrize(
+    ("environ", "expected"),
+    [
+        ({"LANGUAGE": "fr:en_US.UTF-8", "LC_ALL": "tr_TR.UTF-8"}, "en"),
+        ({"LANGUAGE": "fr", "LC_ALL": "en_US.UTF-8"}, "en"),
+        ({"LC_ALL": "C.UTF-8", "LANG": "en_US.UTF-8"}, "tr"),
+        ({"LANGUAGE": "tr_TR:en", "LANG": "en_US"}, "tr"),
+        ({"LANG": "tr_TR.UTF-8"}, "tr"),
+        ({"LANG": "C.UTF-8"}, "tr"),
+        ({}, "tr"),
+    ],
+)
+def test_default_language_detection(environ: dict[str, str], expected: str) -> None:
+    assert _default_language(environ) == expected
+
+
+@pytest.mark.parametrize(
+    ("locale", "expected"),
+    [("en_US.UTF-8", "Result: 2\n"), ("tr_TR.UTF-8", "Sonuç: 2\n")],
+)
+def test_cli_uses_locale_as_default_language(
+    locale: str,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", locale)
+    main(["-e", "1+1"])
+    assert capsys.readouterr().out == expected
+
+
+@pytest.mark.parametrize(
     ("turkish", "english"),
     [
         ("Boş sayı girişi", "Empty number"),
@@ -38,7 +76,10 @@ def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[st
             "Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)",
             "Number is too small to represent (underflow)",
         ),
-        ("Sonuç çok büyük (taşma)", "Result is too large (overflow)"),
+        (
+            "Sayı veya sonuç çok büyük (taşma)",
+            "Numeric value or result is too large (overflow)",
+        ),
         (
             "Sıfır negatif bir üsse yükseltilemez",
             "Zero cannot be raised to a negative power",
@@ -55,7 +96,7 @@ def _run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[st
         ),
         ("Eksik operand", "Missing operand"),
         (
-            "Sıfıra bölme tanımsızdır",
+            "Sıfıra bölme veya mod alma tanımsızdır",
             "Division or modulo by zero is undefined",
         ),
         (
@@ -120,8 +161,9 @@ def test_english_error_ambiguous_number() -> None:
         evaluate_expression("1,000")
     assert _english_error(excinfo.value) == (
         "Ambiguous number: '1,000' — 1000 with a thousands separator, "
-        "1.000 with a decimal separator. Use --number-style point or comma; "
-        "thousands separators are unsupported."
+        "1.000 with a decimal separator. Choose the decimal separator explicitly "
+        "(Python API: style='point' or 'comma'; CLI: --number-style point or "
+        "comma); thousands separators are unsupported."
     )
 
 

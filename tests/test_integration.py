@@ -78,7 +78,7 @@ def test_cli_process_recovers_from_error_and_exits_on_eof() -> None:
     result = _run_cli(input_text="1/0\n2^3\n")
     assert result.returncode == 0
     assert result.stderr == ""
-    assert "Hata: Sıfıra bölme tanımsızdır" in result.stdout
+    assert "Hata: Sıfıra bölme veya mod alma tanımsızdır" in result.stdout
     assert "Sonuç: 8" in result.stdout
     assert result.stdout.index("Hata:") < result.stdout.index("Sonuç: 8")
     assert result.stdout.rstrip().endswith("Güle güle!")
@@ -224,7 +224,7 @@ def test_cli_batch_exits_nonzero_after_reporting_line_errors() -> None:
     result = _run_cli("-", input_text="2 + 3\n1 / 0\n4 * 5\n")
     assert result.returncode == 1
     assert result.stdout == "Sonuç: 5\nSonuç: 20\n"
-    assert result.stderr == "Satır 2: Hata: Sıfıra bölme tanımsızdır\n"
+    assert result.stderr == "Satır 2: Hata: Sıfıra bölme veya mod alma tanımsızdır\n"
 
 
 def test_cli_rejects_duplicate_expression_and_abbreviations() -> None:

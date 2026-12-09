@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "faridasadov-expression-calculator"
-version = "0.2.0"
+dynamic = ["version"]
 description = "A small expression calculator with Turkish and English CLI support."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,12 @@ dev = [
 
 [tool.setuptools]
 packages = ["faridasadov_calculator"]
+
+[tool.setuptools.dynamic]
+version = {attr = "faridasadov_calculator._version.__version__"}
+
+[tool.setuptools.package-data]
+faridasadov_calculator = ["py.typed"]
 
 [tool.ruff]
 # Ruff's default formatter/source width.

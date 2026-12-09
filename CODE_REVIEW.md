@@ -5,6 +5,21 @@ Scope: `faridasadov_calculator/` (core, number, errors, cli), `calculator.py`,
 Baseline verified first: `pytest` (681 tests) green, `mypy --strict` clean,
 `ruff check`/`ruff format --check` clean, branch coverage 99%.
 
+## Follow-up implementation status
+
+This branch implements the guard-rail and consistency fixes from findings
+**1–7, 9, 11–16, and 18**: typed-wheel metadata, public `ValueError` contracts,
+robust error formatting with bounded message details, exported display APIs,
+string input validation, consistent UTF-8 diagnostics, single-source versioning,
+more accurate wording, signed-zero normalization, missing-operand diagnostics,
+and locale-aware CLI defaults. The README and changelog document the new behavior.
+
+Findings **8, 10, 17, and 19–22** remain follow-up work: a non-exiting injectable
+CLI API, `--version`/PyPI metadata, consolidation of display evaluation paths,
+the broader CI/test-hygiene items, and the larger numeric-model/feature design
+choices. Finding 19 is partially addressed by export tests and a wheel assertion
+for `py.typed`; its remaining process and platform recommendations are deferred.
+
 ## What is already solid (so the list below is read in context)
 
 - No `eval`/`exec`; parsing is a hand-written tokenizer + shunting-yard + RPN stack.
@@ -373,5 +388,6 @@ scripting requires string parsing).
 4. **Decide the big trade-offs deliberately**: CLI-vs-API semantics (20),
    Decimal/precision mode (21), degrees mode and the missing functions (22).
 
-I can implement step 1 and 2 in this branch, with tests, and leave the design
-questions (step 4) to you.
+The guard-rail and consistency stages are implemented in this branch with
+regression tests. The remaining API-shape and design questions are left open for
+a separate, deliberately scoped change.

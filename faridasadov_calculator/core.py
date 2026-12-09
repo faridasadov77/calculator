@@ -17,6 +17,8 @@ from .number import (
     parse_number,
 )
 
+MAX_EXPRESSION_LENGTH = 100_000
+
 
 class TokenType(str, Enum):
     """Kinds of tokens emitted by the tokenizer."""
@@ -71,6 +73,8 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
     default rejects literals such as ``1,000`` whose value depends on the
     assumed decimal separator, instead of silently returning one reading.
     """
+    if len(expr) > MAX_EXPRESSION_LENGTH:
+        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
     style = coerce_style(style)
     tokens = []
     i = 0
@@ -575,19 +579,16 @@ def evaluate_expression(
     or ``NumberStyle.DECIMAL_COMMA`` to fix the locale explicitly; the other
     separator is rejected, regardless of the number of fractional digits.
     """
+    return eval_rpn(_parse_expression(expr, style))
+
+
+def _parse_expression(expr: str, style: NumberStyle | str) -> list[str | float]:
+    """Build validated RPN once, shared by raw and display evaluation."""
     if not expr or not expr.strip():
         raise CalculatorError("empty_expression")
-
     tokens = insert_implicit_multiplication(tokenize(expr, style))
-
-    # Validate token sequence for strict syntax
     _validate_tokens(tokens)
-
-    # Convert to RPN
-    rpn = to_rpn(tokens)
-
-    # Evaluate RPN
-    return eval_rpn(rpn)
+    return to_rpn(tokens)
 
 
 def evaluate_display(
@@ -601,12 +602,26 @@ def evaluate_display(
     evaluation errors propagate so the CLI can use exact roots to rescue a raw
     domain or complex-power error without hiding genuine invalid input.
     """
-    tokens = insert_implicit_multiplication(tokenize(expr, style))
-    _validate_tokens(tokens)
-    rpn = to_rpn(tokens)
+    rpn = _parse_expression(expr, style)
     try:
         return eval_rpn(rpn, display_roots=True)
     except (ValueError, OverflowError):
         if result is None:
             raise
+        return result
+
+
+def evaluate_for_display(expr: str, style: NumberStyle) -> float:
+    """Apply the CLI convention while parsing only once and retaining raw errors."""
+    rpn = _parse_expression(expr, style)
+    try:
+        result = eval_rpn(rpn)
+    except ValueError as raw_error:
+        try:
+            return eval_rpn(rpn, display_roots=True)
+        except (ValueError, OverflowError):
+            raise raw_error from None
+    try:
+        return eval_rpn(rpn, display_roots=True)
+    except (ValueError, OverflowError):
         return result

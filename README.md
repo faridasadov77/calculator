@@ -235,6 +235,7 @@ and formatting check on Python 3.10 through 3.15.
 | `test_oracle.py` | differential tests against CPython's `eval` as an oracle |
 | `test_integration.py` | parsing pipeline and the real command-line process |
 | `test_readme.py` | the README's tables and documented claims, executed |
+| `test_improvements.py` | raw CLI modes, shared parsing and expression limits |
 | `test_features.py` | extended syntax, functions, localization and display |
 | `test_english.py` | English CLI surface and every error translation |
 | `test_fuzz.py` | deterministic fuzzing across all number styles |
@@ -256,6 +257,15 @@ and formatting check on Python 3.10 through 3.15.
   helper (which additionally tolerates surrounding whitespace and an optional
   leading sign): `float()` conveniences it would otherwise accept, such as
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
+- Expressions are limited to 100,000 characters (including whitespace), in both
+  the CLI and expression API. Oversized input raises a localized
+  `expression_too_long` error before tokenization. This bounds parser input, not
+  an entire batch file; network services should also enforce request limits.
+- Use `--raw` in single-expression, batch, or interactive mode to disable the
+  exact-root adjustment and use the same numerical semantics as the Python API.
+  Output still uses 15 significant digits. For example,
+  `calculator --language en --raw -e '0 ** sin(pi)'` prints `Result: 0`,
+  while the backward-compatible default prints `Result: 1`.
 - CLI results are formatted to 15 significant digits, which removes common
   floating-point artifacts such as `0.30000000000000004`. Negative zero is
   displayed as `0`. For CLI display, `sin` and `tan` at an exact float

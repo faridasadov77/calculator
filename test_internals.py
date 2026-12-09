@@ -75,6 +75,12 @@ class TestEvalRpnGuards:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(invalid_rpn)
 
+    @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+    @pytest.mark.parametrize("suffix", [[], ["u-"]])
+    def test_non_finite_rpn_numbers_are_rejected(self, value, suffix):
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn([value, *suffix])
+
     def test_leftover_operands_on_stack(self):
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([5.0, 3.0])

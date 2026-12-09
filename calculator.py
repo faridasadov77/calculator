@@ -351,6 +351,8 @@ def eval_rpn(rpn: list[str | float]) -> float:
 
     for token in rpn:
         if isinstance(token, float):
+            if not math.isfinite(token):
+                raise ValueError("Geçersiz ifade")  # noqa: TRY004
             stack.append(token)
         elif not isinstance(token, str):
             raise ValueError("Geçersiz ifade")  # noqa: TRY004
@@ -359,13 +361,13 @@ def eval_rpn(rpn: list[str | float]) -> float:
             if len(stack) < 1:
                 raise ValueError("Geçersiz ifade")
             a = stack.pop()
-            stack.append(-a)
+            stack.append(_checked(-a))
         elif token in FUNCTIONS:
             # Functions - one operand
             if len(stack) < 1:
                 raise ValueError("Geçersiz ifade")
             a = stack.pop()
-            stack.append(FUNCTIONS[token](a))
+            stack.append(_checked(FUNCTIONS[token](a)))
         elif token in OPERATORS:
             # Binary operators - need two operands
             if len(stack) < 2:

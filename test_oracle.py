@@ -39,7 +39,7 @@ def _expression(rng: random.Random, depth: int = 0) -> str:
     return expr
 
 
-def test_matches_python_eval_oracle():
+def test_matches_python_eval_oracle() -> None:
     """Every generated expression must equal Python's own result exactly."""
     rng = random.Random(_SEED_ORACLE)
     for _ in range(_CASES):
@@ -59,7 +59,7 @@ def test_matches_python_eval_oracle():
         assert evaluate_expression(src) == expected, src
 
 
-def test_garbage_inputs_never_leak_other_exceptions():
+def test_garbage_inputs_never_leak_other_exceptions() -> None:
     """Random junk must raise only ValueError — or return a finite float."""
     rng = random.Random(_SEED_GARBAGE)
     alphabet = "0123456789+-*/().,^% eEpPsqrtsinco tanlogİ\n\t@#?_&:;'\"`~√²١٩"

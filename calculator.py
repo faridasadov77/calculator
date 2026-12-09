@@ -156,7 +156,8 @@ def _validate_tokens(tokens: list[Token]) -> None:
     """Validate token sequence to ensure proper alternation between operands and operators.
 
     Functions must be called with parentheses (e.g., sqrt(25) not sqrt 25).
-    Operands and operators must alternate properly.
+    Operands and operators must alternate properly; an operand directly
+    followed by another operand reports a missing operator specifically.
     """
     if not tokens:
         raise ValueError("Geçersiz ifade")
@@ -180,6 +181,18 @@ def _validate_tokens(tokens: list[Token]) -> None:
                 raise ValueError("Eşleşmeyen parantez")
     if depth != 0:
         raise ValueError("Eşleşmeyen parantez")
+
+    # Token types that end an operand, and token types that can only begin
+    # one. An adjacency between the two means an operator is missing:
+    # "5 3", "1e 5", "2pi", "5e", "5(3)", "sqrt(25) 3". None of those
+    # sequences is valid, so this cannot mask a legitimate parse.
+    operand_end = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
+    operand_start = {
+        TokenType.NUMBER,
+        TokenType.CONSTANT,
+        TokenType.FUNCTION,
+        TokenType.LPAREN,
+    }
 
     # Check that operands and operators alternate properly.
     # Each token type lists the token types allowed immediately before it.
@@ -229,7 +242,12 @@ def _validate_tokens(tokens: list[Token]) -> None:
             # Unknown token types can only come from a hand-built token list;
             # treat them as invalid rather than raising KeyError.
             raise ValueError("Geçersiz ifade")
-        if tokens[i - 1].type not in allowed_predecessors[token.type]:
+        prev = tokens[i - 1].type
+        if prev in operand_end and token.type in operand_start:
+            # Name the real problem instead of the generic "Geçersiz ifade"
+            # the alternation check below would report.
+            raise ValueError("İki operand arasında işleç gerekir")
+        if prev not in allowed_predecessors[token.type]:
             raise ValueError("Geçersiz ifade")
 
     valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
@@ -404,7 +422,7 @@ def evaluate_expression(expr: str) -> float:
     - Exponentiation binds tighter than unary minus, so -2 ** 2 == -4 (like Python)
     """
     if not expr or not expr.strip():
-        raise ValueError("Boş ifade girilemez.")
+        raise ValueError("Boş ifade girilemez")
 
     tokens = tokenize(expr)
 

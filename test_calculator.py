@@ -1,6 +1,8 @@
 """Tests for calculator module."""
 
 import math
+import runpy
+from pathlib import Path
 
 import pytest
 
@@ -10,31 +12,31 @@ from calculator import evaluate_expression, main, parse_number
 class TestParseNumber:
     """Test cases for parse_number function."""
 
-    def test_valid_integers(self):
+    def test_valid_integers(self) -> None:
         assert parse_number("5") == 5.0
         assert parse_number("-10") == -10.0
         assert parse_number("0") == 0.0
 
-    def test_valid_floats(self):
+    def test_valid_floats(self) -> None:
         assert parse_number("3.14") == 3.14
         assert parse_number("-2.5") == -2.5
         assert parse_number("0.0") == 0.0
 
-    def test_scientific_notation(self):
+    def test_scientific_notation(self) -> None:
         assert parse_number("1e5") == 100000.0
         assert parse_number("2.5e-3") == 0.0025
 
-    def test_whitespace_handling(self):
+    def test_whitespace_handling(self) -> None:
         assert parse_number("  42  ") == 42.0
         assert parse_number("\t3.14\n") == 3.14
 
-    def test_empty_string(self):
+    def test_empty_string(self) -> None:
         with pytest.raises(ValueError, match="Boş sayı girişi"):
             parse_number("")
         with pytest.raises(ValueError, match="Boş sayı girişi"):
             parse_number("   ")
 
-    def test_invalid_format(self):
+    def test_invalid_format(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             parse_number("abc")
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
@@ -42,13 +44,13 @@ class TestParseNumber:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             parse_number("5+")
 
-    def test_nan_rejected(self):
+    def test_nan_rejected(self) -> None:
         with pytest.raises(ValueError, match="NaN"):
             parse_number("nan")
         with pytest.raises(ValueError, match="NaN"):
             parse_number("NaN")
 
-    def test_infinity_rejected(self):
+    def test_infinity_rejected(self) -> None:
         with pytest.raises(ValueError, match="Sonsuz"):
             parse_number("inf")
         with pytest.raises(ValueError, match="Sonsuz"):
@@ -60,7 +62,9 @@ class TestParseNumber:
 class TestEvaluateExpression:
     """Test cases for evaluate_expression function (full expression evaluation)."""
 
-    def test_cli_formats_results_to_15_significant_digits(self, monkeypatch, capsys):
+    def test_cli_formats_results_to_15_significant_digits(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         expressions = iter(("2 + 3 * 4", "0.1 + 0.2", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
@@ -71,7 +75,9 @@ class TestEvaluateExpression:
         assert "Sonuç: 0.3\n" in output
         assert "0.30000000000000004" not in output
 
-    def test_cli_skips_blank_input(self, monkeypatch, capsys):
+    def test_cli_skips_blank_input(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         expressions = iter(("   ", "2 + 3", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
@@ -81,7 +87,9 @@ class TestEvaluateExpression:
         assert "Hata:" not in output
         assert "Sonuç: 5\n" in output
 
-    def test_cli_displays_negative_zero_as_zero(self, monkeypatch, capsys):
+    def test_cli_displays_negative_zero_as_zero(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         expressions = iter(("-0", "0 / -1", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
@@ -91,7 +99,9 @@ class TestEvaluateExpression:
         assert output.count("Sonuç: 0\n") == 2
         assert "Sonuç: -0\n" not in output
 
-    def test_cli_reports_invalid_input_and_continues(self, monkeypatch, capsys):
+    def test_cli_reports_invalid_input_and_continues(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         expressions = iter(("?", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
@@ -101,8 +111,10 @@ class TestEvaluateExpression:
         assert "Hata: Geçersiz karakter: '?'" in output
         assert "Güle güle!" in output
 
-    def test_cli_handles_keyboard_interrupt(self, monkeypatch, capsys):
-        def interrupt(_prompt):
+    def test_cli_handles_keyboard_interrupt(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def interrupt(_prompt: str) -> None:
             raise KeyboardInterrupt
 
         monkeypatch.setattr("builtins.input", interrupt)
@@ -113,8 +125,10 @@ class TestEvaluateExpression:
         assert "Çıkılıyor..." in output
         assert "Güle güle!" in output
 
-    def test_cli_handles_eof(self, monkeypatch, capsys):
-        def eof(_prompt):
+    def test_cli_handles_eof(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def eof(_prompt: str) -> None:
             raise EOFError
 
         monkeypatch.setattr("builtins.input", eof)
@@ -125,34 +139,34 @@ class TestEvaluateExpression:
         assert "Çıkılıyor..." not in output
         assert "Güle güle!" in output
 
-    def test_basic_operations(self):
+    def test_basic_operations(self) -> None:
         assert evaluate_expression("5 + 3") == 8.0
         assert evaluate_expression("10 - 4") == 6.0
         assert evaluate_expression("6 * 7") == 42.0
         assert evaluate_expression("20 / 4") == 5.0
 
-    def test_operator_precedence(self):
+    def test_operator_precedence(self) -> None:
         # Multiplication/division before addition/subtraction
         assert evaluate_expression("5 + 3 * 2") == 11.0  # 5 + (3*2) = 11
         assert evaluate_expression("10 - 4 / 2") == 8.0  # 10 - (4/2) = 8
         assert evaluate_expression("3 * 4 + 5") == 17.0  # (3*4) + 5 = 17
         assert evaluate_expression("20 / 4 - 2") == 3.0  # (20/4) - 2 = 3
 
-    def test_left_to_right_associativity(self):
+    def test_left_to_right_associativity(self) -> None:
         # Same precedence: left to right
         assert evaluate_expression("10 - 5 - 2") == 3.0  # (10-5)-2 = 3
         assert evaluate_expression("20 / 4 / 2") == 2.5  # (20/4)/2 = 2.5
         assert evaluate_expression("5 + 3 + 2") == 10.0  # (5+3)+2 = 10
         assert evaluate_expression("6 * 7 / 2") == 21.0  # (6*7)/2 = 21
 
-    def test_parentheses(self):
+    def test_parentheses(self) -> None:
         assert evaluate_expression("(5 + 3) * 2") == 16.0
         assert evaluate_expression("10 - (4 / 2)") == 8.0
         assert evaluate_expression("(3 + 2) * (4 - 1)") == 15.0
         assert evaluate_expression("((2 + 3) * 4)") == 20.0
         assert evaluate_expression("5 * (3 + 2)") == 25.0
 
-    def test_negative_numbers(self):
+    def test_negative_numbers(self) -> None:
         assert evaluate_expression("-5 + 3") == -2.0
         assert evaluate_expression("5 + -3") == 2.0
         assert evaluate_expression("-5 * -2") == 10.0
@@ -161,36 +175,36 @@ class TestEvaluateExpression:
         assert evaluate_expression("(-5) + 3") == -2.0
         assert evaluate_expression("5 * (-2 + 1)") == -5.0
 
-    def test_decimals(self):
+    def test_decimals(self) -> None:
         assert evaluate_expression("2.5 + 1.5") == 4.0
         assert evaluate_expression("3.14 * 2") == 6.28
         assert evaluate_expression("10 / 4") == 2.5
         assert evaluate_expression("0.1 + 0.2") == pytest.approx(0.3)
 
-    def test_flexible_spacing(self):
+    def test_flexible_spacing(self) -> None:
         assert evaluate_expression("5+3") == 8.0
         assert evaluate_expression("5 +3") == 8.0
         assert evaluate_expression("5+ 3") == 8.0
         assert evaluate_expression("  5  +  3  ") == 8.0
         assert evaluate_expression("(5+3)*2") == 16.0
 
-    def test_complex_expressions(self):
+    def test_complex_expressions(self) -> None:
         assert evaluate_expression("2 + 3 * 4 - 5 / 2") == 11.5  # 2 + 12 - 2.5 = 11.5
         assert evaluate_expression("(2 + 3) * (4 - 1) / 2") == 7.5
         assert evaluate_expression("10 - 2 * 3 + 4 / 2") == 6.0  # 10 - 6 + 2 = 6
 
-    def test_empty_expression(self):
+    def test_empty_expression(self) -> None:
         with pytest.raises(ValueError, match="Boş ifade"):
             evaluate_expression("")
         with pytest.raises(ValueError, match="Boş ifade"):
             evaluate_expression("   ")
 
-    def test_ascii_digits_only(self):
+    def test_ascii_digits_only(self) -> None:
         for expression in ("١٢ + 1", "2²"):
             with pytest.raises(ValueError):
                 evaluate_expression(expression)
 
-    def test_invalid_format(self):
+    def test_invalid_format(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz karakter"):
             evaluate_expression("5 % 3")
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
@@ -200,7 +214,7 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
             evaluate_expression(")5 + 3(")
 
-    def test_invalid_number(self):
+    def test_invalid_number(self) -> None:
         with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
             evaluate_expression("abc + 3")
         with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
@@ -208,22 +222,22 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             evaluate_expression("5.2.3 + 1")
 
-    def test_nan_rejected(self):
+    def test_nan_rejected(self) -> None:
         with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
             evaluate_expression("nan + 3")
 
-    def test_infinity_rejected(self):
+    def test_infinity_rejected(self) -> None:
         with pytest.raises(ValueError, match="Bilinmeyen fonksiyon veya sabit"):
             evaluate_expression("inf + 3")
         # A literal too large for a float overflows to inf and is rejected
         with pytest.raises(ValueError, match="Sonsuz"):
             evaluate_expression("1" + "0" * 400)
 
-    def test_divide_by_zero(self):
+    def test_divide_by_zero(self) -> None:
         with pytest.raises(ValueError, match="Sıfıra bölme"):
             evaluate_expression("5 / 0")
 
-    def test_caret_exponent_alias(self):
+    def test_caret_exponent_alias(self) -> None:
         # '^' is an alias for '**': same precedence, same associativity.
         assert evaluate_expression("2 ^ 3") == 8.0
         assert evaluate_expression("2 ^ 3 ^ 2") == 512.0  # right-associative
@@ -232,14 +246,14 @@ class TestEvaluateExpression:
         assert evaluate_expression("-2 ^ 2") == -4.0  # like -2 ** 2
         assert evaluate_expression("(2 + 1) ^ 2") == 9.0
 
-    def test_decimal_comma(self):
+    def test_decimal_comma(self) -> None:
         # A comma directly between digits is a decimal separator.
         assert evaluate_expression("2,5") == 2.5
         assert evaluate_expression("2,5 + 1") == 3.5
         assert evaluate_expression("(2,5 + 1,5) * 2") == 8.0
         assert evaluate_expression("2,5e-1") == 0.25
 
-    def test_decimal_comma_must_touch_digits(self):
+    def test_decimal_comma_must_touch_digits(self) -> None:
         # A spaced or trailing comma is still an invalid character...
         with pytest.raises(ValueError, match="Geçersiz karakter"):
             evaluate_expression("2 ,5")
@@ -249,35 +263,35 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             evaluate_expression("2,5,6")
 
-    def test_overflow_raises_value_error(self):
+    def test_overflow_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="çok büyük"):
             evaluate_expression("10 ** 1000")
         with pytest.raises(ValueError, match="çok büyük"):
             evaluate_expression("10 ** 308 * 10")
 
-    def test_zero_to_negative_power(self):
+    def test_zero_to_negative_power(self) -> None:
         with pytest.raises(ValueError, match="Sıfır negatif"):
             evaluate_expression("0 ** -1")
 
-    def test_negative_base_fractional_exponent(self):
+    def test_negative_base_fractional_exponent(self) -> None:
         with pytest.raises(ValueError, match="kesirli üssü"):
             evaluate_expression("(-8) ** 0.5")
 
-    def test_scientific_notation(self):
+    def test_scientific_notation(self) -> None:
         assert evaluate_expression("1e5") == 100000.0
         assert evaluate_expression("2.5e-3 + 1") == pytest.approx(1.0025)
         assert evaluate_expression("2E+2") == 200.0
         # 'e' without digits after it is still Euler's constant
         assert evaluate_expression("2 * e") == pytest.approx(2 * math.e)
 
-    def test_exponentiation(self):
+    def test_exponentiation(self) -> None:
         assert evaluate_expression("2 ** 3") == 8.0
         assert evaluate_expression("5 ** 2") == 25.0
         assert evaluate_expression("2 ** 0.5") == pytest.approx(1.41421356)
         assert evaluate_expression("10 ** -1") == 0.1
         assert evaluate_expression("(-2) ** 3") == -8.0
 
-    def test_exponentiation_precedence_and_associativity(self):
+    def test_exponentiation_precedence_and_associativity(self) -> None:
         # ** has higher precedence than * and /
         assert evaluate_expression("2 * 3 ** 2") == 18.0  # 2 * (3**2) = 18
         assert evaluate_expression("2 ** 3 * 4") == 32.0  # (2**3) * 4 = 32
@@ -286,19 +300,19 @@ class TestEvaluateExpression:
             evaluate_expression("2 ** 3 ** 2") == 512.0
         )  # Right-associative: 2 ** (3**2) = 2**9 = 512
 
-    def test_sqrt(self):
+    def test_sqrt(self) -> None:
         assert evaluate_expression("sqrt(25)") == 5.0
         assert evaluate_expression("sqrt(2)") == pytest.approx(1.41421356)
         assert evaluate_expression("sqrt(0)") == 0.0
         assert evaluate_expression("sqrt(1)") == 1.0
 
-    def test_sqrt_negative(self):
+    def test_sqrt_negative(self) -> None:
         with pytest.raises(ValueError, match="Karekök negatif"):
             evaluate_expression("sqrt(-1)")
         with pytest.raises(ValueError, match="Karekök negatif"):
             evaluate_expression("sqrt(-25)")
 
-    def test_trig_functions(self):
+    def test_trig_functions(self) -> None:
         assert evaluate_expression("sin(0)") == 0.0
         assert evaluate_expression("cos(0)") == 1.0
         assert evaluate_expression("tan(0)") == 0.0
@@ -306,19 +320,19 @@ class TestEvaluateExpression:
         assert evaluate_expression("cos(pi)") == pytest.approx(-1.0)
 
     @pytest.mark.parametrize("expression", ["SİN(1)", "Sİn(1)", "SIN(1)", "sin(1)"])
-    def test_sin_case_variants(self, expression):
+    def test_sin_case_variants(self, expression: str) -> None:
         assert evaluate_expression(expression) == pytest.approx(math.sin(1))
 
     @pytest.mark.parametrize("expression", ["Pİ", "pİ", "PI", "pi"])
-    def test_pi_case_variants(self, expression):
+    def test_pi_case_variants(self, expression: str) -> None:
         assert evaluate_expression(expression) == pytest.approx(math.pi)
 
-    def test_turkish_uppercase_in_expression(self):
+    def test_turkish_uppercase_in_expression(self) -> None:
         assert evaluate_expression("SİN(Pİ/2)") == pytest.approx(1.0)
         with pytest.raises(ValueError):
             evaluate_expression("SİNEX(1)")
 
-    def test_log_functions(self):
+    def test_log_functions(self) -> None:
         assert evaluate_expression("log(100)") == 2.0
         assert evaluate_expression("log(10)") == 1.0
         assert evaluate_expression("log(1)") == 0.0
@@ -326,7 +340,7 @@ class TestEvaluateExpression:
         assert evaluate_expression("ln(1)") == 0.0
         assert evaluate_expression("ln(e**2)") == pytest.approx(2.0)
 
-    def test_log_invalid(self):
+    def test_log_invalid(self) -> None:
         with pytest.raises(ValueError, match="Logaritma"):
             evaluate_expression("log(0)")
         with pytest.raises(ValueError, match="Logaritma"):
@@ -336,15 +350,35 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Doğal logaritma"):
             evaluate_expression("ln(-1)")
 
-    def test_constants(self):
+    def test_constants(self) -> None:
         assert evaluate_expression("pi") == pytest.approx(math.pi)
         assert evaluate_expression("e") == pytest.approx(math.e)
         assert evaluate_expression("2 * pi") == pytest.approx(2 * math.pi)
         assert evaluate_expression("e ** 2") == pytest.approx(math.e**2)
 
-    def test_complex_expressions_with_new_features(self):
+    def test_complex_expressions_with_new_features(self) -> None:
         assert evaluate_expression("sqrt(25) + 3 * 2") == 11.0
         assert evaluate_expression("(5 + 3) * 2 ** 2") == 32.0
         assert evaluate_expression("sin(pi/2) + cos(0)") == 2.0
         assert evaluate_expression("log(100) + ln(e)") == 3.0
         assert evaluate_expression("sqrt(2 ** 4)") == 4.0
+
+
+class TestEntryPoint:
+    """The `if __name__ == "__main__"` guard at the bottom of the module."""
+
+    def test_main_guard_runs_cli(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # runpy executes the module with run_name="__main__", so the guard
+        # fires exactly as it does for `python calculator.py`.
+        expressions = iter(("2 + 3", "q"))
+        monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
+
+        runpy.run_path(
+            str(Path(__file__).parent / "calculator.py"), run_name="__main__"
+        )
+
+        output = capsys.readouterr().out
+        assert "Sonuç: 5" in output
+        assert "Güle güle!" in output

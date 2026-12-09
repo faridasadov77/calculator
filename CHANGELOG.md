@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `test_fuzz.py`: deterministic fuzz tests across all three number styles
   (garbage input, mutated and truncated valid expressions, deep nesting).
 
+### Fixed
+
+- **Raw English error text leaked to users on Python 3.14+.** `asin` and
+  `acos` relied on `math` raising `ValueError("math domain error")`, whose
+  message CPython changed in 3.14 to `expected a number in range from -1 up
+  to 1, got …`. The evaluator compared the string exactly, so on 3.14 and
+  3.15 the untranslated English message was printed instead of the usual
+  Turkish message (and, in English mode, instead of
+  "Argument is outside the function's domain"). Out-of-range arguments are
+  now rejected by explicit guards, and any unexpected `ValueError` from a
+  math function is reported as a domain error rather than passed through.
+  The Turkish messages for `sqrt`, `log` and `ln` are unchanged.
+
 ### Changed
 
 - Removed the private `_validate_tokens` re-export from the public

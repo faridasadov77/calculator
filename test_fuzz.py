@@ -75,6 +75,29 @@ def test_truncated_expressions_never_leak_other_exceptions() -> None:
                 assert math.isfinite(result), (src, style)
 
 
+def test_replacing_math_errors_uses_our_own_domain_message() -> None:
+    """A math-module error must never surface with CPython's default text."""
+    import calculator_core as core
+
+    saved = dict(core.FUNCTIONS)
+    try:
+        for name in ("asin", "acos", "sqrt", "log", "ln"):
+            core.FUNCTIONS[name] = _raise_new_314_math_error
+        for expression in ("asin(2)", "acos(-2)", "sqrt(-1)", "log(0)", "ln(-1)"):
+            with pytest.raises(ValueError) as excinfo:
+                evaluate_expression(expression)
+            assert str(excinfo.value) == "Fonksiyonun tanım kümesi dışında"
+    finally:
+        core.FUNCTIONS.clear()
+        core.FUNCTIONS.update(saved)
+
+
+def _raise_new_314_math_error(_value: float) -> float:
+    # CPython 3.14 changed asin/acos' message away from "math domain error";
+    # neither wording may reach a user.
+    raise ValueError("expected a number in range from -1 up to 1, got 2.0")
+
+
 @pytest.mark.parametrize("style", _STYLES)
 def test_deeply_nested_parentheses_do_not_recurse(style: NumberStyle) -> None:
     """Nesting depth is handled iteratively, not via Python recursion."""

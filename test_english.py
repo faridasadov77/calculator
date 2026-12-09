@@ -83,6 +83,29 @@ def test_english_error_exact_messages(turkish: str, english: str) -> None:
     assert _english_error(ValueError(turkish)) == english
 
 
+@pytest.mark.parametrize(
+    "expression",
+    ["asin(2)", "asin(-2)", "acos(2)", "acos(-1.5)"],
+)
+def test_inverse_trig_domain_errors_do_not_leak_math_messages(
+    expression: str,
+) -> None:
+    """Out-of-range asin/acos report our message, not CPython's.
+
+    ``math.asin`` raised ``ValueError("math domain error")`` up to CPython
+    3.13 and a different, longer message from 3.14 on. The evaluator must
+    never surface either: the message is English, library-private and
+    version-dependent, and it used to leak straight through to Turkish
+    users as well.
+    """
+    with pytest.raises(ValueError) as excinfo:
+        evaluate_expression(expression)
+    assert str(excinfo.value) == "Fonksiyonun tanım kümesi dışında"
+    assert _english_error(excinfo.value) == (
+        "Argument is outside the function's domain"
+    )
+
+
 def test_english_error_ambiguous_number() -> None:
     message = (
         "Belirsiz sayı: '1,000' — binlik ayırıcı olarak 1000, "

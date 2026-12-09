@@ -346,8 +346,12 @@ FUNCTIONS: dict[str, Callable[[float], float]] = {
     "log": lambda a: math.log10(a) if a > 0 else _raise_log_negative(),
     "ln": lambda a: math.log(a) if a > 0 else _raise_ln_negative(),
     "abs": abs,
-    "asin": math.asin,
-    "acos": math.acos,
+    # asin/acos are guarded explicitly instead of relying on the message of
+    # the ValueError raised by ``math``: that message changed in CPython 3.14
+    # ("math domain error" -> "expected a number in range from -1 up to 1,
+    # got ..."), and a library-private English string must never reach users.
+    "asin": lambda a: math.asin(a) if -1 <= a <= 1 else _raise_domain_error(),
+    "acos": lambda a: math.acos(a) if -1 <= a <= 1 else _raise_domain_error(),
     "atan": math.atan,
     "exp": math.exp,
     "floor": lambda a: float(math.floor(a)),
@@ -355,19 +359,41 @@ FUNCTIONS: dict[str, Callable[[float], float]] = {
 }
 
 
-# The three helpers below never return: they exist so a function can be used
-# as an expression (``math.sqrt(a) if a >= 0 else _raise_sqrt_negative()``)
-# without confusing the type checker about the result type.
+# The helpers below never return: they exist so a function can be used as an
+# expression (``math.sqrt(a) if a >= 0 else _raise_sqrt_negative()``) without
+# confusing the type checker about the result type.
+_SQRT_NEGATIVE_MESSAGE = "Karekök negatif sayı için tanımsızdır"
+_LOG_NEGATIVE_MESSAGE = "Logaritma sıfır veya negatif için tanımsızdır"
+_LN_NEGATIVE_MESSAGE = "Doğal logaritma sıfır veya negatif için tanımsızdır"
+_DOMAIN_ERROR_MESSAGE = "Fonksiyonun tanım kümesi dışında"
+
+# Messages this module raises itself when a function's argument is outside its
+# domain. The evaluator uses this set to distinguish them from a raw math
+# module error, whose text belongs to CPython's implementation.
+_DOMAIN_MESSAGES = frozenset(
+    {
+        _SQRT_NEGATIVE_MESSAGE,
+        _LOG_NEGATIVE_MESSAGE,
+        _LN_NEGATIVE_MESSAGE,
+        _DOMAIN_ERROR_MESSAGE,
+    }
+)
+
+
 def _raise_sqrt_negative() -> NoReturn:
-    raise ValueError("Karekök negatif sayı için tanımsızdır")
+    raise ValueError(_SQRT_NEGATIVE_MESSAGE)
 
 
 def _raise_log_negative() -> NoReturn:
-    raise ValueError("Logaritma sıfır veya negatif için tanımsızdır")
+    raise ValueError(_LOG_NEGATIVE_MESSAGE)
 
 
 def _raise_ln_negative() -> NoReturn:
-    raise ValueError("Doğal logaritma sıfır veya negatif için tanımsızdır")
+    raise ValueError(_LN_NEGATIVE_MESSAGE)
+
+
+def _raise_domain_error() -> NoReturn:
+    raise ValueError(_DOMAIN_ERROR_MESSAGE)
 
 
 def to_rpn(tokens: list[Token]) -> list[str | float]:
@@ -480,9 +506,14 @@ def eval_rpn(rpn: list[str | float]) -> float:
             except OverflowError:
                 raise ValueError("Sonuç çok büyük (taşma)") from None
             except ValueError as error:
-                if str(error) == "math domain error":
-                    raise ValueError("Fonksiyonun tanım kümesi dışında") from None
-                raise
+                # Our own domain messages are already user-facing Turkish and
+                # pass through unchanged. Anything else comes from the math
+                # module for a value the guards did not anticipate; its text
+                # is English, implementation-private and changed in CPython
+                # 3.14, so it is replaced rather than leaked.
+                if str(error) in _DOMAIN_MESSAGES:
+                    raise
+                raise ValueError(_DOMAIN_ERROR_MESSAGE) from None
         elif token in OPERATORS:
             # Binary operators - need two operands
             if len(stack) < 2:

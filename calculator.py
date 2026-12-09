@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import NoReturn
 
+_AMBIGUOUS_THOUSANDS_RE = re.compile(r"(?<![\w.,])([0-9]{1,3})[.,][0-9]{3}(?![\w.,])")
+
 
 class TokenType(str, Enum):
     """Kinds of tokens emitted by the tokenizer."""
@@ -477,7 +479,10 @@ def main() -> None:
                 continue
 
             result = evaluate_expression(expr)
-            if re.search(r"(?<![\w.,])[0-9]{1,3}[.,][0-9]{3}(?![\w.,])", expr):
+            if any(
+                int(match.group(1)) > 0
+                for match in _AMBIGUOUS_THOUSANDS_RE.finditer(expr)
+            ):
                 print(
                     "Uyarı: Binlik ayırıcı desteklenmez; nokta ve virgül ondalık ayırıcıdır."
                 )

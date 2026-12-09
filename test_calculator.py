@@ -1,12 +1,21 @@
 """Tests for calculator module."""
 
+import argparse
 import math
+import re
 import runpy
 from pathlib import Path
 
 import pytest
 
-from calculator import evaluate_expression, main, parse_number
+from calculator import (
+    AmbiguousNumberError,
+    NumberStyle,
+    evaluate_expression,
+    main,
+    parse_number,
+    parse_style,
+)
 
 
 class TestParseNumber:
@@ -102,6 +111,15 @@ class TestParseNumber:
             evaluate_expression("1_000")
 
 
+def _raised(style: NumberStyle, src: str) -> BaseException | None:
+    """Return the exception evaluating ``src`` raises, or None."""
+    try:
+        evaluate_expression(src, style)
+    except ValueError as error:
+        return error
+    return None
+
+
 class TestEvaluateExpression:
     """Test cases for evaluate_expression function (full expression evaluation)."""
 
@@ -111,7 +129,7 @@ class TestEvaluateExpression:
         expressions = iter(("2 + 3 * 4", "0.1 + 0.2", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert "Sonuç: 14\n" in output
@@ -124,7 +142,7 @@ class TestEvaluateExpression:
         expressions = iter(("   ", "2 + 3", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert "Hata:" not in output
@@ -136,7 +154,7 @@ class TestEvaluateExpression:
         expressions = iter(("-0", "0 / -1", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert output.count("Sonuç: 0\n") == 2
@@ -148,7 +166,7 @@ class TestEvaluateExpression:
         expressions = iter(("?", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert "Hata: Geçersiz karakter: '?'" in output
@@ -162,7 +180,7 @@ class TestEvaluateExpression:
 
         monkeypatch.setattr("builtins.input", interrupt)
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert "Çıkılıyor..." in output
@@ -176,7 +194,7 @@ class TestEvaluateExpression:
 
         monkeypatch.setattr("builtins.input", eof)
 
-        main()
+        main([])
 
         output = capsys.readouterr().out
         assert "Çıkılıyor..." not in output
@@ -306,6 +324,120 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             evaluate_expression("2,5,6")
 
+    @pytest.mark.parametrize(
+        "src",
+        [
+            "1,000",
+            "1.000",
+            "1,000 + 1",
+            "1.000 * 2",
+            "12.345",
+            "999,999",
+            # The exponent is irrelevant to the ambiguity: the mantissa still
+            # has two readings, so "1.000e2" must not slip through as 100.
+            "1.000e2",
+            "1,000e-2",
+            "2 + 1.000E1",
+            "sqrt(1,000)",
+        ],
+    )
+    def test_ambiguous_literals_are_rejected(self, src: str) -> None:
+        with pytest.raises(AmbiguousNumberError, match="Belirsiz sayı"):
+            evaluate_expression(src)
+
+    def test_ambiguity_error_names_both_values_and_the_way_out(self) -> None:
+        with pytest.raises(AmbiguousNumberError) as excinfo:
+            evaluate_expression("1.000 * 10 ** 2")
+        message = str(excinfo.value)
+        assert "1000" in message
+        assert "1.000" in message
+        assert "binlik ayırıcı desteklenmez" in message
+        # A dedicated error class, but still part of the ValueError family.
+        assert isinstance(excinfo.value, ValueError)
+
+    @pytest.mark.parametrize(
+        "src",
+        ["0.125", "0,125", "0.000", "0,000", "2,5", "12.5", "1234.5", "10,0001"],
+    )
+    def test_unambiguous_decimals_still_evaluate(self, src: str) -> None:
+        evaluate_expression(src)  # must not raise
+
+    @pytest.mark.parametrize("src", ["-1.000", "-(1,000)", "2 * -1.000e2"])
+    def test_ambiguous_literals_are_rejected_after_a_sign(self, src: str) -> None:
+        # The sign is a separate token; the literal behind it is still checked.
+        with pytest.raises(AmbiguousNumberError, match="Belirsiz sayı"):
+            evaluate_expression(src)
+
+    def test_ambiguity_quotes_the_literal_without_the_sign(self) -> None:
+        with pytest.raises(AmbiguousNumberError, match=re.escape("'1.000'")):
+            evaluate_expression("-1.000")
+
+    @pytest.mark.parametrize("src", ["1,000,000", "1.000.000", "12,345,678"])
+    def test_thousands_separators_are_rejected_as_unsupported(self, src: str) -> None:
+        with pytest.raises(ValueError, match="binlik ayırıcı desteklenmez"):
+            evaluate_expression(src)
+
+    @pytest.mark.parametrize(
+        ("src", "expected"),
+        [
+            ("1.000", 1.0),
+            ("1.000e2", 100.0),
+            ("1.000 + 1", 2.0),
+            ("12.345", 12.345),
+            ("2.5", 2.5),
+        ],
+    )
+    def test_decimal_point_style_reads_only_dots(
+        self, src: str, expected: float
+    ) -> None:
+        assert evaluate_expression(src, NumberStyle.DECIMAL_POINT) == pytest.approx(
+            expected
+        )
+
+    @pytest.mark.parametrize(
+        ("src", "expected"),
+        [
+            ("1,000", 1.0),
+            ("1,000e2", 100.0),
+            ("1,000 + 1", 2.0),
+            ("12,345", 12.345),
+            ("2,5", 2.5),
+        ],
+    )
+    def test_decimal_comma_style_reads_only_commas(
+        self, src: str, expected: float
+    ) -> None:
+        assert evaluate_expression(src, NumberStyle.DECIMAL_COMMA) == pytest.approx(
+            expected
+        )
+
+    @pytest.mark.parametrize(
+        ("style", "src"),
+        [
+            (NumberStyle.DECIMAL_POINT, "1,000"),
+            (NumberStyle.DECIMAL_POINT, "1,000e2"),
+            (NumberStyle.DECIMAL_COMMA, "1.000"),
+            (NumberStyle.DECIMAL_COMMA, "1.000e2"),
+        ],
+    )
+    def test_fixed_style_rejects_the_thousands_separator(
+        self, style: NumberStyle, src: str
+    ) -> None:
+        # Fixing the locale does not make thousands separators work: the other
+        # separator is now unambiguously a group separator, which is rejected.
+        with pytest.raises(ValueError, match="binlik ayırıcı desteklenmez"):
+            evaluate_expression(src, style)
+        assert not isinstance(_raised(style, src), AmbiguousNumberError)
+
+    def test_style_accepts_its_string_value(self) -> None:
+        assert evaluate_expression("1.000", "point") == 1.0
+        assert evaluate_expression("1,000", "comma") == 1.0
+        assert evaluate_expression("1.5", "auto") == 1.5
+
+    def test_unknown_style_is_rejected(self) -> None:
+        with pytest.raises(ValueError, match="Bilinmeyen sayı biçimi"):
+            evaluate_expression("1.5", "nokta")
+
     def test_overflow_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="çok büyük"):
             evaluate_expression("10 ** 1000")
@@ -414,7 +546,9 @@ class TestEntryPoint:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         # runpy executes the module with run_name="__main__", so the guard
-        # fires exactly as it does for `python calculator.py`.
+        # fires exactly as it does for `python calculator.py`. sys.argv is
+        # pinned because the CLI parses its own options from it.
+        monkeypatch.setattr("sys.argv", ["calculator"])
         expressions = iter(("2 + 3", "q"))
         monkeypatch.setattr("builtins.input", lambda _prompt: next(expressions))
 
@@ -439,8 +573,12 @@ def test_zero_and_subnormal_literals_are_allowed() -> None:
 
 
 def test_malformed_decimal_reports_original_input() -> None:
-    with pytest.raises(ValueError, match="2,5,6"):
+    with pytest.raises(ValueError, match="Geçersiz sayı formatı: '2,5,6'"):
         evaluate_expression("2,5,6")
+    # A thousands group followed by a decimal fraction is rejected as a
+    # thousands separator, not silently rewritten into the equivalent float.
+    with pytest.raises(ValueError, match="binlik ayırıcı desteklenmez"):
+        evaluate_expression("1,000,000.5")
 
 
 @pytest.mark.parametrize("src", ["(5 +)", "sqrt(5 *)", "(5 + -)"])
@@ -454,33 +592,15 @@ def test_exit_commands(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
 ) -> None:
     monkeypatch.setattr("builtins.input", lambda _: command)
-    main()
+    main([])
     assert "Güle güle!" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize(
-    ("src", "expected_result"),
-    [("1.000 * 2", "2"), ("1,000 + 1", "2"), ("12.345", "12.345")],
-)
-def test_cli_warns_about_ambiguous_grouping(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    src: str,
-    expected_result: str,
-) -> None:
-    expressions = iter((src, "q"))
-    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
-    main()
-    out = capsys.readouterr().out
-    assert "Uyarı:" in out
-    assert f"Sonuç: {expected_result}\n" in out
 
 
 @pytest.mark.parametrize(
     ("src", "expected_result"),
     [("0.125", "0.125"), ("0,125", "0.125"), ("0.000", "0"), ("2,5 + 1", "3.5")],
 )
-def test_cli_does_not_warn_for_unambiguous_decimals(
+def test_cli_evaluates_unambiguous_decimals(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     src: str,
@@ -488,7 +608,103 @@ def test_cli_does_not_warn_for_unambiguous_decimals(
 ) -> None:
     expressions = iter((src, "q"))
     monkeypatch.setattr("builtins.input", lambda _: next(expressions))
-    main()
+    main([])
     out = capsys.readouterr().out
-    assert "Uyarı:" not in out
+    assert "Hata:" not in out
     assert f"Sonuç: {expected_result}\n" in out
+
+
+@pytest.mark.parametrize("src", ["1.000", "1,000 + 1", "1.000 * 2", "1.000e2"])
+def test_cli_rejects_ambiguous_grouping(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    src: str,
+) -> None:
+    # No result is printed at all: the calculator no longer guesses which
+    # reading of "1,000" or "1.000e2" the user meant.
+    expressions = iter((src, "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([])
+    out = capsys.readouterr().out
+    assert "Hata: Belirsiz sayı:" in out
+    assert "Sonuç:" not in out
+
+
+def test_cli_explains_both_readings(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expressions = iter(("1.000", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([])
+    out = capsys.readouterr().out
+    # Both candidate values are named, along with how to pick the locale.
+    assert "binlik ayırıcı olarak 1000" in out
+    assert "ondalık ayırıcı olarak 1.000" in out
+    assert "--number-style point" in out
+    assert "--number-style comma" in out
+
+
+@pytest.mark.parametrize(
+    ("argv", "src", "expected_result"),
+    [
+        (["--number-style", "comma"], "2,5 + 1", "3.5"),
+        (["--number-style", "point"], "2.5 + 1", "3.5"),
+        (["--number-style", "comma"], "12,345", "12.345"),
+        (["--number-style", "point"], "12.345", "12.345"),
+    ],
+)
+def test_cli_number_style_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    src: str,
+    expected_result: str,
+) -> None:
+    expressions = iter((src, "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main(argv)
+    out = capsys.readouterr().out
+    assert f"Sonuç: {expected_result}\n" in out
+
+
+@pytest.mark.parametrize("src", ["1,000", "1.000"])
+def test_cli_fixed_style_rejects_the_other_separator(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    src: str,
+) -> None:
+    # In a fixed style the non-decimal separator is a thousands group, which
+    # is still not supported — it is rejected rather than reinterpreted.
+    expressions = iter((src, "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main(["--number-style", "comma" if "." in src else "point"])
+    out = capsys.readouterr().out
+    assert "Hata: Geçersiz sayı formatı:" in out
+    assert "binlik ayırıcı desteklenmez" in out
+    assert "Sonuç:" not in out
+
+
+def test_cli_style_keyword_overrides_argv(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expressions = iter(("2,5 + 1", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([], style=NumberStyle.DECIMAL_COMMA)
+    out = capsys.readouterr().out
+    assert "Sonuç: 3.5\n" in out
+    assert "Sayı biçimi: comma" in out
+    assert "Sayı biçimi: auto" not in out
+
+
+def test_cli_rejects_unknown_style_value(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--number-style", "si"])
+    assert "geçersiz sayı biçimi" in capsys.readouterr().err
+
+
+def test_parse_style() -> None:
+    assert parse_style("auto") is NumberStyle.AUTO
+    assert parse_style("point") is NumberStyle.DECIMAL_POINT
+    assert parse_style("comma") is NumberStyle.DECIMAL_COMMA
+    with pytest.raises(argparse.ArgumentTypeError, match="geçersiz sayı biçimi"):
+        parse_style("nokta")

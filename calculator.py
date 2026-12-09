@@ -1,13 +1,13 @@
 """Simple calculator implementation."""
 
+import argparse
 import math
 import operator
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import NoReturn
+from typing import NoReturn, Sequence
 
-_AMBIGUOUS_THOUSANDS_RE = re.compile(r"(?<![\w.,])([0-9]{1,3})[.,][0-9]{3}(?![\w.,])")
 # The only numeric literal grammar the calculator accepts: an optional sign,
 # ASCII digits with at most one dot, and an optional exponent. float() on its
 # own additionally takes underscores ("1_000") and non-ASCII digits ("١٢"),
@@ -17,6 +17,49 @@ _ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]
 # Spellings that float() additionally accepts for NaN/infinity, kept so those
 # inputs still get the dedicated messages instead of the generic format error.
 _NAN_INF_RE = re.compile(r"[+-]?(nan|inf|infinity)")
+# A mantissa that is exactly one thousands group plus one group of three
+# digits: "1,000", "12.345", "999,999". Both a thousands-separated integer
+# and a plain decimal fit, so the intended value depends on the locale.
+_AMBIGUOUS_GROUPING_RE = re.compile(r"[1-9][0-9]{0,2}[.,][0-9]{3}")
+
+
+class NumberStyle(str, Enum):
+    """How numeric literals in an expression are read.
+
+    ``AUTO`` (the default) accepts both ``.`` and ``,`` as the decimal
+    separator and rejects literals whose meaning depends on the locale, such
+    as ``1,000``: with a decimal comma it is ``1``, with a thousands
+    separator it is ``1000``. Silently picking one of the two readings is the
+    failure mode this style exists to prevent.
+
+    ``DECIMAL_POINT`` reads ``.`` as the decimal separator, so ``1,000`` can
+    only be a thousands group — and thousands separators are not supported,
+    so it is rejected. ``DECIMAL_COMMA`` is the mirror image, reading ``,``
+    as the decimal separator.
+
+    A plain string (``"auto"``, ``"point"``, ``"comma"``) compares equal to
+    the matching member, so callers can pass either.
+    """
+
+    AUTO = "auto"
+    DECIMAL_POINT = "point"
+    DECIMAL_COMMA = "comma"
+
+
+_STYLE_LABELS = {
+    NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
+    NumberStyle.DECIMAL_POINT: "ondalık ayırıcı nokta; virgül reddedilir",
+    NumberStyle.DECIMAL_COMMA: "ondalık ayırıcı virgül; nokta reddedilir",
+}
+
+
+class AmbiguousNumberError(ValueError):
+    """A literal whose value depends on the assumed decimal separator.
+
+    A ``ValueError`` subclass, so existing ``except ValueError`` handlers keep
+    working while callers that want to react to ambiguity specifically (and
+    not to other malformed input) can catch this class.
+    """
 
 
 class TokenType(str, Enum):
@@ -102,8 +145,80 @@ def _check_power(a: float, b: float) -> float:
     return _checked(result)
 
 
-def tokenize(expr: str) -> list[Token]:
-    """Convert expression string into tokens (numbers, operators, parentheses, functions)."""
+def _decimal_separator_hint(style: NumberStyle) -> str:
+    """Return the separator advice appropriate for ``style``.
+
+    In a fixed style the other separator is a thousands group, which is not
+    supported, so suggesting it as a decimal separator would be wrong.
+    """
+    if style == NumberStyle.DECIMAL_COMMA:
+        return "ondalık ayırıcı olarak ',' kullanın"
+    if style == NumberStyle.DECIMAL_POINT:
+        return "ondalık ayırıcı olarak '.' kullanın"
+    return "nokta veya virgül ondalık ayırıcıdır"
+
+
+def _check_literal_style(mantissa: str, literal: str, style: NumberStyle) -> None:
+    """Reject literals whose intended value depends on the locale.
+
+    ``literal`` is the input as typed (exponent included) and is quoted in
+    the messages; ``mantissa`` is the same literal without its exponent,
+    which is what the separator checks look at.
+    """
+    # Two separators can only be a thousands group (unsupported) or a
+    # malformed literal such as "2,5,6" — never a supported number. Checking
+    # this first also keeps "1,000,000.5" from being silently normalised to
+    # 1000000.5 by the comma-to-dot rewrite below.
+    if sum(mantissa.count(ch) for ch in ".,") > 1:
+        raise ValueError(
+            f"Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; "
+            + _decimal_separator_hint(style)
+        )
+    if not _AMBIGUOUS_GROUPING_RE.fullmatch(mantissa):
+        return
+
+    if style == NumberStyle.AUTO:
+        point = mantissa.replace(",", ".")
+        integer, fraction = point.split(".")
+        as_thousands = f"{int(integer)}{fraction}"  # 1,000 -> 1000
+        as_decimal = point  # 1,000 -> 1.000 -> 1
+        raise AmbiguousNumberError(
+            f"Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {as_thousands}, "
+            f"ondalık ayırıcı olarak {as_decimal} demek. "
+            "Ondalık ayırıcı olarak nokta için --number-style point, "
+            "virgül için --number-style comma kullanın; "
+            "binlik ayırıcı desteklenmez."
+        )
+
+    # In a fixed style exactly one separator is the decimal separator; the
+    # other can only have been meant as a thousands group.
+    decimal = "." if style == NumberStyle.DECIMAL_POINT else ","
+    if decimal in mantissa:
+        return  # A valid decimal such as "12.345" in DECIMAL_POINT.
+    raise ValueError(
+        f"Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; "
+        + _decimal_separator_hint(style)
+    )
+
+
+def _coerce_style(style: NumberStyle | str) -> NumberStyle:
+    """Normalize a NumberStyle or its string value, rejecting unknown values."""
+    if isinstance(style, NumberStyle):
+        return style
+    try:
+        return NumberStyle(style)
+    except ValueError:
+        raise ValueError(f"Bilinmeyen sayı biçimi: '{style}'") from None
+
+
+def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Token]:
+    """Convert expression string into tokens (numbers, operators, parentheses, functions).
+
+    ``style`` selects how numeric literals are read; see ``NumberStyle``. The
+    default rejects literals such as ``1,000`` whose value depends on the
+    assumed decimal separator, instead of silently returning one reading.
+    """
+    style = _coerce_style(style)
     tokens = []
     i = 0
     expr = expr.strip()
@@ -159,6 +274,7 @@ def tokenize(expr: str) -> list[Token]:
                     j += 1
                 else:
                     break
+            mantissa_end = j
             # Optional exponent (1e5, 2.5E-3). Only consumed when digits follow,
             # so "2 * e" and "2e" keep treating 'e' as Euler's constant.
             if j < len(expr) and expr[j] in "eE":
@@ -170,6 +286,10 @@ def tokenize(expr: str) -> list[Token]:
                         k += 1
                     j = k
             num_str = expr[i:j]
+            # The separator checks must see the mantissa the user typed, not
+            # the raw text: "1.000e2" is as ambiguous as "1.000".
+            mantissa = expr[i:mantissa_end]
+            _check_literal_style(mantissa, num_str, style)
             try:
                 number = parse_number(num_str.replace(",", "."))
             except ValueError as error:
@@ -460,7 +580,9 @@ def eval_rpn(rpn: list[str | float]) -> float:
     return stack[0]
 
 
-def evaluate_expression(expr: str) -> float:
+def evaluate_expression(
+    expr: str, style: NumberStyle | str = NumberStyle.AUTO
+) -> float:
     """Evaluate a full mathematical expression with operator precedence.
 
     Supports:
@@ -478,11 +600,18 @@ def evaluate_expression(expr: str) -> float:
     - Scientific notation: 1e5, 2.5E-3
     - Decimal comma between digits: 2,5 is the same number as 2.5
     - Exponentiation binds tighter than unary minus, so -2 ** 2 == -4 (like Python)
+
+    ``style`` selects how numeric literals are read; see ``NumberStyle``. The
+    default rejects literals such as ``1,000`` or ``1.000e2`` whose value
+    depends on the assumed decimal separator, rather than returning one of
+    the two possible answers without saying so. Pass ``NumberStyle.DECIMAL_POINT``
+    or ``NumberStyle.DECIMAL_COMMA`` to fix the locale explicitly; the other
+    separator then reads as a (rejected) thousands group.
     """
     if not expr or not expr.strip():
         raise ValueError("Boş ifade girilemez")
 
-    tokens = tokenize(expr)
+    tokens = tokenize(expr, style)
 
     # Validate token sequence for strict syntax
     _validate_tokens(tokens)
@@ -494,13 +623,72 @@ def evaluate_expression(expr: str) -> float:
     return eval_rpn(rpn)
 
 
-def main() -> None:
+def parse_style(value: str) -> NumberStyle:
+    """Translate a command-line ``--number-style`` value.
+
+    ``auto`` keeps the locale-independent default; ``point`` and ``comma``
+    fix the decimal separator, which is how a user states the locale that
+    ``auto`` refuses to guess.
+    """
+    try:
+        return NumberStyle(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"geçersiz sayı biçimi: '{value}' "
+            f"(seçenekler: {', '.join(s.value for s in NumberStyle)})"
+        ) from None
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="calculator",
+        description="Türkçe arayüzlü ifade hesap makinesi.",
+    )
+    parser.add_argument(
+        "--number-style",
+        type=parse_style,
+        default=NumberStyle.AUTO,
+        metavar="{auto,point,comma}",
+        help=(
+            "sayıları okuma biçimi: auto (varsayılan) noktayı ve virgülü "
+            "ondalık ayırıcı sayar ve 1,000 gibi belirsiz sayıları reddeder; "
+            "point ondalık ayırıcıyı nokta, comma virgül olarak sabitler "
+            "(diğeri binlik ayırıcı sayılır ve desteklenmez)"
+        ),
+    )
+    return parser
+
+
+def _format_result(result: float) -> str:
+    """Format a result for display, showing negative zero as zero."""
+    if result == 0:
+        result = 0.0
+    return f"{result:.15g}"
+
+
+def main(
+    argv: Sequence[str] | None = None, *, style: NumberStyle | str | None = None
+) -> None:
+    """Run the interactive CLI.
+
+    ``argv`` and ``style`` exist so tests and embedders can supply the parsed
+    arguments directly; ``style`` overrides what ``argv`` would select.
+    """
+    args = _build_parser().parse_args(argv)
+    number_style = _coerce_style(style) if style is not None else args.number_style
+
     print("Hesap Makinesi")
     print("İşlemler: +, -, *, /, ** veya ^ (üs alma)")
     print("Fonksiyonlar: sqrt, sin, cos, tan, log, ln")
     print("Sabitler: pi, e")
     print("Parantez desteklenir: (5 + 3) * 2")
     print("Örnekler: 5 + 3 * 2, (5 + 3) * 2, sqrt(25), 2 ** 3, sin(pi/2)")
+    if number_style == NumberStyle.AUTO:
+        print(
+            "Sayı biçimi: otomatik (belirsiz sayılar reddedilir; --number-style point|comma)"
+        )
+    else:
+        print(f"Sayı biçimi: {number_style.value} ({_STYLE_LABELS[number_style]})")
     print("Çıkmak için 'q' veya 'quit' yazın")
 
     while True:
@@ -511,17 +699,8 @@ def main() -> None:
             if not expr.strip():
                 continue
 
-            result = evaluate_expression(expr)
-            if any(
-                int(match.group(1)) > 0
-                for match in _AMBIGUOUS_THOUSANDS_RE.finditer(expr)
-            ):
-                print(
-                    "Uyarı: Binlik ayırıcı desteklenmez; nokta ve virgül ondalık ayırıcıdır."
-                )
-            if result == 0:
-                result = 0.0
-            print(f"Sonuç: {result:.15g}")
+            result = evaluate_expression(expr, number_style)
+            print(f"Sonuç: {_format_result(result)}")
 
         except ValueError as e:
             print(f"Hata: {e}")

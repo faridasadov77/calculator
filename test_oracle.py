@@ -17,7 +17,7 @@ import random
 
 import pytest
 
-from calculator import evaluate_expression
+from calculator import NumberStyle, evaluate_expression
 
 _OPS = ("+", "-", "*", "/", "**")
 _SEED_ORACLE = 20261208
@@ -40,6 +40,16 @@ def _expression(rng: random.Random, depth: int = 0) -> str:
     return expr
 
 
+# The generator writes literals with Python's repr, i.e. a decimal point.
+# Declaring that locale explicitly keeps "12.345" a decimal instead of an
+# ambiguous literal; the default AUTO style would reject it by design.
+_PYTHON_NUMBERS = NumberStyle.DECIMAL_POINT
+
+
+def _evaluate(src: str) -> float:
+    return evaluate_expression(src, _PYTHON_NUMBERS)
+
+
 def test_matches_python_eval_oracle() -> None:
     """Every generated expression must equal Python's own result exactly."""
     rng = random.Random(_SEED_ORACLE)
@@ -51,13 +61,13 @@ def test_matches_python_eval_oracle() -> None:
             # Overflow, zero division, or a negative base with a fractional
             # exponent: the calculator must report its own ValueError.
             with pytest.raises(ValueError):
-                evaluate_expression(src)
+                _evaluate(src)
             continue
         if isinstance(expected, complex) or not math.isfinite(expected):
             with pytest.raises(ValueError):
-                evaluate_expression(src)
+                _evaluate(src)
             continue
-        assert evaluate_expression(src) == expected, src
+        assert _evaluate(src) == expected, src
 
 
 def test_garbage_inputs_never_leak_other_exceptions() -> None:
@@ -67,7 +77,7 @@ def test_garbage_inputs_never_leak_other_exceptions() -> None:
     for _ in range(_CASES):
         src = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
         try:
-            result = evaluate_expression(src)
+            result = _evaluate(src)
         except ValueError:
             continue
         assert math.isfinite(result), src
@@ -86,7 +96,7 @@ def test_garbage_inputs_never_leak_other_exceptions() -> None:
     ],
 )
 def test_precedence_and_associativity(src: str) -> None:
-    assert evaluate_expression(src) == eval(src)
+    assert _evaluate(src) == eval(src)
 
 
 def test_near_valid_inputs_never_leak_other_exceptions() -> None:
@@ -96,7 +106,7 @@ def test_near_valid_inputs_never_leak_other_exceptions() -> None:
         pos = rng.randrange(len(src) + 1)
         src = src[:pos] + rng.choice(("@", ")", "(", ",", "*", " ")) + src[pos:]
         try:
-            result = evaluate_expression(src)
+            result = _evaluate(src)
         except ValueError:
             continue
         assert math.isfinite(result), src

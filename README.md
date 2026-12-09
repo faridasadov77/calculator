@@ -27,6 +27,11 @@ Sonuç: 14
 
 `q` or `quit` quits (case-insensitive). Pressing Enter on an empty line simply returns to the prompt.
 
+Numbers use `.` or `,` as the decimal separator; see
+[Number formats and locale](#number-formats-and-locale) for `--number-style`
+and for why ambiguous literals are rejected. `calculator --help` lists the
+options.
+
 ## Supported syntax
 
 | Feature | Example | Result |
@@ -44,6 +49,59 @@ Sonuç: 14
 
 Functions must be called with parentheses: `sqrt(25)`, not `sqrt 25`.
 
+## Number formats and locale
+
+There are no thousands separators. Both `.` and `,` are decimal separators,
+so a literal such as `1,000` or `1.000` has two plausible readings: `1.000`
+(decimal) or `1000` (one thousands group). The calculator refuses to guess.
+By default (`--number-style auto`) such a literal is **rejected** with an
+error naming both readings, instead of silently returning one of them:
+
+```console
+İşlem girin (örn: 5 + 3): 1,000 + 1
+Hata: Belirsiz sayı: '1,000' — binlik ayırıcı olarak 1000, ondalık ayırıcı olarak 1.000 demek. ...
+```
+
+The check is applied to the parsed numeric literal, so it also covers
+scientific notation: `1.000e2` is rejected too, rather than quietly
+evaluating to `100`. A literal is ambiguous when its mantissa is one to three
+nonzero-leading digits, a separator, and exactly three digits. That includes
+the perfectly ordinary decimal `12.345`, which is why an explicit style is
+the way to state the locale:
+
+| `--number-style` | `.` | `,` | `1,000` | `1.000` | `1.000e2` | `12.345` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `auto` (default) | decimal | decimal | error: ambiguous | error: ambiguous | error: ambiguous | error: ambiguous |
+| `point` | decimal | thousands group → error | error | `1` | `100` | `12.345` |
+| `comma` | thousands group → error | decimal | `1` | error | error | error |
+
+In a fixed style the separator that is not the decimal separator can only be
+a thousands group, and since thousands separators are not supported, it is
+rejected rather than reinterpreted. That is why `1,000` is an error in `point`
+as well: the fix for thousands input is to write the digits out (`1000`), not
+to switch style. Multi-group literals such as `1,000,000` are always rejected
+with a thousands-separator error in every style.
+
+Literals that fall outside the group-of-three pattern keep their decimal
+meaning wherever the separator is a decimal separator: `0.125`, `0,125`,
+`0.000`, `2,5`, `1234.5`, and even `0,5000`. In `auto` these are never
+ambiguous, because a leading zero cannot be a thousands group.
+
+The Python API takes the same choice:
+
+```python
+from calculator import NumberStyle, evaluate_expression
+
+evaluate_expression("2,5 + 1")  # 3.5
+evaluate_expression("1.000")  # raises AmbiguousNumberError (a ValueError)
+evaluate_expression("12.345", NumberStyle.DECIMAL_POINT)  # 12.345
+evaluate_expression("1,000", NumberStyle.DECIMAL_COMMA)  # 1.0
+```
+
+`AmbiguousNumberError` subclasses `ValueError`, so existing `except ValueError`
+handlers keep working, while callers that want to react to ambiguity
+specifically can catch it directly.
+
 ## Errors
 
 Expression-evaluation failures raise `ValueError` with a message intended for
@@ -55,6 +113,9 @@ the user, so the CLI loop catches a single exception family:
 - negative base with a fractional exponent (`(-8) ** 0.5`)
 - overflow (`10 ** 400`), NaN and infinity
 - a missing operator between two operands (for example `2pi` — write `2 * pi`)
+- ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
+  (`AmbiguousNumberError`, unless a number style fixes the locale)
+- thousands separators (`1,000,000`), which are never supported
 - unknown functions or constants and malformed expressions
 
 ## Development
@@ -84,12 +145,12 @@ and formatting check on Python 3.10 through 3.15.
 ## Known limitations
 
 - The decimal comma must sit directly between digits: `2,5` works, but
-  `2 , 5` is rejected. There are no thousand separators — `1,000` and `1.000`
-  both parse as `1`. The CLI warns about nonzero one-to-three-digit prefixes
-  followed by three digits because those literals may be mistaken for thousands
-  groups; this heuristic can still warn on valid decimals such as `12.345`, but
-  it avoids warning on clear leading-zero fractions such as `0.125`. The Python
-  API does not emit this warning.
+  `2 , 5` is rejected. There are no thousand separators, and literals whose
+  value depends on the decimal separator (`1,000`, `1.000`, `1.000e2`,
+  `12.345`) are rejected instead of being interpreted silently. Select a
+  locale with `--number-style point|comma` (or the `style` argument of
+  `evaluate_expression`) when your input uses a fixed decimal separator; see
+  [Number formats and locale](#number-formats-and-locale).
 - Nonzero numeric literals too small to represent as a float are rejected rather
   than silently converted to zero. Floating-point operations can still underflow.
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,

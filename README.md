@@ -329,8 +329,22 @@ and formatting check on Python 3.10 through 3.15.
 | `tests/test_features.py` | extended syntax, functions, localization and display |
 | `tests/test_english.py` | English CLI surface and every error translation |
 | `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
+| `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets |
+
+### Embedding the CLI
+
+`run(argv, *, style=None, stdin=None, stdout=None, stderr=None)` returns an exit
+status instead of exiting the interpreter. Pass text streams to capture output or
+provide input; it does not reconfigure or replace the process standard streams.
+Argument errors return 2, evaluation errors return 1, and interruption while
+reading batch input returns 130 (interactive Ctrl-C ends the session normally).
+The executable entry point `main()` retains its process-level pipe handling.
+Use `calculator --version` to print the installed version.
+
+`evaluate_display` accepts a legacy `result` argument, but now validates it
+against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Known limitations
 
@@ -349,6 +363,11 @@ and formatting check on Python 3.10 through 3.15.
   are still returned, with the reduced precision inherent to subnormals, and
   under the CLI display convention an exact trig root can resolve a raw
   underflow (`1e-320 * sin(pi)` displays as `0`).
+- This is a binary64 expression evaluator, not a financial calculator: there is
+  no Decimal/money mode or configurable precision. Factorial, multi-argument
+  functions, assignment/memory, degree modes, Unicode operator aliases and JSON
+  output are not currently supported. Use a suitable dedicated tool if these
+  capabilities are required.
 - Arithmetic uses IEEE-754 binary64 floats, not `Decimal` or exact rationals:
   cancellation and rounding remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`,
   `5.5 % 0.1` is `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).

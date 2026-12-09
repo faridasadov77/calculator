@@ -1,13 +1,16 @@
 """Command-line interface for the calculator."""
 
 import argparse
+import builtins
 import contextlib
 import os
 import re
 import sys
 import unicodedata
-from typing import Mapping, NoReturn, Sequence, TextIO
+from functools import partial
+from typing import Any, Mapping, NoReturn, Sequence, TextIO
 
+from ._version import __version__
 from .core import (
     CONSTANTS,
     FUNCTIONS,
@@ -173,12 +176,21 @@ class _SingleExpressionAction(argparse.Action):
 
 class _LanguageParser(argparse.ArgumentParser):
     language: str
+    output: TextIO | None = None
+    errors: TextIO | None = None
+
+    def _print_message(self, message: str | None, file: Any = None) -> None:
+        if message:
+            target = self.errors if file is sys.stderr else self.output
+            super()._print_message(message, target if target is not None else file)
 
     def error(self, message: str) -> NoReturn:
         super().error(_escape_controls(message))
 
 
-def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
+def _build_parser(
+    language: str = "tr", *, stdout: TextIO | None = None, stderr: TextIO | None = None
+) -> argparse.ArgumentParser:
     english = language == "en"
     parser = _LanguageParser(
         prog="calculator",
@@ -188,6 +200,11 @@ def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     parser.language = language
+    parser.output = stdout
+    parser.errors = stderr
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
     parser.add_argument(
         "--raw",
         action="store_true",
@@ -427,6 +444,9 @@ def _run_batch(
     number_style: NumberStyle,
     language: str = "tr",
     raw: bool = False,
+    *,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
 ) -> bool:
     """Read expressions from ``source`` one per line and print each result.
 
@@ -438,6 +458,8 @@ def _run_batch(
     successful result once one exists; failed lines leave it unchanged.
     Returns ``True`` if every evaluated line succeeded, else ``False``.
     """
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
     had_error = False
     ans: float | None = None
     line_number = 0
@@ -446,7 +468,7 @@ def _run_batch(
         try:
             expr = _read_bounded_line(source)
         except CalculatorError as error:
-            _print_diagnostic(error, language, sys.stderr, line=line_number)
+            _print_diagnostic(error, language, stderr, line=line_number)
             had_error = True
             continue
         if expr is None:
@@ -457,11 +479,14 @@ def _run_batch(
         try:
             result = _evaluate_for_display(expr, number_style, raw, names=names)
         except ValueError as error:
-            _print_diagnostic(error, language, sys.stderr, expr=expr, line=line_number)
+            _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
             had_error = True
             continue
         ans = result
-        print(f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}")
+        print(
+            f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
+            file=stdout,
+        )
     return not had_error
 
 
@@ -470,6 +495,9 @@ def _run_batch_file(
     number_style: NumberStyle,
     language: str = "tr",
     raw: bool = False,
+    *,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
 ) -> bool:
     """Run batch mode on a UTF-8 file, tolerating a BOM and bad bytes.
 
@@ -481,7 +509,9 @@ def _run_batch_file(
     file, directory, read error) propagates as ``OSError``.
     """
     with open(path, encoding="utf-8-sig", errors="surrogateescape") as source:
-        return _run_batch(source, number_style, language, raw)
+        return _run_batch(
+            source, number_style, language, raw, stdout=stdout, stderr=stderr
+        )
 
 
 def _expression_args(argv: Sequence[str]) -> list[str]:
@@ -497,6 +527,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     non_expr_options = {
         "-h",
         "--help",
+        "--version",
         "--raw",
         "--expression",
         "--number-style",
@@ -526,15 +557,29 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     return normalized
 
 
-def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
+def _main(
+    argv: Sequence[str],
+    style: NumberStyle | str | None,
+    *,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> None:
     """Argument parsing and the three run modes, without stream plumbing."""
+    custom_streams = stdin is not None or stdout is not None or stderr is not None
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    stderr = sys.stderr if stderr is None else stderr
+    print = partial(builtins.print, file=stdout)
     normalized = _expression_args(sys.argv[1:] if argv is None else argv)
     # Inspect only actual option positions, not expression or file values.
     default_language = _default_language()
     probe = _LanguageParser(add_help=False, allow_abbrev=False)
+    probe.output = stdout
+    probe.errors = stderr
     probe.add_argument("--language", choices=("tr", "en"), default=default_language)
     language, _ = probe.parse_known_args(normalized)
-    parser = _build_parser(language.language)
+    parser = _build_parser(language.language, stdout=stdout, stderr=stderr)
     args = parser.parse_args(normalized)
     lang = args.language
     if args.expression is not None and args.file is not None:
@@ -565,7 +610,7 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
             _validate_single_expression(args.expression)
             result = _evaluate_for_display(args.expression, number_style, args.raw)
         except ValueError as error:
-            _print_diagnostic(error, lang, sys.stderr, expr=args.expression)
+            _print_diagnostic(error, lang, stderr, expr=args.expression)
             sys.exit(1)
         print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
         return
@@ -574,9 +619,22 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
     if args.file is not None:
         try:
             if args.file == "-":
-                succeeded = _run_batch(sys.stdin, number_style, lang, args.raw)
+                succeeded = _run_batch(
+                    stdin, number_style, lang, args.raw, stdout=stdout, stderr=stderr
+                )
             else:
-                succeeded = _run_batch_file(args.file, number_style, lang, args.raw)
+                succeeded = (
+                    _run_batch_file(
+                        args.file,
+                        number_style,
+                        lang,
+                        args.raw,
+                        stdout=stdout,
+                        stderr=stderr,
+                    )
+                    if custom_streams
+                    else _run_batch_file(args.file, number_style, lang, args.raw)
+                )
         except BrokenPipeError:
             # A consumer such as `head` stopped reading results; this is not
             # an input error, so let main() report it as a broken pipe.
@@ -586,7 +644,7 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
                 _escape_controls(
                     f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}"
                 ),
-                file=sys.stderr,
+                file=stderr,
             )
             sys.exit(1)
         if not succeeded:
@@ -618,13 +676,21 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
             print(f"Sayı biçimi: {number_style.value} ({_STYLE_LABELS[number_style]})")
         print("Önceki sonuç 'ans' ile kullanılabilir")
         print("Çıkmak için 'q' veya 'quit' yazın")
+
     # Interactive errors stay on stdout so prompts, results and diagnostics
     # remain in order in a terminal transcript (unlike -e and batch mode).
+    def _read_interactive_stream(prompt: str) -> str:
+        print(prompt, end="", flush=True)
+        line = _read_bounded_line(stdin)
+        if line is None:
+            raise EOFError
+        return line
+
     ans: float | None = None
     while True:
         expr: str | None = None
         try:
-            expr = _read_interactive(
+            expr = (_read_interactive_stream if custom_streams else _read_interactive)(
                 "\nEnter expression (e.g. 5 + 3): "
                 if lang == "en"
                 else "\nİşlem girin (örn: 5 + 3): "
@@ -640,7 +706,7 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
             print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
 
         except ValueError as e:
-            _print_diagnostic(e, lang, sys.stdout, expr=expr)
+            _print_diagnostic(e, lang, stdout, expr=expr)
         except KeyboardInterrupt:
             print("\nExiting..." if lang == "en" else "\nÇıkılıyor...")
             break
@@ -648,6 +714,38 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
             break
 
     print("Goodbye!" if lang == "en" else "Güle güle!")
+
+
+def run(
+    argv: Sequence[str] | None = None,
+    *,
+    style: NumberStyle | str | None = None,
+    stdin: TextIO | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
+    """Run the CLI without changing process streams or exiting the interpreter.
+
+    Streams default to the current standard streams. Returns 0 on success, 1 for
+    evaluation or output errors, 2 for argument errors, and 130 on an uncaught
+    interruption. Interactive Ctrl-C ends the session normally.
+    """
+    try:
+        _main(
+            sys.argv[1:] if argv is None else argv,
+            style,
+            stdin=sys.stdin if stdin is None else stdin,
+            stdout=sys.stdout if stdout is None else stdout,
+            stderr=sys.stderr if stderr is None else stderr,
+        )
+    except SystemExit as error:
+        return error.code if isinstance(error.code, int) else 1
+    except KeyboardInterrupt:
+        return 130
+    except (BrokenPipeError, UnicodeEncodeError):
+        return 1
+    else:
+        return 0
 
 
 def main(

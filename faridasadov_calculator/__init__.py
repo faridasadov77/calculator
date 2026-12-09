@@ -1,7 +1,7 @@
 """Public calculator API and executable entry point."""
 
 from ._version import __version__
-from .cli import main, parse_style
+from .cli import main, parse_style, run
 from .core import (
     CONSTANTS,
     FUNCTIONS,
@@ -37,6 +37,7 @@ __all__ = [
     "main",
     "parse_number",
     "parse_style",
+    "run",
     "to_rpn",
     "tokenize",
 ]

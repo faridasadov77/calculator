@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A non-exiting `run()` CLI API with injectable text streams and `--version`.
+- Distribution metadata, entry-point tests, and macOS/Windows CI coverage.
+- Validation of the legacy raw-result argument to `evaluate_display`.
+
 - PEP 561 typing support (`py.typed`) in built wheels.
 - Public exports for `evaluate_display`, `evaluate_for_display`, and
   `MAX_EXPRESSION_LENGTH`; package and build metadata now share one version

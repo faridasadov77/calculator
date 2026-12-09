@@ -160,6 +160,9 @@ def test_batch_broken_pipe_is_not_reported_as_an_input_error() -> None:
     assert b"Traceback" not in stderr
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="SIGINT delivery to a subprocess requires a Windows console"
+)
 @pytest.mark.parametrize("mode", ["batch", "interactive"])
 def test_keyboard_interrupt_exits_without_traceback(mode: str) -> None:
     """Ctrl-C while waiting for input is a normal exit, not a crash."""

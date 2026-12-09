@@ -44,6 +44,9 @@ def parse_number(s: str) -> float:
     if math.isinf(value):
         raise ValueError("Sonsuz değer geçersizdir")
 
+    if value == 0.0 and any(ch in "123456789" for ch in s.lower().split("e")[0]):
+        raise ValueError("Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)")
+
     return value
 
 
@@ -77,10 +80,6 @@ def tokenize(expr: str) -> list[Token]:
     tokens = []
     i = 0
     expr = expr.strip()
-    # Turkish decimal comma: a comma directly between digits is a decimal
-    # separator ("2,5" behaves exactly like "2.5"). Spaced or repeated commas
-    # are not normalised and stay invalid characters.
-    expr = re.sub(r"(?<=\d),(?=\d)", ".", expr)
 
     while i < len(expr):
         ch = expr[i]
@@ -118,8 +117,21 @@ def tokenize(expr: str) -> list[Token]:
                 i += 1
         elif "0" <= ch <= "9" or ch == ".":
             j = i
-            while j < len(expr) and ("0" <= expr[j] <= "9" or expr[j] == "."):
-                j += 1
+            while j < len(expr):
+                if (
+                    "0" <= expr[j] <= "9"
+                    or expr[j] == "."
+                    or (
+                        expr[j] == ","
+                        and j > i
+                        and "0" <= expr[j - 1] <= "9"
+                        and j + 1 < len(expr)
+                        and "0" <= expr[j + 1] <= "9"
+                    )
+                ):
+                    j += 1
+                else:
+                    break
             # Optional exponent (1e5, 2.5E-3). Only consumed when digits follow,
             # so "2 * e" and "2e" keep treating 'e' as Euler's constant.
             if j < len(expr) and expr[j] in "eE":
@@ -131,7 +143,13 @@ def tokenize(expr: str) -> list[Token]:
                         k += 1
                     j = k
             num_str = expr[i:j]
-            tokens.append(Token(TokenType.NUMBER, parse_number(num_str)))
+            try:
+                number = parse_number(num_str.replace(",", "."))
+            except ValueError as error:
+                if str(error).startswith("Geçersiz sayı formatı:"):
+                    raise ValueError(f"Geçersiz sayı formatı: '{num_str}'") from None
+                raise
+            tokens.append(Token(TokenType.NUMBER, number))
             i = j
         elif ch.isalpha():
             # Functions and constants
@@ -248,6 +266,11 @@ def _validate_tokens(tokens: list[Token]) -> None:
             # the alternation check below would report.
             raise ValueError("İki operand arasında işleç gerekir")
         if prev not in allowed_predecessors[token.type]:
+            if token.type == TokenType.RPAREN and prev in {
+                TokenType.OPERATOR,
+                TokenType.UNARY_MINUS,
+            }:
+                raise ValueError("Eksik operand")
             raise ValueError("Geçersiz ifade")
 
     valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
@@ -443,17 +466,21 @@ def main() -> None:
     print("Sabitler: pi, e")
     print("Parantez desteklenir: (5 + 3) * 2")
     print("Örnekler: 5 + 3 * 2, (5 + 3) * 2, sqrt(25), 2 ** 3, sin(pi/2)")
-    print("Çıkmak için 'q' yazın")
+    print("Çıkmak için 'q' veya 'quit' yazın")
 
     while True:
         try:
             expr = input("\nİşlem girin (örn: 5 + 3): ")
-            if expr.strip().lower() == "q":
+            if expr.strip().lower() in {"q", "quit"}:
                 break
             if not expr.strip():
                 continue
 
             result = evaluate_expression(expr)
+            if re.search(r"(?<![\w.,])[0-9]{1,3}[.,][0-9]{3}(?![\w.,])", expr):
+                print(
+                    "Uyarı: Binlik ayırıcı desteklenmez; nokta ve virgül ondalık ayırıcıdır."
+                )
             if result == 0:
                 result = 0.0
             print(f"Sonuç: {result:.15g}")

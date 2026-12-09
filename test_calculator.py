@@ -382,3 +382,55 @@ class TestEntryPoint:
         output = capsys.readouterr().out
         assert "Sonuç: 5" in output
         assert "Güle güle!" in output
+
+
+@pytest.mark.parametrize("src", ["1e-400", "-1e-400", "1 / 1e-400", "0.0001e-400"])
+def test_nonzero_literal_underflow_is_rejected(src: str) -> None:
+    with pytest.raises(ValueError, match="alt taşma"):
+        evaluate_expression(src)
+
+
+def test_zero_and_subnormal_literals_are_allowed() -> None:
+    assert evaluate_expression("0e-400") == 0
+    assert evaluate_expression("5e-324") > 0
+
+
+def test_malformed_decimal_reports_original_input() -> None:
+    with pytest.raises(ValueError, match="2,5,6"):
+        evaluate_expression("2,5,6")
+
+
+@pytest.mark.parametrize("src", ["(5 +)", "sqrt(5 *)", "(5 + -)"])
+def test_missing_operand_before_closing_parenthesis(src: str) -> None:
+    with pytest.raises(ValueError, match="Eksik operand"):
+        evaluate_expression(src)
+
+
+@pytest.mark.parametrize("command", ["q", "QUIT", " quit "])
+def test_exit_commands(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    monkeypatch.setattr("builtins.input", lambda _: command)
+    main()
+    assert "Güle güle!" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("src", ["1.000 * 2", "1,000 + 1", "0.125"])
+def test_cli_warns_about_ambiguous_grouping(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], src: str
+) -> None:
+    expressions = iter((src, "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main()
+    out = capsys.readouterr().out
+    assert "Uyarı:" in out
+    assert "Sonuç: 2" in out if src != "0.125" else "Sonuç: 0.125" in out
+
+
+def test_cli_does_not_warn_for_ordinary_decimal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expressions = iter(("2,5 + 1", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main()
+    assert "Uyarı:" not in capsys.readouterr().out

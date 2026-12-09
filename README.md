@@ -25,7 +25,7 @@ Hesap Makinesi
 Sonuç: 14
 ```
 
-`q` quits. Pressing Enter on an empty line simply returns to the prompt.
+`q` or `quit` quits (case-insensitive). Pressing Enter on an empty line simply returns to the prompt.
 
 ## Supported syntax
 
@@ -70,7 +70,7 @@ $ .venv/bin/python -m ruff format --check .
 ```
 
 Tool configuration lives in `pyproject.toml`. CI runs the tests, type check, lint,
-and formatting check on Python 3.10 and 3.11.
+and formatting check on Python 3.10 through 3.15.
 
 ### Test layout
 
@@ -85,7 +85,11 @@ and formatting check on Python 3.10 and 3.11.
 
 - The decimal comma must sit directly between digits: `2,5` works, but
   `2 , 5` is rejected. There are no thousand separators — `1,000` and `1.000`
-  both parse as `1`.
+  both parse as `1`. The CLI warns about literals that could be mistaken for
+  a thousands group, including valid decimals such as `0.125`. The Python API
+  does not emit this warning.
+- Nonzero numeric literals too small to represent as a float are rejected rather
+  than silently converted to zero. Floating-point operations can still underflow.
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
   rejected.

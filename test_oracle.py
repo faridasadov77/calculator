@@ -2,9 +2,8 @@
 
 `eval` is used deliberately here as an oracle, but only on expression strings
 this file generates itself from fixed random seeds — machine-made input, never
-user input. Fully parenthesized trees make the comparison exact: any parser
-change that alters precedence, associativity or rounding shows up as a value
-mismatch, and any change that lets an exception outside the documented
+user input. Expressions mix grouped and ungrouped operations to exercise precedence and
+associativity, and any change that lets an exception outside the documented
 `ValueError` family escape shows up as a leak.
 
 A handful of oracle outcomes map to an expected `ValueError` on the
@@ -27,15 +26,17 @@ _CASES = 2000
 
 
 def _expression(rng: random.Random, depth: int = 0) -> str:
-    """Build a fully parenthesized float expression as a string."""
+    """Build a mix of grouped and ungrouped float expressions."""
     if depth >= 4 or rng.random() < 0.3:
         return repr(round(rng.uniform(-100, 100), 3))
     left = _expression(rng, depth + 1)
     op = rng.choice(_OPS)
     right = _expression(rng, depth + 1)
-    expr = f"({left} {op} {right})"
-    if rng.random() < 0.1:
-        expr = f"-{expr}"
+    expr = f"{left} {op} {right}"
+    if rng.random() < 0.3:
+        expr = f"({expr})"
+        if rng.random() < 0.3:
+            expr = f"-{expr}"
     return expr
 
 
@@ -65,6 +66,35 @@ def test_garbage_inputs_never_leak_other_exceptions() -> None:
     alphabet = "0123456789+-*/().,^% eEpPsqrtsinco tanlogİ\n\t@#?_&:;'\"`~√²١٩"
     for _ in range(_CASES):
         src = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+        try:
+            result = evaluate_expression(src)
+        except ValueError:
+            continue
+        assert math.isfinite(result), src
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "2 + 3 * 4",
+        "20 - 5 - 3",
+        "24 / 4 / 2",
+        "2 ** 3 ** 2",
+        "-2 ** 2",
+        "2 ** -2",
+        "(2 + 3) * 4",
+    ],
+)
+def test_precedence_and_associativity(src: str) -> None:
+    assert evaluate_expression(src) == eval(src)
+
+
+def test_near_valid_inputs_never_leak_other_exceptions() -> None:
+    rng = random.Random(_SEED_GARBAGE)
+    for _ in range(_CASES):
+        src = _expression(rng)
+        pos = rng.randrange(len(src) + 1)
+        src = src[:pos] + rng.choice(("@", ")", "(", ",", "*", " ")) + src[pos:]
         try:
             result = evaluate_expression(src)
         except ValueError:

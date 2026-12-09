@@ -1,0 +1,78 @@
+"""Regression tests for shared parsing, resource limits and raw CLI mode."""
+
+import contextlib
+from unittest.mock import patch
+
+import pytest
+
+from faridasadov_calculator import CalculatorError, NumberStyle, evaluate_expression
+from faridasadov_calculator.cli import main
+from faridasadov_calculator.core import (
+    MAX_EXPRESSION_LENGTH,
+    evaluate_display,
+    evaluate_for_display,
+    tokenize,
+)
+
+
+@pytest.mark.parametrize("mode", ["expression", "batch", "interactive"])
+def test_raw_cli_modes(mode: str, capsys: pytest.CaptureFixture[str]) -> None:
+    args = ["--language", "en", "--raw"]
+    if mode == "expression":
+        main([*args, "-e", "0 ** sin(pi)"])
+    elif mode == "batch":
+        with patch("sys.stdin", iter(["0 ** sin(pi)\n"])):
+            main([*args, "-"])
+    else:
+        with patch("builtins.input", side_effect=["0 ** sin(pi)", "q"]):
+            main(args)
+    assert "Result: 0" in capsys.readouterr().out
+
+
+def test_raw_preserves_domain_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--language", "en", "--raw", "-e", "(-1) ** sin(pi)"])
+    assert error.value.code == 1
+    assert "fractional exponent" in capsys.readouterr().out
+
+
+def test_display_parses_once() -> None:
+    with patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser:
+        assert evaluate_for_display("sin(pi)+2", NumberStyle.AUTO) == 2
+    parser.assert_called_once()
+
+
+@pytest.mark.parametrize("expression", ["2+2", "1/0", "(-1)**sin(pi)"])
+def test_display_error_paths_parse_once(expression: str) -> None:
+    with (
+        patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser,
+        contextlib.suppress(CalculatorError),
+    ):
+        evaluate_for_display(expression, NumberStyle.AUTO)
+    parser.assert_called_once()
+
+
+@pytest.mark.parametrize("language", ["en", "tr"])
+def test_length_limit_localized(language: str) -> None:
+    with pytest.raises(CalculatorError) as error:
+        tokenize(" " * (MAX_EXPRESSION_LENGTH + 1))
+    assert error.value.code == "expression_too_long"
+    assert str(MAX_EXPRESSION_LENGTH) in error.value.localized(language)
+
+
+def test_length_limit_boundary() -> None:
+    assert evaluate_expression("1" + " " * (MAX_EXPRESSION_LENGTH - 1)) == 1
+    with pytest.raises(CalculatorError, match="100000"):
+        evaluate_expression("1" + " " * MAX_EXPRESSION_LENGTH)
+
+
+def test_display_without_fallback_propagates_error() -> None:
+    with pytest.raises(CalculatorError) as error:
+        evaluate_display("1/0", NumberStyle.AUTO)
+    assert error.value.code == "division_zero"
+
+
+def test_display_retains_raw_result_when_snapping_invalidates_expression() -> None:
+    assert evaluate_for_display("1/sin(pi)", NumberStyle.AUTO) == evaluate_expression(
+        "1/sin(pi)"
+    )

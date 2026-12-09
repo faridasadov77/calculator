@@ -6,7 +6,12 @@ import re
 import sys
 from typing import Iterable, Sequence
 
-from .core import FUNCTIONS, evaluate_display, evaluate_expression
+from .core import (
+    FUNCTIONS,
+    evaluate_display,
+    evaluate_expression,
+    evaluate_for_display,
+)
 from .errors import CalculatorError
 from .number import NAN_INF_RE, NumberStyle, coerce_style
 
@@ -88,6 +93,13 @@ def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
     )
     parser.language = language
     parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="use raw floating-point semantics (no exact-root adjustment)"
+        if english
+        else "ham kayan nokta hesabı kullan (tam kök düzeltmesi yok)",
+    )
+    parser.add_argument(
         "--language",
         choices=("tr", "en"),
         default="tr",
@@ -149,21 +161,11 @@ def _error_text(error: ValueError, language: str) -> str:
     return f"{label}: {message}"
 
 
-def _evaluate_for_display(expr: str, style: NumberStyle) -> float:
-    """Evaluate raw input, then apply the CLI's exact-trig display convention.
-
-    Exact roots can rescue a raw domain or complex-power error, such as
-    ``(-1) ** sin(pi)``. If display evaluation also fails, preserve the raw
-    error so genuinely invalid expressions are not hidden.
-    """
-    try:
-        result = evaluate_expression(expr, style)
-    except ValueError as raw_error:
-        try:
-            return evaluate_display(expr, style)
-        except (ValueError, OverflowError):
-            raise raw_error from None
-    return evaluate_display(expr, style, result)
+def _evaluate_for_display(expr: str, style: NumberStyle, raw: bool = False) -> float:
+    """Select raw API semantics or the backward-compatible CLI convention."""
+    return (
+        evaluate_expression(expr, style) if raw else evaluate_for_display(expr, style)
+    )
 
 
 def _display_result(expr: str, result: float, style: NumberStyle) -> str:
@@ -179,7 +181,10 @@ def _format_result(result: float) -> str:
 
 
 def _run_batch(
-    source: Iterable[str], number_style: NumberStyle, language: str = "tr"
+    source: Iterable[str],
+    number_style: NumberStyle,
+    language: str = "tr",
+    raw: bool = False,
 ) -> bool:
     """Read expressions from ``source`` one per line and print each result.
 
@@ -194,7 +199,7 @@ def _run_batch(
         if not expr:
             continue
         try:
-            result = _evaluate_for_display(expr, number_style)
+            result = _evaluate_for_display(expr, number_style, raw)
         except ValueError as error:
             print(_error_text(error, language))
             had_error = True
@@ -216,6 +221,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     non_expr_options = {
         "-h",
         "--help",
+        "--raw",
         "--expression",
         "--number-style",
         "--language",
@@ -288,7 +294,7 @@ def main(
     # Single-expression mode: clean, scripting-friendly output, no banner.
     if args.expression is not None:
         try:
-            result = _evaluate_for_display(args.expression, number_style)
+            result = _evaluate_for_display(args.expression, number_style, args.raw)
         except ValueError as error:
             print(_error_text(error, lang))
             sys.exit(1)
@@ -299,10 +305,10 @@ def main(
     if args.file is not None:
         try:
             if args.file == "-":
-                succeeded = _run_batch(sys.stdin, number_style, lang)
+                succeeded = _run_batch(sys.stdin, number_style, lang, args.raw)
             else:
                 with open(args.file, encoding="utf-8") as source:
-                    succeeded = _run_batch(source, number_style, lang)
+                    succeeded = _run_batch(source, number_style, lang, args.raw)
         except (OSError, UnicodeError) as error:
             print(
                 f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}",
@@ -352,7 +358,7 @@ def main(
             if not expr.strip():
                 continue
 
-            result = _evaluate_for_display(expr, number_style)
+            result = _evaluate_for_display(expr, number_style, args.raw)
             print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
 
         except ValueError as e:

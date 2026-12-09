@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--raw` selects API-compatible floating-point semantics in all CLI modes,
+  while keeping the existing exact-root display behavior as the default.
+- A 100,000-character expression limit with localized diagnostics protects the
+  expression parser against unbounded input.
+- CI now measures branch coverage as well as statement coverage.
+
+### Improved
+
+- CLI raw and exact-root evaluations share one validated RPN parse, including
+  error-recovery paths, instead of tokenizing and parsing twice.
+
 ### Fixed
 
 - Unknown bare options after `-e`/`--expression` are left for argparse to

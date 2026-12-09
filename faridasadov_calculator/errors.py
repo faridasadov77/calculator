@@ -3,6 +3,10 @@
 # Both languages are defined together so adding a diagnostic cannot silently
 # lose its detail in the CLI. API exceptions render in Turkish for compatibility.
 MESSAGES: dict[str, tuple[str, str]] = {
+    "expression_too_long": (
+        "İfade çok uzun (en fazla {limit} karakter)",
+        "Expression is too long (maximum {limit} characters)",
+    ),
     "empty_number": ("Boş sayı girişi", "Empty number"),
     "invalid_number": (
         "Geçersiz sayı formatı: '{literal}'",

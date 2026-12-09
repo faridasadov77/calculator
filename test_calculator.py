@@ -1,6 +1,7 @@
 """Tests for calculator module."""
 
 import argparse
+import io
 import math
 import re
 import runpy
@@ -763,3 +764,78 @@ def test_cli_style_keyword_accepts_plain_string(
     monkeypatch.setattr("builtins.input", lambda _: next(expressions))
     main([], style="comma")
     assert "Sonuç: 3.5\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected_line"),
+    [
+        ("2 + 3 * 4", "Sonuç: 14"),
+        ("sqrt(25)", "Sonuç: 5"),
+        ("2 ^ 3", "Sonuç: 8"),
+        ("sin(pi / 2)", "Sonuç: 1"),
+    ],
+)
+def test_expression_flag_evaluates_and_prints_result(
+    expression: str,
+    expected_line: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(["-e", expression])
+    out = capsys.readouterr().out
+    assert expected_line + "\n" in out
+    assert "Hata:" not in out
+    # No banner in single-expression mode.
+    assert "Hesap Makinesi" not in out
+
+
+def test_expression_flag_reports_error_and_exits_nonzero(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["-e", "1/0"])
+    assert raised.value.code == 1
+    out = capsys.readouterr().out
+    assert "Hata: Sıfıra bölme tanımsızdır" in out
+    assert "Sonuç:" not in out
+
+
+def test_expression_flag_respects_number_style(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    main(["-e", "1,000", "--number-style", "comma"])
+    assert "Sonuç: 1" in capsys.readouterr().out
+
+
+def test_expression_flag_rejects_forbidden_separator(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        main(["-e", "2,5 + 1", "--number-style", "point"])
+    out = capsys.readouterr().out
+    assert "Hata:" in out
+    assert "Sonuç:" not in out
+
+
+def test_file_mode_reads_expressions_from_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    expressions_file = tmp_path / "expressions.txt"
+    expressions_file.write_text("2 + 3\n\n1 / 0\n4 * 5\n", encoding="utf-8")
+    main([str(expressions_file)])
+    out = capsys.readouterr().out
+    assert "Sonuç: 5" in out
+    assert "Hata: Sıfıra bölme tanımsızdır" in out
+    assert "Sonuç: 20" in out
+    assert out.index("Sonuç: 5") < out.index("Hata:") < out.index("Sonuç: 20")
+    # No banner in batch mode.
+    assert "Hesap Makinesi" not in out
+
+
+def test_file_mode_dash_reads_from_stdin(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin", io.StringIO("6 * 7\n2 + 2\n"))
+    main(["-"])
+    out = capsys.readouterr().out
+    assert "Sonuç: 42" in out
+    assert "Sonuç: 4" in out

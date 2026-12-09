@@ -259,7 +259,10 @@ and formatting check on Python 3.10 through 3.15.
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
 - Expressions are limited to 100,000 characters (including whitespace), in both
   the CLI and expression API. Oversized input raises a localized
-  `expression_too_long` error before tokenization. This bounds parser input, not
+  `expression_too_long` error before tokenization — and before the blank-input
+  check, so more than 100,000 characters of whitespace alone report
+  `expression_too_long` rather than `empty_expression`; whitespace-only input at
+  or below the limit is still `empty_expression`. This bounds parser input, not
   an entire batch file; network services should also enforce request limits.
 - Use `--raw` in single-expression, batch, or interactive mode to disable the
   exact-root adjustment and use the same numerical semantics as the Python API.

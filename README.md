@@ -94,7 +94,10 @@ and formatting check on Python 3.10 through 3.15.
   than silently converted to zero. Floating-point operations can still underflow.
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
-  rejected.
+  rejected. The same ASCII grammar applies to the standalone `parse_number()`
+  helper (which additionally tolerates surrounding whitespace and an optional
+  leading sign): `float()` conveniences it would otherwise accept, such as
+  `1_000` and non-ASCII digits like `١٢`, are rejected too.
 - Unary plus (for example, `+5`), implicit multiplication (for example,
   `2pi`), and modulo (`%`) are not supported; use explicit operators such as
   `2 * pi` instead.

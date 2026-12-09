@@ -53,6 +53,10 @@ $ calculator --expression="-sin(pi/2)"
 Sonuç: -1
 ```
 
+Valid double-unary expressions such as `--2` and `--pi` also work. Bare unknown
+options are not consumed as expression values; use `-e=--name` to force an
+option-like string to be evaluated as an expression.
+
 Expressions can also be read in batch, one per line, from a file or from
 standard input:
 
@@ -204,6 +208,7 @@ Evaluation errors are `CalculatorError` subclasses of `ValueError`; their
 stable `code` and `details` fields are independent of the Turkish API message.
 `error.localized("en")` provides the English message, and
 `AmbiguousNumberError` remains available for specifically catching ambiguity.
+The exported `FUNCTIONS` and `OPERATORS` dispatch tables are read-only mappings.
 
 ## Development
 
@@ -256,12 +261,17 @@ and formatting check on Python 3.10 through 3.15.
   displayed as `0`. For CLI display, `sin` and `tan` at an exact float
   multiple of pi, and `cos` at an odd multiple of pi/2, are treated as zero
   during a separate evaluation (for multiples up to one million), even inside
-  larger expressions. If this would make the expression invalid, the raw result
-  is displayed instead. Small nonzero values are not generally rounded to zero.
-  The Python API returns the raw floating-point result, so
-  `evaluate_expression("sin(pi)")` still has a tiny residue. This is a display
-  convention, not arbitrary-precision arithmetic; other floating-point errors
-  and underflow remain possible.
+  larger expressions. If this would make a previously valid expression invalid,
+  the raw result is displayed instead. The CLI also tries this exact-root
+  evaluation before reporting a raw domain or complex-power error, so expressions
+  such as `(-1) ** sin(pi)` display as `1`. Genuine invalid expressions still fail.
+  Small nonzero values are not generally rounded to zero. The Python API returns
+  the raw floating-point result, so `evaluate_expression("sin(pi)")` still has a
+  tiny residue and `evaluate_expression("(-1) ** sin(pi)")` still raises. Under
+  the CLI convention, `0 ** sin(pi)` displays as `1` because the exact root is
+  zero and the evaluator follows Python's `0 ** 0 == 1` behavior; the raw API
+  result is `0`. This is a display convention, not arbitrary-precision arithmetic;
+  other floating-point errors and underflow remain possible.
 
 ## License
 

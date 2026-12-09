@@ -2,18 +2,37 @@
 
 import argparse
 import os
+import re
 import sys
 from typing import Iterable, Sequence
 
-from .core import evaluate_display, evaluate_expression
+from .core import FUNCTIONS, evaluate_display, evaluate_expression
 from .errors import CalculatorError
-from .number import NumberStyle, coerce_style
+from .number import NAN_INF_RE, NumberStyle, coerce_style
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
     NumberStyle.DECIMAL_POINT: "ondalık ayırıcı nokta; virgül reddedilir",
     NumberStyle.DECIMAL_COMMA: "ondalık ayırıcı virgül; nokta reddedilir",
 }
+
+# A bare option-like token after -e/--expression is ambiguous with valid
+# double-unary expressions such as --2 and --pi. Preserve unknown options so
+# argparse can diagnose them, while still attaching values that are clearly
+# expressions or begin with a known calculator name.
+_OPTION_LIKE_RE = re.compile(r"^--?[A-Za-z][A-Za-z0-9_-]*(?:=.*)?$")
+_EXPRESSION_NAMES = frozenset(FUNCTIONS) | {"pi", "e"}
+
+
+def _is_unknown_option(value: str) -> bool:
+    if not _OPTION_LIKE_RE.fullmatch(value):
+        return False
+    # Calculator expressions never contain '=', so an attached value is
+    # unambiguously option syntax (for example, --pi=1 or -e=2).
+    if "=" in value:
+        return True
+    name = value.lstrip("-").lower()
+    return name not in _EXPRESSION_NAMES and not NAN_INF_RE.fullmatch(name)
 
 
 def parse_style(value: str) -> NumberStyle:
@@ -130,6 +149,23 @@ def _error_text(error: ValueError, language: str) -> str:
     return f"{label}: {message}"
 
 
+def _evaluate_for_display(expr: str, style: NumberStyle) -> float:
+    """Evaluate raw input, then apply the CLI's exact-trig display convention.
+
+    Exact roots can rescue a raw domain or complex-power error, such as
+    ``(-1) ** sin(pi)``. If display evaluation also fails, preserve the raw
+    error so genuinely invalid expressions are not hidden.
+    """
+    try:
+        result = evaluate_expression(expr, style)
+    except ValueError as raw_error:
+        try:
+            return evaluate_display(expr, style)
+        except (ValueError, OverflowError):
+            raise raw_error from None
+    return evaluate_display(expr, style, result)
+
+
 def _display_result(expr: str, result: float, style: NumberStyle) -> str:
     """Format a display-only re-evaluation with exact trig roots."""
     return _format_result(evaluate_display(expr, style, result))
@@ -158,14 +194,12 @@ def _run_batch(
         if not expr:
             continue
         try:
-            result = evaluate_expression(expr, number_style)
+            result = _evaluate_for_display(expr, number_style)
         except ValueError as error:
             print(_error_text(error, language))
             had_error = True
             continue
-        print(
-            f"{'Result' if language == 'en' else 'Sonuç'}: {_display_result(expr, result, number_style)}"
-        )
+        print(f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}")
     return not had_error
 
 
@@ -200,6 +234,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
             arg in {"-e", "--expression"}
             and i + 1 < len(argv)
             and argv[i + 1].split("=", 1)[0] not in non_expr_options
+            and not _is_unknown_option(argv[i + 1])
         ):
             normalized.append(f"{arg}={argv[i + 1]}")
             i += 2
@@ -253,13 +288,11 @@ def main(
     # Single-expression mode: clean, scripting-friendly output, no banner.
     if args.expression is not None:
         try:
-            result = evaluate_expression(args.expression, number_style)
+            result = _evaluate_for_display(args.expression, number_style)
         except ValueError as error:
             print(_error_text(error, lang))
             sys.exit(1)
-        print(
-            f"{'Result' if lang == 'en' else 'Sonuç'}: {_display_result(args.expression, result, number_style)}"
-        )
+        print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -319,10 +352,8 @@ def main(
             if not expr.strip():
                 continue
 
-            result = evaluate_expression(expr, number_style)
-            print(
-                f"{'Result' if lang == 'en' else 'Sonuç'}: {_display_result(expr, result, number_style)}"
-            )
+            result = _evaluate_for_display(expr, number_style)
+            print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
 
         except ValueError as e:
             print(_error_text(e, lang))

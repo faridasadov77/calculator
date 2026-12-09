@@ -5,7 +5,8 @@ import operator
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, NoReturn
+from types import MappingProxyType
+from typing import Callable, Mapping, NoReturn
 
 from .errors import CalculatorError
 from .number import (
@@ -332,8 +333,9 @@ def _modulo(a: float, b: float) -> float:
 
 # Operator dispatch table. Every result passes through _checked (or
 # _check_power) so overflow to inf and NaN surface as ValueError, the
-# single exception family the CLI loop catches.
-OPERATORS = {
+# single exception family the CLI loop catches. The public mappings are
+# read-only views so callers cannot accidentally alter process-wide behavior.
+_OPERATORS: dict[str, Callable[[float, float], float]] = {
     "+": lambda a, b: _checked(operator.add(a, b)),
     "-": lambda a, b: _checked(operator.sub(a, b)),
     "*": lambda a, b: _checked(operator.mul(a, b)),
@@ -341,8 +343,9 @@ OPERATORS = {
     "%": lambda a, b: _modulo(a, b),
     "**": _check_power,
 }
+OPERATORS: Mapping[str, Callable[[float, float], float]] = MappingProxyType(_OPERATORS)
 
-FUNCTIONS: dict[str, Callable[[float], float]] = {
+_FUNCTIONS: dict[str, Callable[[float], float]] = {
     "sqrt": lambda a: math.sqrt(a) if a >= 0 else _raise_sqrt_negative(),
     "sin": lambda a: math.sin(a),
     "cos": lambda a: math.cos(a),
@@ -361,6 +364,7 @@ FUNCTIONS: dict[str, Callable[[float], float]] = {
     "floor": lambda a: float(math.floor(a)),
     "ceil": lambda a: float(math.ceil(a)),
 }
+FUNCTIONS: Mapping[str, Callable[[float], float]] = MappingProxyType(_FUNCTIONS)
 
 
 # The helpers below never return: they exist so a function can be used as an
@@ -586,14 +590,23 @@ def evaluate_expression(
     return eval_rpn(rpn)
 
 
-def evaluate_display(expr: str, style: NumberStyle, result: float) -> float:
-    """Re-evaluate with exact trig roots for display only, falling back if unsafe.
+def evaluate_display(
+    expr: str, style: NumberStyle, result: float | None = None
+) -> float:
+    """Re-evaluate with exact trig roots for display only.
 
-    Snapping a root may make a previously valid operation invalid, for example
-    division by sin(pi); in that case preserve the raw computed result.
+    When ``result`` is provided, unsafe display-only changes fall back to that
+    raw computed result. Snapping a root may make a previously valid operation
+    invalid, for example division by sin(pi). When ``result`` is omitted,
+    evaluation errors propagate so the CLI can use exact roots to rescue a raw
+    domain or complex-power error without hiding genuine invalid input.
     """
-    rpn = to_rpn(insert_implicit_multiplication(tokenize(expr, style)))
+    tokens = insert_implicit_multiplication(tokenize(expr, style))
+    _validate_tokens(tokens)
+    rpn = to_rpn(tokens)
     try:
         return eval_rpn(rpn, display_roots=True)
     except (ValueError, OverflowError):
+        if result is None:
+            raise
         return result

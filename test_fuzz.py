@@ -75,21 +75,18 @@ def test_truncated_expressions_never_leak_other_exceptions() -> None:
                 assert math.isfinite(result), (src, style)
 
 
-def test_replacing_math_errors_uses_our_own_domain_message() -> None:
+def test_replacing_math_errors_uses_our_own_domain_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A math-module error must never surface with CPython's default text."""
     import faridasadov_calculator.core as core
 
-    saved = dict(core.FUNCTIONS)
-    try:
-        for name in ("asin", "acos", "sqrt", "log", "ln"):
-            core.FUNCTIONS[name] = _raise_new_314_math_error
-        for expression in ("asin(2)", "acos(-2)", "sqrt(-1)", "log(0)", "ln(-1)"):
-            with pytest.raises(ValueError) as excinfo:
-                evaluate_expression(expression)
-            assert str(excinfo.value) == "Fonksiyonun tanım kümesi dışında"
-    finally:
-        core.FUNCTIONS.clear()
-        core.FUNCTIONS.update(saved)
+    for name in ("asin", "acos", "sqrt", "log", "ln"):
+        monkeypatch.setitem(core._FUNCTIONS, name, _raise_new_314_math_error)
+    for expression in ("asin(2)", "acos(-2)", "sqrt(-1)", "log(0)", "ln(-1)"):
+        with pytest.raises(ValueError) as excinfo:
+            evaluate_expression(expression)
+        assert str(excinfo.value) == "Fonksiyonun tanım kümesi dışında"
 
 
 def _raise_new_314_math_error(_value: float) -> float:

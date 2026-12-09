@@ -11,10 +11,9 @@ from calculator_core import (
     to_rpn,
     tokenize,
 )
-from calculator_core import (
-    _validate_tokens as _validate_tokens,
-)
 from calculator_locale import AmbiguousNumberError, NumberStyle, parse_number
+
+__version__ = "0.1.0"
 
 __all__ = [
     "AmbiguousNumberError",

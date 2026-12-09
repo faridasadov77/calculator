@@ -12,7 +12,8 @@ from typing import cast
 
 import pytest
 
-from calculator import Token, TokenType, _validate_tokens, eval_rpn, to_rpn
+from calculator import Token, TokenType, eval_rpn, to_rpn
+from calculator_core import _validate_tokens
 
 
 class TestToRpnGuards:

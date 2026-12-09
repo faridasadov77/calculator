@@ -445,7 +445,12 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
 
 
 def eval_rpn(rpn: list[str | float]) -> float:
-    """Evaluate Reverse Polish Notation expression."""
+    """Evaluate Reverse Polish Notation expression.
+
+    ``int`` operands are accepted alongside ``float`` (``bool`` is not):
+    the tokenizer only emits ``float``, but hand-built RPN lists in tests
+    and embedders commonly use ``int`` literals such as ``[2, 3, "+"]``.
+    """
     stack: list[float] = []
 
     for token in rpn:

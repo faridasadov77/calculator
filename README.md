@@ -209,6 +209,8 @@ and formatting check on Python 3.10 through 3.15.
 | `test_integration.py` | parsing pipeline and the real command-line process |
 | `test_readme.py` | the README's tables and documented claims, executed |
 | `test_features.py` | extended syntax, functions, localization and display |
+| `test_english.py` | English CLI surface and every error translation |
+| `test_fuzz.py` | deterministic fuzzing across all number styles |
 
 ## Known limitations
 

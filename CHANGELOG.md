@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `invalid_encoding` diagnostic for undecodable batch input, localized in both
+  languages and naming the offending byte (`0xff`) and its line.
+- `tests/test_cli_robustness.py` covering option-shaped expression arguments,
+  narrow output encodings, broken pipes, Ctrl-C, wide-character carets and
+  batch file encoding.
 - `--raw` selects API-compatible floating-point semantics in all CLI modes,
   while keeping the existing exact-root display behavior as the default.
 - A 100,000-character expression limit with localized diagnostics protects the
@@ -35,6 +40,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   source positions and carets, stream separation, batch length checks and `ans`.
 
 ### Improved
+
+- Batch files are read as UTF-8 with a stripped BOM (`utf-8-sig`) and
+  per-line surrogate escapes: one undecodable byte is reported for its line
+  instead of discarding every other line in the file.
+- Diagnostics are positioned by terminal cell width, so carets line up under
+  double-width (CJK) and combining characters, and output streams switch to a
+  backslash-escaping error handler, so the Turkish UI no longer crashes with
+  `UnicodeEncodeError` under an ASCII locale.
+- A closed downstream pipe (`calculator -e 1+1 | head -0`) and Ctrl-C during
+  batch input exit quietly (status 1 and 130) without tracebacks or
+  "Exception ignored" noise; a broken pipe is no longer misreported as
+  "Could not read input".
 
 - CLI raw and exact-root evaluations share one validated RPN parse, including
   error-recovery paths, instead of tokenizing and parsing twice.
@@ -63,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   displaying as `1`) and `--raw` / Python API float semantics are unchanged.
 
 ### Fixed
+
+- `-e -log2(8)` and `-e -floor(2.5)` were rejected as unknown options because
+  only names without expression punctuation were treated as expressions.
+  A token containing `(`/`)`/`.`/operators is now always attached to `-e`,
+  while `-x`/`--pi=1` still get argparse's unknown-option diagnostics.
 
 - The 100,000-character limit now applies to whitespace-only input too: more
   than that many spaces previously reported `empty_expression` instead of

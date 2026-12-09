@@ -99,12 +99,23 @@ Result: 21
 ```
 
 Expression (`-e`, accepted at most once) and file input modes cannot be
-combined. File opening and reading failures (including invalid UTF-8) print a
-`Hata:` message to standard error and exit with code 1, without a traceback.
-The interactive loop (the default when no arguments are given) prints its
-diagnostics to standard output so prompts, results and errors stay in order
-in a terminal transcript. Control characters in diagnostics are escaped to
-prevent terminal escape sequences from being executed.
+combined. File opening and reading failures print a `Hata:` message to
+standard error and exit with code 1, without a traceback. An invalid UTF-8
+byte does not abort the file: its line is reported as an encoding error
+(`Geçersiz UTF-8 baytı (0xff)`) with a line number, and the remaining lines
+are still evaluated (a leading UTF-8 BOM is ignored). The interactive loop
+(the default when no arguments are given) prints its diagnostics to standard
+output so prompts, results and errors stay in order in a terminal transcript.
+Control characters in diagnostics are escaped to prevent terminal escape
+sequences from being executed, and carets are positioned by terminal cell
+width, so they stay under the offending character in text mixing ASCII with
+double-width (CJK) or combining characters.
+
+Output streams use a backslash-escaping error handler, so a narrow locale
+(`PYTHONIOENCODING=ascii`) prints `Sonu\xe7: 2` instead of crashing with a
+`UnicodeEncodeError` traceback. A closed downstream pipe such as
+`calculator -e '1+1' | head -0`, and Ctrl-C while waiting for batch input,
+exit quietly with a non-zero status and no traceback.
 
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
@@ -308,6 +319,7 @@ and formatting check on Python 3.10 through 3.15.
 | `tests/test_english.py` | English CLI surface and every error translation |
 | `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
+| `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets |
 
 ## Known limitations
 

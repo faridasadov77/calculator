@@ -95,6 +95,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "'{name}' değeri sonlu bir gerçek sayı olmalıdır",
         "'{name}' must be a finite real number",
     ),
+    "invalid_encoding": (
+        "Geçersiz UTF-8 baytı (0x{byte}); girdi UTF-8 olarak kodlanmalıdır",
+        "Invalid UTF-8 byte (0x{byte}); input must be encoded as UTF-8",
+    ),
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
 }
 

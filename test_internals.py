@@ -103,6 +103,17 @@ class TestEvalRpnGuards:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(invalid_rpn)
 
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_bool_rpn_token_is_rejected(self, flag: bool) -> None:
+        with pytest.raises(ValueError, match="Geçersiz ifade"):
+            eval_rpn([flag])
+
+    def test_int_rpn_tokens_evaluate_and_overflow_cleanly(self) -> None:
+        assert eval_rpn([2, 3, 4, "*", "+"]) == 14.0
+        assert eval_rpn(to_rpn([Token(TokenType.NUMBER, 7)])) == 7.0
+        with pytest.raises(ValueError, match="çok büyük"):
+            eval_rpn([10**400])
+
     @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
     @pytest.mark.parametrize("suffix", [[], ["u-"]])
     def test_non_finite_rpn_numbers_are_rejected(

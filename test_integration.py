@@ -124,7 +124,13 @@ def test_cli_process_help_does_not_start_interactive_loop() -> None:
 @pytest.mark.parametrize("flag", ["-e", "--expression"])
 @pytest.mark.parametrize(
     ("expression", "expected"),
-    [("-2**2", "-4"), ("-(2+3)", "-5"), ("-sin(pi/2)", "-1"), ("--2", "2")],
+    [
+        ("-2**2", "-4"),
+        ("-(2+3)", "-5"),
+        ("-sin(pi/2)", "-1"),
+        ("--2", "2"),
+        ("-e", f"{-math.e:.15g}"),
+    ],
 )
 def test_cli_negative_expression(flag: str, expression: str, expected: str) -> None:
     result = _run_cli(flag, expression)
@@ -168,3 +174,20 @@ def test_cli_end_of_options_preserves_filename(tmp_path: Path) -> None:
     result = _run_cli("--", str(source))
     assert result.returncode == 0
     assert result.stdout == "Sonuç: 5\n"
+
+
+def test_cli_batch_exits_nonzero_after_reporting_line_errors() -> None:
+    result = _run_cli("-", input_text="2 + 3\n1 / 0\n4 * 5\n")
+    assert result.returncode == 1
+    assert result.stderr == ""
+    assert result.stdout == "Sonuç: 5\nHata: Sıfıra bölme tanımsızdır\nSonuç: 20\n"
+
+
+def test_cli_rejects_duplicate_expression_and_abbreviations() -> None:
+    duplicate = _run_cli("-e", "1+1", "-e", "2+2")
+    assert duplicate.returncode == 2
+    assert "yalnızca bir kez belirtilebilir" in duplicate.stderr
+
+    abbreviated = _run_cli("--expr", "2+2")
+    assert abbreviated.returncode == 2
+    assert "unrecognized arguments" in abbreviated.stderr

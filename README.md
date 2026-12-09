@@ -62,7 +62,9 @@ $ cat expressions.txt | calculator -
 ```
 
 Blank lines are skipped and a bad line is reported as `Hata:` without aborting
-the rest of the batch. Expression (`-e`) and file input modes cannot be combined.
+the rest of the batch; if any line fails, the process exits with code 1 after
+processing the remaining lines. Expression (`-e`, accepted at most once) and
+file input modes cannot be combined.
 File opening and reading failures (including invalid UTF-8) print a `Hata:`
 message to standard error and exit with code 1, without a traceback.
 The interactive loop (the default when no arguments are

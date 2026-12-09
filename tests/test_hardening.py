@@ -343,8 +343,9 @@ class TestSourcePositions:
             ("5 3", "missing_operator", 2),
             ("(5 +)", "missing_operand", 3),
             ("5 +", "missing_operand", 2),
+            ("sin()", "missing_operand", 4),
             ("* 5", "invalid_expression", 0),
-            ("()", "invalid_expression", 1),
+            ("()", "missing_operand", 1),
         ],
     )
     def test_error_positions(self, expression: str, code: str, position: int) -> None:
@@ -483,7 +484,7 @@ class TestCliStreamsBatchAndAns:
             main(["-"])
         captured = capsys.readouterr()
         assert captured.out == ""
-        assert captured.err == "Satır 2: Hata: Sıfıra bölme tanımsızdır\n"
+        assert captured.err == "Satır 2: Hata: Sıfıra bölme veya mod alma tanımsızdır\n"
 
     def test_batch_counts_leading_and_trailing_whitespace_toward_limit(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -573,3 +574,35 @@ class TestCliStreamsBatchAndAns:
     def test_functions_table_exposes_new_names(self) -> None:
         assert {"cbrt", "log2", "round", "trunc"} <= set(FUNCTIONS)
         assert set(CONSTANTS) == {"pi", "e", "tau"}
+
+
+class TestCalculatorErrorRobustness:
+    def test_unknown_error_code_has_a_fallback_message(self) -> None:
+        error = CalculatorError("custom_code", detail="value")
+        assert "custom_code" in str(error)
+        assert "custom_code" in error.localized("en")
+
+    def test_missing_template_detail_has_a_fallback_message(self) -> None:
+        error = CalculatorError("unknown_name")
+        assert "eksik ayrıntı" in str(error)
+        assert "missing detail" in error.localized("en")
+
+    def test_long_user_detail_is_bounded_without_mutating_structured_details(
+        self,
+    ) -> None:
+        name = "a" * 10_000
+        error = CalculatorError("unknown_name", name=name)
+        assert len(str(error)) < 200
+        assert len(error.localized("en")) < 200
+        assert error.details["name"] == name
+        assert "10000 characters" in error.localized("en")
+
+    def test_maximum_length_cli_error_stays_bounded(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit) as raised:
+            main(["--language", "en", "-e", "x" * MAX_EXPRESSION_LENGTH])
+        assert raised.value.code == 1
+        captured = capsys.readouterr()
+        assert len(captured.err) < 500
+        assert "100000 characters" in captured.err

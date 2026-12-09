@@ -126,7 +126,7 @@ def _check_power(a: float, b: float) -> float:
 
 
 def _check_length(expr: str) -> None:
-    """Reject input longer than ``MAX_EXPRESSION_LENGTH`` characters.
+    """Validate an expression string and reject inputs over the length limit.
 
     The limit counts whitespace, so it has to be applied before any caller
     inspects the input for blankness: otherwise a whitespace-only expression
@@ -134,6 +134,8 @@ def _check_length(expr: str) -> None:
     ``expression_too_long``. Keeping the check in one place means the public
     ``tokenize`` and the expression API cannot drift apart.
     """
+    if not isinstance(expr, str):
+        raise TypeError("expression must be a string")
     if len(expr) > MAX_EXPRESSION_LENGTH:
         raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
 
@@ -409,13 +411,17 @@ def _validate_tokens(tokens: list[Token]) -> None:
             raise CalculatorError("missing_operator", position=token.position)
         if prev not in allowed_predecessors[token.type]:
             if token.type == TokenType.RPAREN and prev in {
+                TokenType.LPAREN,
                 TokenType.OPERATOR,
                 TokenType.UNARY_MINUS,
                 TokenType.UNARY_PLUS,
             }:
-                raise CalculatorError(
-                    "missing_operand", position=tokens[i - 1].position
+                position = (
+                    token.position
+                    if prev == TokenType.LPAREN
+                    else tokens[i - 1].position
                 )
+                raise CalculatorError("missing_operand", position=position)
             raise CalculatorError("invalid_expression", position=token.position)
 
     valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
@@ -710,7 +716,9 @@ def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
     if len(stack) != 1:
         raise CalculatorError("invalid_expression")
 
-    return stack[0]
+    # Match parse_number() and display formatting: signed zero is normalized
+    # at the public evaluation boundary so equivalent zero inputs agree.
+    return 0.0 if stack[0] == 0.0 else stack[0]
 
 
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:

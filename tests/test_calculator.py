@@ -1,21 +1,23 @@
 """Tests for calculator module."""
 
-import argparse
 import io
 import math
 import re
 import runpy
 from pathlib import Path
+from typing import cast
 
 import pytest
 
 from faridasadov_calculator import (
     AmbiguousNumberError,
+    CalculatorError,
     NumberStyle,
     evaluate_expression,
     main,
     parse_number,
     parse_style,
+    tokenize,
 )
 
 
@@ -33,8 +35,8 @@ class TestParseNumber:
         assert parse_number("0.0") == 0.0
 
     def test_negative_zero_normalized_to_zero(self) -> None:
-        # The standalone API mirrors the expression-result formatting, which
-        # shows negative zero as 0, so -0.0 normalizes to 0.0.
+        # The standalone API mirrors expression evaluation and display, all of
+        # which normalize -0.0 to +0.0.
         assert parse_number("-0.0") == 0.0
         assert parse_number("-0") == 0.0
         assert math.copysign(1.0, parse_number("-0.0")) == 1.0
@@ -121,6 +123,15 @@ class TestParseNumber:
         with pytest.raises(ValueError):
             evaluate_expression("1_000")
 
+    @pytest.mark.parametrize("value", [b"1", ["1"], 1])
+    def test_non_string_input_has_a_consistent_type_error(self, value: object) -> None:
+        with pytest.raises(TypeError, match="string"):
+            parse_number(cast(str, value))
+        with pytest.raises(TypeError, match="expression"):
+            tokenize(cast(str, value))
+        with pytest.raises(TypeError, match="expression"):
+            evaluate_expression(cast(str, value))
+
 
 def _raised(style: NumberStyle, src: str) -> BaseException | None:
     """Return the exception evaluating ``src`` raises, or None."""
@@ -178,6 +189,12 @@ class TestEvaluateExpression:
         output = capsys.readouterr().out
         assert output.count("Sonuç: 0\n") == 2
         assert "Sonuç: -0\n" not in output
+
+    @pytest.mark.parametrize("expression", ["-0", "-0.0", "0 * -1"])
+    def test_expression_results_normalize_negative_zero(self, expression: str) -> None:
+        result = evaluate_expression(expression)
+        assert result == 0.0
+        assert math.copysign(1.0, result) == 1.0
 
     def test_cli_reports_invalid_input_and_continues(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -322,9 +339,13 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="taşma"):
             evaluate_expression("1" + "0" * 400)
 
-    def test_divide_by_zero(self) -> None:
-        with pytest.raises(ValueError, match="Sıfıra bölme"):
-            evaluate_expression("5 / 0")
+    def test_divide_or_modulo_by_zero_is_localized_correctly(self) -> None:
+        for expression in ("5 / 0", "5 % 0"):
+            with pytest.raises(CalculatorError) as error:
+                evaluate_expression(expression)
+            assert "Sıfıra bölme" in str(error.value)
+            assert "mod alma" in str(error.value)
+            assert "modulo" in error.value.localized("en")
 
     def test_caret_exponent_alias(self) -> None:
         # '^' is an alias for '**': same precedence, same associativity.
@@ -706,8 +727,8 @@ def test_cli_explains_both_readings(
     # Both candidate values are named, along with how to pick the locale.
     assert "binlik ayırıcı olarak 1000" in out
     assert "ondalık ayırıcı olarak 1.000" in out
-    assert "--number-style point" in out
-    assert "--number-style comma" in out
+    assert "style='point'/'comma'" in out
+    assert "--number-style point/comma" in out
 
 
 @pytest.mark.parametrize(
@@ -774,12 +795,22 @@ def test_cli_rejects_unknown_style_value(capsys: pytest.CaptureFixture[str]) -> 
     assert "geçersiz sayı biçimi" in capsys.readouterr().err
 
 
+def test_main_rejects_unknown_embedding_style_cleanly(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--language", "en", "-e", "1+1"], style="bogus")
+    assert error.value.code == 2
+    assert "style: Unknown number style: 'bogus'" in capsys.readouterr().err
+
+
 def test_parse_style() -> None:
     assert parse_style("auto") is NumberStyle.AUTO
     assert parse_style("point") is NumberStyle.DECIMAL_POINT
     assert parse_style("comma") is NumberStyle.DECIMAL_COMMA
-    with pytest.raises(argparse.ArgumentTypeError, match="geçersiz sayı biçimi"):
+    with pytest.raises(CalculatorError, match="Bilinmeyen sayı biçimi") as error:
         parse_style("nokta")
+    assert error.value.code == "unknown_style"
 
 
 @pytest.mark.parametrize(
@@ -848,7 +879,7 @@ def test_expression_flag_reports_error_and_exits_nonzero(
     assert raised.value.code == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == "Hata: Sıfıra bölme tanımsızdır\n"
+    assert captured.err == "Hata: Sıfıra bölme veya mod alma tanımsızdır\n"
 
 
 def test_expression_flag_respects_number_style(
@@ -893,7 +924,7 @@ def test_file_mode_reports_errors_continues_and_exits_nonzero(
     assert raised.value.code == 1
     captured = capsys.readouterr()
     assert captured.out == "Sonuç: 5\nSonuç: 20\n"
-    assert captured.err == "Satır 3: Hata: Sıfıra bölme tanımsızdır\n"
+    assert captured.err == "Satır 3: Hata: Sıfıra bölme veya mod alma tanımsızdır\n"
     assert "Hesap Makinesi" not in captured.out
 
 

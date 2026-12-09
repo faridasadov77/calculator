@@ -123,19 +123,30 @@ def _is_unknown_option(value: str) -> bool:
 
 
 def parse_style(value: str) -> NumberStyle:
-    """Translate a command-line ``--number-style`` value.
+    """Parse a number style, raising ``CalculatorError`` for invalid values.
 
     ``auto`` keeps the locale-independent default; ``point`` and ``comma``
     fix the decimal separator, which is how a user states the locale that
-    ``auto`` refuses to guess.
+    ``auto`` refuses to guess. The argparse adapter translates this public
+    ``ValueError`` into its own command-line diagnostic.
     """
-    try:
-        return NumberStyle(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"geçersiz sayı biçimi: '{value}' "
-            f"(seçenekler: {', '.join(s.value for s in NumberStyle)})"
-        ) from None
+    return coerce_style(value)
+
+
+def _default_language(environ: Mapping[str, str] | None = None) -> str:
+    """Pick English or Turkish from the active locale, defaulting to Turkish."""
+    env = os.environ if environ is None else environ
+    for candidate in env.get("LANGUAGE", "").split(":"):
+        language = re.split(r"[-_.@]", candidate, maxsplit=1)[0].lower()
+        if language in {"en", "tr"}:
+            return language
+    for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        value = env.get(variable, "")
+        if not value:
+            continue
+        language = re.split(r"[-_.@]", value, maxsplit=1)[0].lower()
+        return language if language in {"en", "tr"} else "tr"
+    return "tr"
 
 
 class _SingleExpressionAction(argparse.Action):
@@ -187,19 +198,28 @@ def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
     parser.add_argument(
         "--language",
         choices=("tr", "en"),
-        default="tr",
-        help="UI language (default: tr)" if english else "arayüz dili (varsayılan: tr)",
+        default=language,
+        help=(
+            f"UI language (default: {language})"
+            if english
+            else f"arayüz dili (varsayılan: {language})"
+        ),
     )
 
     def style_arg(value: str) -> NumberStyle:
         try:
             return parse_style(value)
-        except argparse.ArgumentTypeError:
-            if english:
-                raise argparse.ArgumentTypeError(
-                    f"invalid number style: '{value}' (choose from auto, point, comma)"
-                ) from None
-            raise
+        except CalculatorError as error:
+            message = error.localized("en" if english else "tr")
+            message = message.replace(
+                "Unknown number style" if english else "Bilinmeyen sayı biçimi",
+                "invalid number style" if english else "geçersiz sayı biçimi",
+            )
+            choices = ", ".join(style.value for style in NumberStyle)
+            message += (
+                f" (choose from {choices})" if english else f" (seçenekler: {choices})"
+            )
+            raise argparse.ArgumentTypeError(message) from None
 
     parser.add_argument(
         "--number-style",
@@ -352,6 +372,22 @@ def _format_result(result: float) -> str:
     return text[:-2] if text.endswith(".0") else text
 
 
+def _check_expression_encoding(expr: str) -> None:
+    """Reject surrogate-escaped command-line or text-stream bytes as UTF-8 errors."""
+    for offset, ch in enumerate(expr):
+        if "\udc80" <= ch <= "\udcff":
+            raise CalculatorError(
+                "invalid_encoding", byte=f"{ord(ch) - 0xDC00:02x}", position=offset
+            )
+
+
+def _validate_single_expression(expr: str) -> None:
+    """Validate single-expression CLI input in batch-compatible order."""
+    if len(expr) > MAX_EXPRESSION_LENGTH:
+        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+    _check_expression_encoding(expr)
+
+
 def _read_bounded_line(source: TextIO) -> str | None:
     """Read one line without retaining more than the expression limit.
 
@@ -374,11 +410,7 @@ def _read_bounded_line(source: TextIO) -> str | None:
     # Text streams opened with ``surrogateescape`` expose undecodable bytes as
     # lone surrogates (U+DC80..U+DCFF). Report them as an encoding problem
     # rather than as an "invalid character" the user never typed.
-    for offset, ch in enumerate(expr):
-        if "\udc80" <= ch <= "\udcff":
-            raise CalculatorError(
-                "invalid_encoding", byte=f"{ord(ch) - 0xDC00:02x}", position=offset
-            )
+    _check_expression_encoding(expr)
     return expr
 
 
@@ -498,8 +530,9 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
     """Argument parsing and the three run modes, without stream plumbing."""
     normalized = _expression_args(sys.argv[1:] if argv is None else argv)
     # Inspect only actual option positions, not expression or file values.
+    default_language = _default_language()
     probe = _LanguageParser(add_help=False, allow_abbrev=False)
-    probe.add_argument("--language", choices=("tr", "en"), default="tr")
+    probe.add_argument("--language", choices=("tr", "en"), default=default_language)
     language, _ = probe.parse_known_args(normalized)
     parser = _build_parser(language.language)
     args = parser.parse_args(normalized)
@@ -511,7 +544,10 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
             else "--expression ve DOSYA birlikte kullanılamaz"
         )
     if style is not None:
-        number_style = coerce_style(style)
+        try:
+            number_style = coerce_style(style)
+        except CalculatorError as error:
+            parser.error(f"style: {_english_error(error) if lang == 'en' else error}")
     elif args.number_style is not None:
         number_style = args.number_style
     else:
@@ -526,6 +562,7 @@ def _main(argv: Sequence[str], style: NumberStyle | str | None) -> None:
     # Single-expression mode: result on stdout, diagnostics on stderr, no banner.
     if args.expression is not None:
         try:
+            _validate_single_expression(args.expression)
             result = _evaluate_for_display(args.expression, number_style, args.raw)
         except ValueError as error:
             _print_diagnostic(error, lang, sys.stderr, expr=args.expression)

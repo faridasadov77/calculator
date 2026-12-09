@@ -9,8 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `invalid_encoding` diagnostic for undecodable batch input, localized in both
-  languages and naming the offending byte (`0xff`) and its line.
+- PEP 561 typing support (`py.typed`) in built wheels.
+- Public exports for `evaluate_display`, `evaluate_for_display`, and
+  `MAX_EXPRESSION_LENGTH`; package and build metadata now share one version
+  source.
+- Regression coverage for the public export surface, API type errors,
+  bounded diagnostics, locale selection, and error-construction fallbacks.
+- `invalid_encoding` diagnostics are consistent for surrogate-escaped `-e`
+  arguments and undecodable batch input, localized in both languages and
+  naming the offending byte (`0xff`) and its line where applicable.
 - `tests/test_cli_robustness.py` covering option-shaped expression arguments,
   narrow output encodings, broken pipes, Ctrl-C, wide-character carets and
   batch file encoding.
@@ -41,6 +48,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Improved
 
+- `CalculatorError` now renders safe fallback messages for unknown codes or
+  missing details, and shortens long user-controlled details in text while
+  preserving the original values in `error.details`.
+- The CLI's default language follows `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, and
+  `LANG` (English or Turkish), falling back to Turkish for unsupported locales.
+- The Python API validates string inputs explicitly, and its evaluator now
+  normalizes signed zero consistently with `parse_number` and CLI output.
 - Batch files are read as UTF-8 with a stripped BOM (`utf-8-sig`) and
   per-line surrogate escapes: one undecodable byte is reported for its line
   instead of discarding every other line in the file.
@@ -61,10 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Test modules moved under `tests/`; pytest and mypy now target explicit
   package/test paths instead of scanning the repository root.
 - README documents common pitfalls (`%` vs percent, `1 / 2pi` vs `1 / (2pi)`,
-  `cbrt(-8)` vs `(-8) ** (1/3)`, and stderr redirection).
+  `cbrt(-8)` vs `(-8) ** (1/3)`, `2e-3` vs `2e - 3`, and stderr redirection).
 
 ### Changed
 
+- Ambiguous-number advice now covers both the Python `style=` argument and CLI
+  `--number-style` option; overflow and modulo-by-zero wording is accurate in
+  Turkish and English. Empty calls such as `sin()` report `missing_operand`.
 - Single-expression (`-e`) and batch evaluation errors now print to **standard
   error** instead of standard output, so `calculator -e '1/0' >out` leaves
   `out` empty and batch stdout contains only `Result:`/`Sonuç:` lines. Exit

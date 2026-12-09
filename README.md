@@ -37,7 +37,7 @@ entering the interactive loop:
 $ calculator -e "2 + 3 * 4"
 Sonuç: 14
 $ calculator -e "1 / 0" >result.txt
-Hata: Sıfıra bölme tanımsızdır
+Hata: Sıfıra bölme veya mod alma tanımsızdır
 $ echo $?
 1
 $ cat result.txt
@@ -120,8 +120,11 @@ exit quietly with a non-zero status and no traceback.
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
 and for why ambiguous literals are rejected. `calculator --help` lists the
-options. The UI defaults to Turkish; use `--language en` for English in
-interactive, single-expression, or batch mode (including help with
+options. The CLI selects its default language from `LANGUAGE`, `LC_ALL`,
+`LC_MESSAGES`, then `LANG`: English locales select English, Turkish locales
+select Turkish, and unsupported or unset locales fall back to Turkish. Use
+`--language tr` or `--language en` to override this in interactive,
+single-expression, or batch mode (including help with
 `calculator --language en --help`). Python API errors remain in Turkish.
 
 ## Supported syntax
@@ -159,7 +162,10 @@ letters are one identifier, so write `pi e` or `pi * e`, not `pie`.
 Trailing digits join an identifier only when they complete a registered
 function name: `log2(8)` is `3`, while `pi2` still means `pi * 2` and `log10(1)`
 still reports that `log` requires `(`.
-Scientific notation takes priority: `2e3` means 2000, while `2e` means `2 * e`.
+Scientific notation takes priority: `2e3` means 2000 and `2e-3` means
+`0.002`, while `2e` means `2 * e`; inserting whitespace changes the parse, so
+`2e - 3` means `2 * e - 3`. A bare constant followed by digits, such as `e5`,
+means implicit multiplication (`e * 5`).
 
 ### Common pitfalls
 
@@ -265,9 +271,11 @@ the user, so the CLI loop catches a single exception family:
 
 The installed Python API lives under the project-specific
 `faridasadov_calculator` package, with `core`, `number`, `errors`, and `cli`
-modules. Import supported symbols from `faridasadov_calculator` (see its
-`__all__`). This replaces the old installed top-level `calculator` module: change
-`from calculator import ...` to `from faridasadov_calculator import ...` when
+modules. The package ships inline type information for type checkers via
+PEP 561. Import supported symbols from `faridasadov_calculator` (see its
+`__all__`), including `evaluate_display`, `evaluate_for_display`, and
+`MAX_EXPRESSION_LENGTH`. This replaces the old installed top-level `calculator`
+module: update imports from `calculator` to `faridasadov_calculator` when
 upgrading. `calculator.py` remains a compatibility shim for running from a
 checkout, but is not installed. The `calculator` command is unchanged.
 
@@ -276,8 +284,11 @@ stable `code` and `details` fields are independent of the Turkish API message.
 `error.localized("en")` provides the English message, `error.position` gives a
 zero-based character offset into the unstripped input when one is known (else
 `None`), and `AmbiguousNumberError` remains available for specifically
-catching ambiguity. The exported `FUNCTIONS`, `OPERATORS` and `CONSTANTS`
-tables are read-only mappings.
+catching ambiguity. Long user-controlled names and literals are shortened in
+the rendered message; the full input remains available in `error.details`.
+Expression and number parsing functions require `str` input and raise
+`TypeError` for other types. The exported `FUNCTIONS`, `OPERATORS` and
+`CONSTANTS` tables are read-only mappings.
 
 `evaluate_expression`, `tokenize`, `to_rpn`, `evaluate_display` and
 `evaluate_for_display` accept a keyword-only `names` mapping for per-call
@@ -368,8 +379,9 @@ and formatting check on Python 3.10 through 3.15.
   while the default prints `Result: 1`.
 - CLI results use the shortest decimal representation that round-trips to the
   computed float, so the displayed value agrees with `ans`. This may show
-  floating-point artifacts such as `0.30000000000000004`. Negative zero is
-  displayed as `0`. For CLI display, `sin` and `tan` at an exact float multiple
+  floating-point artifacts such as `0.30000000000000004`. The expression API,
+  `parse_number` and CLI normalize signed zero to positive zero; it is displayed
+  as `0`. For CLI display, `sin` and `tan` at an exact float multiple
   of pi, and `cos` at an odd multiple of pi/2, evaluate as zero (for multiples up to
   one million), even inside larger expressions, and `tan` at an odd multiple
   of pi/2 within that bound reports `tan_pole`. When raw evaluation succeeds,

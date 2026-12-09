@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from faridasadov_calculator import CalculatorError
+from faridasadov_calculator import CalculatorError, main
 from faridasadov_calculator.cli import (
     _caret_lines,
     _escape_controls,
@@ -382,6 +382,27 @@ def test_invalid_encoding_error_is_localized() -> None:
     assert "UTF-8" in str(error)
     assert "0xff" in error.localized("en")
     assert "0xff" in error.localized("tr")
+
+
+def test_single_expression_reports_surrogate_bytes_as_encoding_errors(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["--language", "en", "-e", "\udcff+1"])
+    assert raised.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Invalid UTF-8 byte (0xff)" in captured.err
+    assert "Invalid character" not in captured.err
+
+
+def test_invalid_style_value_is_bounded_in_argparse_diagnostic(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as raised:
+        main(["--language", "en", "--number-style", "x" * 100_000])
+    assert raised.value.code == 2
+    assert len(capsys.readouterr().err) < 500
 
 
 def test_broken_pipe_exits_without_flushing_errors() -> None:

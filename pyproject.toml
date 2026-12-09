@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "faridasadov-expression-calculator"
 version = "0.1.0"
-description = "A small expression calculator with a Turkish-language CLI."
+description = "A small expression calculator with Turkish and English CLI support."
 readme = "README.md"
 requires-python = ">=3.10"
 # SPDX license expression (PEP 639); the full text is in LICENSE.
@@ -23,7 +23,7 @@ dev = [
 ]
 
 [tool.setuptools]
-py-modules = ["calculator"]
+py-modules = ["calculator", "calculator_core", "calculator_locale", "calculator_cli"]
 
 [tool.ruff]
 # Ruff's default formatter/source width.
@@ -55,6 +55,10 @@ strict = true
 python_version = "3.10"
 files = [
     "calculator.py",
+    "calculator_core.py",
+    "calculator_locale.py",
+    "calculator_cli.py",
+    "test_features.py",
     "test_calculator.py",
     "test_strict_syntax.py",
     "test_internals.py",

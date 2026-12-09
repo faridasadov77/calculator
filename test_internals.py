@@ -93,10 +93,9 @@ class TestEvalRpnGuards:
             eval_rpn([5.0, "+"])
 
     def test_unknown_operator_is_rejected(self) -> None:
-        # '^' never reaches RPN (the tokenizer maps it to '**'), so '%' is
-        # used here as a genuinely unknown operator string.
+        # '^' never reaches RPN (the tokenizer maps it to '**').
         with pytest.raises(ValueError, match="Geçersiz ifade"):
-            eval_rpn([5.0, 3.0, "%"])
+            eval_rpn([5.0, 3.0, "^"])
 
     def test_non_string_rpn_token_is_rejected(self) -> None:
         invalid_rpn = cast(list[str | float], [object()])

@@ -10,6 +10,16 @@ readme = "README.md"
 requires-python = ">=3.10"
 # SPDX license expression (PEP 639); the full text is in LICENSE.
 license = "CC0-1.0"
+keywords = ["calculator", "expression", "math"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.urls]
+Repository = "https://github.com/faridasadov77/calculator"
+Issues = "https://github.com/faridasadov77/calculator/issues"
 
 [project.scripts]
 calculator = "faridasadov_calculator:main"

@@ -97,7 +97,7 @@ def test_turkish_ui_uses_native_text_when_the_encoding_allows_it() -> None:
         check=False,
     )
     assert result.returncode == 0
-    assert result.stdout == b"Sonu\xe7: 2\n"
+    assert result.stdout.replace(b"\r\n", b"\n") == b"Sonu\xe7: 2\n"
     assert result.stderr == b""
 
 
@@ -131,9 +131,11 @@ def test_single_expression_broken_pipe_exits_quietly() -> None:
     )
     assert writer.stdout is not None
     writer.stdout.close()
-    assert writer.wait(timeout=30) == 1
+    returncode = writer.wait(timeout=30)
     assert writer.stderr is not None
-    assert b"BrokenPipe" not in writer.stderr.read()
+    stderr = writer.stderr.read()
+    assert returncode == 1, stderr
+    assert b"BrokenPipe" not in stderr
     writer.stderr.close()
 
 
@@ -148,18 +150,15 @@ def test_batch_broken_pipe_is_not_reported_as_an_input_error() -> None:
         close_fds=True,
     )
     os.close(writer)
-    assert process.stdin is not None
-    try:
-        process.stdin.write(b"1+1\n" * 20000)
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
-    _, stderr = process.communicate(timeout=60)
-    assert process.returncode == 1
+    _, stderr = process.communicate(input=b"1+1\n" * 20000, timeout=60)
+    assert process.returncode == 1, stderr
     assert b"Could not read input" not in stderr
     assert b"Traceback" not in stderr
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="SIGINT delivery to a subprocess requires a Windows console"
+)
 @pytest.mark.parametrize("mode", ["batch", "interactive"])
 def test_keyboard_interrupt_exits_without_traceback(mode: str) -> None:
     """Ctrl-C while waiting for input is a normal exit, not a crash."""
@@ -424,5 +423,5 @@ def test_broken_pipe_exits_without_flushing_errors() -> None:
     assert process.stdout is not None
     process.stdout.close()
     stderr = process.stderr.read() if process.stderr is not None else ""
-    assert process.wait(timeout=30) == 1
+    assert process.wait(timeout=30) == 1, stderr
     assert stderr == ""

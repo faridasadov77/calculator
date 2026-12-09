@@ -813,8 +813,12 @@ def _eval_display_rpn(rpn: list[str | float], raw_result: float | None = None) -
     returning a huge or misleading raw float. Use ``--raw`` or
     ``evaluate_expression`` for unadjusted IEEE-754 semantics.
     """
+    if raw_result is not None:
+        actual = eval_rpn(rpn)
+        if actual != raw_result:
+            raise ValueError("result does not match the expression's raw value")
     if not any(isinstance(token, str) and token in _TRIG_NAMES for token in rpn):
-        return eval_rpn(rpn)
+        return actual if raw_result is not None else eval_rpn(rpn)
     if raw_result is None:
         try:
             eval_rpn(rpn)
@@ -835,8 +839,8 @@ def evaluate_display(
 ) -> float:
     """Evaluate with the CLI's exact-root convention, parsing once.
 
-    ``result`` is an optional already-computed raw result, which avoids a
-    redundant raw evaluation when trig functions are present.
+    ``result`` is an optional raw result retained for compatibility. It is
+    checked against the expression and a mismatch raises ``ValueError``.
     """
     return _eval_display_rpn(_parse_expression(expr, style, names=names), result)
 

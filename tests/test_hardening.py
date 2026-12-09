@@ -143,11 +143,11 @@ class TestTrigGuardsAndDisplayCoherence:
         assert error.value.code == "sqrt_domain"
         assert error.value.__cause__ is None
 
-    def test_precomputed_raw_result_skips_raw_pass_for_trig(self) -> None:
+    def test_precomputed_raw_result_is_verified_for_trig(self) -> None:
         raw = evaluate_expression("sin(pi) + 2")
         with patch("faridasadov_calculator.core.eval_rpn", wraps=eval_rpn) as evaluator:
             assert evaluate_display("sin(pi) + 2", NumberStyle.AUTO, raw) == 2.0
-        evaluator.assert_called_once()
+        assert evaluator.call_count == 2
 
     def test_display_result_helper_parses_once(self) -> None:
         raw = evaluate_expression("cos(pi/2) + 3")

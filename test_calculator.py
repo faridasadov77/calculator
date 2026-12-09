@@ -37,6 +37,8 @@ class TestParseNumber:
         # shows negative zero as 0, so -0.0 normalizes to 0.0.
         assert parse_number("-0.0") == 0.0
         assert parse_number("-0") == 0.0
+        assert math.copysign(1.0, parse_number("-0.0")) == 1.0
+        assert math.copysign(1.0, parse_number("-0")) == 1.0
         # A genuinely nonzero value is unaffected.
         assert parse_number("-0.5") == -0.5
 

@@ -415,22 +415,37 @@ def test_exit_commands(
     assert "Güle güle!" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("src", ["1.000 * 2", "1,000 + 1", "0.125"])
+@pytest.mark.parametrize(
+    ("src", "expected_result"),
+    [("1.000 * 2", "2"), ("1,000 + 1", "2"), ("12.345", "12.345")],
+)
 def test_cli_warns_about_ambiguous_grouping(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], src: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    src: str,
+    expected_result: str,
 ) -> None:
     expressions = iter((src, "q"))
     monkeypatch.setattr("builtins.input", lambda _: next(expressions))
     main()
     out = capsys.readouterr().out
     assert "Uyarı:" in out
-    assert "Sonuç: 2" in out if src != "0.125" else "Sonuç: 0.125" in out
+    assert f"Sonuç: {expected_result}\n" in out
 
 
-def test_cli_does_not_warn_for_ordinary_decimal(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("src", "expected_result"),
+    [("0.125", "0.125"), ("0,125", "0.125"), ("0.000", "0"), ("2,5 + 1", "3.5")],
+)
+def test_cli_does_not_warn_for_unambiguous_decimals(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    src: str,
+    expected_result: str,
 ) -> None:
-    expressions = iter(("2,5 + 1", "q"))
+    expressions = iter((src, "q"))
     monkeypatch.setattr("builtins.input", lambda _: next(expressions))
     main()
-    assert "Uyarı:" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Uyarı:" not in out
+    assert f"Sonuç: {expected_result}\n" in out

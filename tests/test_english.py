@@ -229,9 +229,7 @@ def test_display_result_trig_roots_show_as_zero(
 def test_display_result_does_not_hide_genuinely_small_values() -> None:
     result = evaluate_expression("sin(0.0001)")
     assert result != 0.0
-    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (
-        f"{result:.15g}"
-    )
+    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (f"{result}")
 
 
 def test_display_result_leaves_non_trig_results_untouched() -> None:

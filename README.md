@@ -80,13 +80,13 @@ $ calculator - < expressions.txt
 $ cat expressions.txt | calculator -
 ```
 
-Blank lines are skipped. Results go to standard output while a bad line is
-reported to standard error with its 1-based line number (`Satır N: Hata: ...`
+Blank lines within the expression length limit are skipped. Results go to
+standard output while a bad line is reported to standard error with its 1-based line number (`Satır N: Hata: ...`
 or `Line N: Error: ...`, plus a caret when available) without aborting the
 rest of the batch; if any line fails, the process exits with code 1 after
-processing the remaining lines. Non-blank lines keep their leading and
-trailing whitespace, so the 100,000-character limit counts the same text as
-`-e` and the Python API.
+processing the remaining lines. Lines keep their leading and trailing whitespace,
+so the 100,000-character limit counts the same text as `-e` and the Python API.
+Oversized lines, including blank ones, are rejected and discarded in bounded chunks.
 
 In both batch mode and the interactive loop, `ans` refers to the previous
 successful result (case-insensitive); failed lines leave it unchanged, and
@@ -103,7 +103,8 @@ combined. File opening and reading failures (including invalid UTF-8) print a
 `Hata:` message to standard error and exit with code 1, without a traceback.
 The interactive loop (the default when no arguments are given) prints its
 diagnostics to standard output so prompts, results and errors stay in order
-in a terminal transcript.
+in a terminal transcript. Control characters in diagnostics are escaped to
+prevent terminal escape sequences from being executed.
 
 Numbers use `.` or `,` as the decimal separator; see
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
@@ -296,6 +297,7 @@ and formatting check on Python 3.10 through 3.15.
 | File | Covers |
 | --- | --- |
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
+| `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_strict_syntax.py` | syntax validation and error messages |
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |
@@ -334,34 +336,35 @@ and formatting check on Python 3.10 through 3.15.
   leading sign): `float()` conveniences it would otherwise accept, such as
   `1_000` and non-ASCII digits like `١٢`, are rejected too.
 - Expressions are limited to 100,000 characters (including whitespace), in the
-  expression API, `-e`, interactive input, and non-blank batch lines (batch
-  strips only the line ending; blank lines are skipped). Oversized input raises
-  a localized `expression_too_long` error before tokenization — and before the
-  blank-input check, so more than 100,000 characters of whitespace alone in the
-  API or `-e` report `expression_too_long` rather than `empty_expression`;
-  whitespace-only input at or below the limit is still `empty_expression`.
-  This bounds each parsed expression, not an entire batch file; network
-  services should also enforce request limits.
+  expression API, `-e`, interactive input, and batch lines (batch strips only
+  the line ending; blank lines within the limit are skipped). Oversized input
+  raises a localized `expression_too_long` error before tokenization — and before the
+  blank-input check, so more than 100,000 characters of whitespace alone is
+  rejected in every mode; whitespace-only input at or below the limit is
+  `empty_expression` in the API and `-e`, and skipped in batch and interactive
+  modes. CLI input is read and oversized lines discarded in bounded chunks.
+  This does not bound the total size of a batch file; network services should
+  also enforce request limits.
 - Direct `sin`, `cos` and `tan` reject arguments at or above `2**54` in
   magnitude (`trig_precision`), where one float ULP is at least pi radians.
   Below that cutoff, large arguments still lose angle precision through
   binary64 argument reduction.
 - Use `--raw` in single-expression, batch, or interactive mode to disable the
   exact-root adjustment and use the same numerical semantics as the Python API.
-  Output still uses 15 significant digits. For example,
+  Output still uses round-trip precision. For example,
   `calculator --language en --raw -e '0 ** sin(pi)'` prints `Result: 0`,
   while the default prints `Result: 1`.
-- CLI results are formatted to 15 significant digits, which removes common
-  display artifacts such as `0.30000000000000004` (but not residuals after
-  further subtraction, such as `0.1 + 0.2 - 0.3`). Negative zero is displayed
-  as `0`. For CLI display, `sin` and `tan` at an exact float multiple of pi,
-  and `cos` at an odd multiple of pi/2, evaluate as zero (for multiples up to
+- CLI results use the shortest decimal representation that round-trips to the
+  computed float, so the displayed value agrees with `ans`. This may show
+  floating-point artifacts such as `0.30000000000000004`. Negative zero is
+  displayed as `0`. For CLI display, `sin` and `tan` at an exact float multiple
+  of pi, and `cos` at an odd multiple of pi/2, evaluate as zero (for multiples up to
   one million), even inside larger expressions, and `tan` at an odd multiple
   of pi/2 within that bound reports `tan_pole`. When raw evaluation succeeds,
   this exact-root convention is authoritative: `sin(pi)` displays as `0`, so
   `1 / sin(pi)` reports division by zero just like `1 / sin(pi - pi)` instead
-  of printing `8.16561967659768e+15`. When raw evaluation fails, the CLI tries
-  exact-root evaluation before reporting the raw error, so `(-1) ** sin(pi)`
+  of printing the large raw floating-point result. When raw evaluation fails,
+  the CLI tries exact-root evaluation before reporting the raw error, so `(-1) ** sin(pi)`
   displays as `1`; genuine invalid expressions keep their raw error. Small
   nonzero values are not generally rounded to zero, and snapping beyond one
   million multiples is not attempted (for example `sin(1000001 * pi)` keeps its

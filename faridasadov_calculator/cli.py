@@ -4,11 +4,12 @@ import argparse
 import os
 import re
 import sys
-from typing import Iterable, Mapping, Sequence, TextIO
+from typing import Mapping, NoReturn, Sequence, TextIO
 
 from .core import (
     CONSTANTS,
     FUNCTIONS,
+    MAX_EXPRESSION_LENGTH,
     evaluate_display,
     evaluate_expression,
     evaluate_for_display,
@@ -84,6 +85,9 @@ class _SingleExpressionAction(argparse.Action):
 
 class _LanguageParser(argparse.ArgumentParser):
     language: str
+
+    def error(self, message: str) -> NoReturn:
+        super().error(_escape_controls(message))
 
 
 def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
@@ -170,13 +174,18 @@ def _error_text(error: ValueError, language: str, *, line: int | None = None) ->
     return f"{location}{label}: {message}"
 
 
+def _escape_controls(text: str) -> str:
+    """Render terminal controls visibly rather than executing them."""
+    return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
+
+
 def _caret_lines(expr: str, error: ValueError) -> list[str]:
     """Return a two-line single-row excerpt pointing at ``error.position``.
 
     Multi-line input, errors without a source offset (such as division by
     zero), and out-of-range offsets produce no excerpt. Long expressions are
-    windowed around the offset so the caret stays on screen; tabs are shown
-    as one space so character offsets match display columns one-to-one.
+    windowed around the offset so the caret stays on screen. Terminal controls
+    are escaped, and the caret accounts for their expanded representations.
     """
     position = error.position if isinstance(error, CalculatorError) else None
     if (
@@ -194,8 +203,8 @@ def _caret_lines(expr: str, error: ValueError) -> list[str]:
     end = min(len(expr), start + _CARET_WINDOW)
     before = "..." if start > 0 else ""
     after = "..." if end < len(expr) else ""
-    body = expr[start:end].replace("\t", " ")
-    column = 2 + len(before) + (position - start)
+    body = _escape_controls(expr[start:end])
+    column = 2 + len(before) + len(_escape_controls(expr[start:position]))
     return [f"  {before}{body}{after}", " " * column + "^"]
 
 
@@ -207,7 +216,7 @@ def _print_diagnostic(
     expr: str | None = None,
     line: int | None = None,
 ) -> None:
-    print(_error_text(error, language, line=line), file=stream)
+    print(_escape_controls(_error_text(error, language, line=line)), file=stream)
     if expr is not None:
         for row in _caret_lines(expr, error):
             print(row, file=stream)
@@ -235,11 +244,42 @@ def _format_result(result: float) -> str:
     """Format a result for display, showing negative zero as zero."""
     if result == 0:
         result = 0.0
-    return f"{result:.15g}"
+    text = repr(result)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _read_bounded_line(source: TextIO) -> str | None:
+    """Read one line without retaining more than the expression limit.
+
+    Drain an oversized line in bounded chunks before reporting it, so the next
+    read starts at the next expression. None denotes end of input.
+    """
+    chunk_size = MAX_EXPRESSION_LENGTH + 2  # Allow a CRLF line ending.
+    line = source.readline(chunk_size)
+    if not line:
+        return None
+    if not line.endswith("\n") and len(line) == chunk_size:
+        while True:
+            chunk = source.readline(chunk_size)
+            if not chunk or chunk.endswith("\n"):
+                break
+        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+    expr = line.rstrip("\r\n")
+    if len(expr) > MAX_EXPRESSION_LENGTH:
+        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+    return expr
+
+
+def _read_interactive(prompt: str) -> str:
+    print(prompt, end="", flush=True)
+    line = _read_bounded_line(sys.stdin)
+    if line is None:
+        raise EOFError
+    return line
 
 
 def _run_batch(
-    source: Iterable[str],
+    source: TextIO,
     number_style: NumberStyle,
     language: str = "tr",
     raw: bool = False,
@@ -248,7 +288,7 @@ def _run_batch(
 
     Results go to stdout; a ``ValueError`` on one line is reported to stderr
     with its 1-based line number (and a caret when available) while processing
-    continues with the next line. Blank lines are skipped; non-blank lines
+    continues with the next line. Blank lines within the limit are skipped; lines
     keep leading and trailing whitespace so the expression length limit means
     the same thing as in ``-e`` and the Python API. ``ans`` holds the last
     successful result once one exists; failed lines leave it unchanged.
@@ -256,8 +296,17 @@ def _run_batch(
     """
     had_error = False
     ans: float | None = None
-    for line_number, raw_line in enumerate(source, start=1):
-        expr = raw_line.rstrip("\r\n")
+    line_number = 0
+    while True:
+        line_number += 1
+        try:
+            expr = _read_bounded_line(source)
+        except CalculatorError as error:
+            _print_diagnostic(error, language, sys.stderr, line=line_number)
+            had_error = True
+            continue
+        if expr is None:
+            break
         if not expr.strip():
             continue
         names = {"ans": ans} if ans is not None else None
@@ -330,7 +379,7 @@ def main(
     """
     normalized = _expression_args(sys.argv[1:] if argv is None else argv)
     # Inspect only actual option positions, not expression or file values.
-    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    probe = _LanguageParser(add_help=False, allow_abbrev=False)
     probe.add_argument("--language", choices=("tr", "en"), default="tr")
     language, _ = probe.parse_known_args(normalized)
     parser = _build_parser(language.language)
@@ -375,7 +424,9 @@ def main(
                     succeeded = _run_batch(source, number_style, lang, args.raw)
         except (OSError, UnicodeError) as error:
             print(
-                f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}",
+                _escape_controls(
+                    f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}"
+                ),
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -412,8 +463,9 @@ def main(
     # remain in order in a terminal transcript (unlike -e and batch mode).
     ans: float | None = None
     while True:
+        expr: str | None = None
         try:
-            expr = input(
+            expr = _read_interactive(
                 "\nEnter expression (e.g. 5 + 3): "
                 if lang == "en"
                 else "\nİşlem girin (örn: 5 + 3): "

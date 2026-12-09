@@ -372,11 +372,11 @@ class TestCaretDiagnostics:
         error = CalculatorError("invalid_character", character="?", position=position)
         assert _caret_lines("1 + ?", error) == []
 
-    def test_tabs_align_one_column_per_character(self) -> None:
+    def test_escaped_tabs_align_caret(self) -> None:
         error = CalculatorError("invalid_character", character="?", position=6)
         first, caret = _caret_lines("  2\t+ ?", error)
-        assert first == "    2 + ?"  # 2-space indent + tab rendered as one space
-        assert caret == "        ^"
+        assert first == "    2\\t+ ?"
+        assert caret == "         ^"
         assert first[caret.index("^")] == "?"
 
     def test_position_at_end_of_expression(self) -> None:
@@ -499,7 +499,8 @@ class TestCliStreamsBatchAndAns:
         assert raised.value.code == 1
         captured = capsys.readouterr()
         assert captured.out == "Result: 2\n"
-        assert captured.err.count("Expression is too long") == 2
+        assert captured.err.count("Expression is too long") == 3
+        assert "Line 1: Error: Expression is too long" in captured.err
         assert "Line 3: Error: Expression is too long" in captured.err
         assert "Line 4: Error: Expression is too long" in captured.err
 
@@ -518,7 +519,9 @@ class TestCliStreamsBatchAndAns:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         inputs = iter(["ans", "6 * 7", "1/0", "ans / 2", "2 + ?", "q"])
-        monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive", lambda _: next(inputs)
+        )
         main(["--language", "en"])
         captured = capsys.readouterr()
         assert captured.err == ""
@@ -533,7 +536,9 @@ class TestCliStreamsBatchAndAns:
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
         inputs = iter(["sin(pi)", "1 / ans", "q"])
-        monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+        monkeypatch.setattr(
+            "faridasadov_calculator.cli._read_interactive", lambda _: next(inputs)
+        )
         main(["--language", "en", "--raw"])
         captured = capsys.readouterr()
         expected = _format_result(1.0 / math.sin(math.pi))

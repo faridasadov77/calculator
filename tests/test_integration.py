@@ -130,8 +130,8 @@ def test_cli_process_help_does_not_start_interactive_loop() -> None:
         ("-(2+3)", "-5"),
         ("-sin(pi/2)", "-1"),
         ("--2", "2"),
-        ("--pi", f"{math.pi:.15g}"),
-        ("-e", f"{-math.e:.15g}"),
+        ("--pi", f"{math.pi}"),
+        ("-e", f"{-math.e}"),
     ],
 )
 def test_cli_negative_expression(flag: str, expression: str, expected: str) -> None:

@@ -60,4 +60,5 @@ files = [
     "test_internals.py",
     "test_oracle.py",
     "test_integration.py",
+    "test_readme.py",
 ]

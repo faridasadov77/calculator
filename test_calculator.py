@@ -416,8 +416,10 @@ class TestEvaluateExpression:
         [
             (NumberStyle.DECIMAL_POINT, "1,000"),
             (NumberStyle.DECIMAL_POINT, "1,000e2"),
+            (NumberStyle.DECIMAL_POINT, "12,345"),
             (NumberStyle.DECIMAL_COMMA, "1.000"),
             (NumberStyle.DECIMAL_COMMA, "1.000e2"),
+            (NumberStyle.DECIMAL_COMMA, "12.345"),
         ],
     )
     def test_fixed_style_rejects_the_thousands_separator(
@@ -708,3 +710,37 @@ def test_parse_style() -> None:
     assert parse_style("comma") is NumberStyle.DECIMAL_COMMA
     with pytest.raises(argparse.ArgumentTypeError, match="geçersiz sayı biçimi"):
         parse_style("nokta")
+
+
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [(".5 + 1", 1.5), ("5. / 2", 2.5), ("5.e2", 500.0)],
+)
+def test_leading_and_trailing_dot_literals_evaluate(src: str, expected: float) -> None:
+    # The mantissa grammar accepts '.5', '5.' and even '5.e2' in full
+    # expressions, not just in the standalone parse_number().
+    assert evaluate_expression(src) == pytest.approx(expected)
+
+
+def test_unary_minus_directly_before_a_function() -> None:
+    # A function is a legal successor of UNARY_MINUS in the validator table.
+    assert evaluate_expression("-sqrt(4)") == -2.0
+    assert evaluate_expression("3 + -sqrt(9)") == 0.0
+
+
+def test_deeply_nested_parentheses_evaluate() -> None:
+    # tokenize / _validate_tokens / to_rpn / eval_rpn are all iterative, so
+    # nesting depth is bounded by the input length, not the recursion limit.
+    depth = 200
+    assert evaluate_expression("(" * depth + "1" + ")" * depth) == 1.0
+
+
+def test_cli_style_keyword_accepts_plain_string(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # NumberStyle's docstring: a plain string compares equal to the matching
+    # member, so callers can pass either to the style keyword.
+    expressions = iter(("2,5 + 1", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([], style="comma")
+    assert "Sonuç: 3.5\n" in capsys.readouterr().out

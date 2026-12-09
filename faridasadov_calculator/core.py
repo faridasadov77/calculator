@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, NoReturn
 
-from calculator_locale import (
-    _NAN_INF_RE,
+from .errors import CalculatorError
+from .number import (
+    NAN_INF_RE,
     NumberStyle,
-    _check_literal_style,
-    _coerce_style,
+    check_literal_style,
+    coerce_style,
     parse_number,
 )
 
@@ -40,7 +41,7 @@ class Token:
 def _checked(value: float) -> float:
     """Reject results that overflowed to inf (e.g. 10 ** 308 * 10) or became NaN."""
     if not math.isfinite(value):
-        raise ValueError("Sonuç çok büyük (taşma)")
+        raise CalculatorError("overflow")
     return value
 
 
@@ -52,13 +53,13 @@ def _check_power(a: float, b: float) -> float:
     try:
         result = a**b
     except OverflowError:
-        raise ValueError("Sonuç çok büyük (taşma)") from None
+        raise CalculatorError("overflow") from None
     except ZeroDivisionError:
-        raise ValueError("Sıfır negatif bir üsse yükseltilemez") from None
+        raise CalculatorError("zero_power") from None
     if isinstance(result, complex):
         # ValueError (not TypeError) is deliberate: it keeps the calculator's
         # whole error surface as one catchable family for the CLI loop.
-        raise ValueError("Negatif sayının kesirli üssü tanımsızdır")  # noqa: TRY004
+        raise CalculatorError("complex_power")  # noqa: TRY004
     return _checked(result)
 
 
@@ -69,7 +70,7 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
     default rejects literals such as ``1,000`` whose value depends on the
     assumed decimal separator, instead of silently returning one reading.
     """
-    style = _coerce_style(style)
+    style = coerce_style(style)
     tokens = []
     i = 0
     expr = expr.strip()
@@ -149,12 +150,15 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
             # The separator checks must see the mantissa the user typed, not
             # the raw text: "1.000e2" is as ambiguous as "1.000".
             mantissa = expr[i:mantissa_end]
-            _check_literal_style(mantissa, num_str, style)
+            check_literal_style(mantissa, num_str, style)
             try:
                 number = parse_number(num_str.replace(",", "."))
             except ValueError as error:
-                if str(error).startswith("Geçersiz sayı formatı:"):
-                    raise ValueError(f"Geçersiz sayı formatı: '{num_str}'") from None
+                if (
+                    isinstance(error, CalculatorError)
+                    and error.code == "invalid_number"
+                ):
+                    raise CalculatorError("invalid_number", literal=num_str) from None
                 raise
             tokens.append(Token(TokenType.NUMBER, number))
             i = j
@@ -175,18 +179,18 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
                 tokens.append(Token(TokenType.FUNCTION, word))
             elif word in ("pi", "e"):
                 tokens.append(Token(TokenType.CONSTANT, word))
-            elif _NAN_INF_RE.fullmatch(word):
+            elif NAN_INF_RE.fullmatch(word):
                 # nan/inf/infinity are not valid numbers in this calculator.
                 # Route them through parse_number so they get the dedicated
                 # NaN/infinity messages instead of a generic "unknown function
-                # or constant" error, and so the _NAN_INF_RE check in
+                # or constant" error, and so the NAN_INF_RE check in
                 # parse_number stays the single source of truth for that.
                 parse_number(word)  # raises ValueError
             else:
-                raise ValueError(f"Bilinmeyen fonksiyon veya sabit: '{word}'")
+                raise CalculatorError("unknown_name", name=word)
             i = j
         else:
-            raise ValueError(f"Geçersiz karakter: '{ch}'")
+            raise CalculatorError("invalid_character", character=ch)
 
     return tokens
 
@@ -199,14 +203,14 @@ def _validate_tokens(tokens: list[Token]) -> None:
     followed by another operand reports a missing operator specifically.
     """
     if not tokens:
-        raise ValueError("Geçersiz ifade")
+        raise CalculatorError("invalid_expression")
 
     # A function name must be immediately followed by '('.
     for i, token in enumerate(tokens):
         if token.type == TokenType.FUNCTION and (
             i + 1 >= len(tokens) or tokens[i + 1].type != TokenType.LPAREN
         ):
-            raise ValueError(f"'{token.value}' fonksiyonundan sonra '(' gerekir")
+            raise CalculatorError("function_parenthesis", name=token.value)
 
     # Check parenthesis balance up front, so a stray ')' (e.g. ")5 + 3(")
     # reports the parenthesis error instead of a generic invalid-expression one.
@@ -217,9 +221,9 @@ def _validate_tokens(tokens: list[Token]) -> None:
         elif token.type == TokenType.RPAREN:
             depth -= 1
             if depth < 0:
-                raise ValueError("Eşleşmeyen parantez")
+                raise CalculatorError("parenthesis")
     if depth != 0:
-        raise ValueError("Eşleşmeyen parantez")
+        raise CalculatorError("parenthesis")
 
     # Remaining adjacent operands are invalid (notably two numeric tokens).
     operand_end = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
@@ -288,41 +292,41 @@ def _validate_tokens(tokens: list[Token]) -> None:
     for i, token in enumerate(tokens):
         if i == 0:
             if token.type not in valid_first:
-                raise ValueError("Geçersiz ifade")
+                raise CalculatorError("invalid_expression")
             continue
         if token.type not in allowed_predecessors:
             # Unknown token types can only come from a hand-built token list;
             # treat them as invalid rather than raising KeyError.
-            raise ValueError("Geçersiz ifade")
+            raise CalculatorError("invalid_expression")
         prev = tokens[i - 1].type
         if prev in operand_end and token.type in operand_start:
             # Name the real problem instead of the generic "Geçersiz ifade"
             # the alternation check below would report.
-            raise ValueError("İki operand arasında işleç gerekir")
+            raise CalculatorError("missing_operator")
         if prev not in allowed_predecessors[token.type]:
             if token.type == TokenType.RPAREN and prev in {
                 TokenType.OPERATOR,
                 TokenType.UNARY_MINUS,
                 TokenType.UNARY_PLUS,
             }:
-                raise ValueError("Eksik operand")
-            raise ValueError("Geçersiz ifade")
+                raise CalculatorError("missing_operand")
+            raise CalculatorError("invalid_expression")
 
     valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
     if tokens[-1].type not in valid_last:
-        raise ValueError("Eksik operand")
+        raise CalculatorError("missing_operand")
 
 
 def _divide(a: float, b: float) -> float:
     """Divide a by b, rejecting a zero divisor and non-finite results."""
     if b == 0:
-        raise ValueError("Sıfıra bölme tanımsızdır")
+        raise CalculatorError("division_zero")
     return _checked(a / b)
 
 
 def _modulo(a: float, b: float) -> float:
     if b == 0:
-        raise ValueError("Sıfıra bölme tanımsızdır")
+        raise CalculatorError("division_zero")
     return _checked(a % b)
 
 
@@ -362,38 +366,20 @@ FUNCTIONS: dict[str, Callable[[float], float]] = {
 # The helpers below never return: they exist so a function can be used as an
 # expression (``math.sqrt(a) if a >= 0 else _raise_sqrt_negative()``) without
 # confusing the type checker about the result type.
-_SQRT_NEGATIVE_MESSAGE = "Karekök negatif sayı için tanımsızdır"
-_LOG_NEGATIVE_MESSAGE = "Logaritma sıfır veya negatif için tanımsızdır"
-_LN_NEGATIVE_MESSAGE = "Doğal logaritma sıfır veya negatif için tanımsızdır"
-_DOMAIN_ERROR_MESSAGE = "Fonksiyonun tanım kümesi dışında"
-
-# Messages this module raises itself when a function's argument is outside its
-# domain. The evaluator uses this set to distinguish them from a raw math
-# module error, whose text belongs to CPython's implementation.
-_DOMAIN_MESSAGES = frozenset(
-    {
-        _SQRT_NEGATIVE_MESSAGE,
-        _LOG_NEGATIVE_MESSAGE,
-        _LN_NEGATIVE_MESSAGE,
-        _DOMAIN_ERROR_MESSAGE,
-    }
-)
-
-
 def _raise_sqrt_negative() -> NoReturn:
-    raise ValueError(_SQRT_NEGATIVE_MESSAGE)
+    raise CalculatorError("sqrt_domain")
 
 
 def _raise_log_negative() -> NoReturn:
-    raise ValueError(_LOG_NEGATIVE_MESSAGE)
+    raise CalculatorError("log_domain")
 
 
 def _raise_ln_negative() -> NoReturn:
-    raise ValueError(_LN_NEGATIVE_MESSAGE)
+    raise CalculatorError("ln_domain")
 
 
 def _raise_domain_error() -> NoReturn:
-    raise ValueError(_DOMAIN_ERROR_MESSAGE)
+    raise CalculatorError("domain")
 
 
 def to_rpn(tokens: list[Token]) -> list[str | float]:
@@ -423,7 +409,7 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
             else:
                 # The tokenizer only emits pi/e; anything else is a hand-built
                 # token. Dropping it would silently change the result.
-                raise ValueError(f"Bilinmeyen sabit: '{token.value}'")
+                raise CalculatorError("unknown_constant", name=token.value)
         elif token.type in (TokenType.UNARY_MINUS, TokenType.UNARY_PLUS):
             operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
         elif token.type == TokenType.LPAREN:
@@ -432,7 +418,7 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
             while operators and operators[-1] != "(":
                 output.append(operators.pop())
             if not operators:
-                raise ValueError("Eşleşmeyen parantez")
+                raise CalculatorError("parenthesis")
             operators.pop()  # Remove '('
             # If there's a function on the stack, apply it
             if operators and operators[-1] in FUNCTIONS:
@@ -460,17 +446,17 @@ def to_rpn(tokens: list[Token]) -> list[str | float]:
         else:
             # Unknown token types can only come from a hand-built token list;
             # treat them as invalid rather than silently discarding them.
-            raise ValueError("Geçersiz ifade")
+            raise CalculatorError("invalid_expression")
 
     while operators:
         if operators[-1] in ("(", ")"):
-            raise ValueError("Eşleşmeyen parantez")
+            raise CalculatorError("parenthesis")
         output.append(operators.pop())
 
     return output
 
 
-def eval_rpn(rpn: list[str | float]) -> float:
+def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
     """Evaluate Reverse Polish Notation expression.
 
     ``int`` operands are accepted alongside ``float`` (``bool`` is not):
@@ -484,53 +470,58 @@ def eval_rpn(rpn: list[str | float]) -> float:
             try:
                 number = float(token)
             except OverflowError:
-                raise ValueError("Sonuç çok büyük (taşma)") from None
+                raise CalculatorError("overflow") from None
             if not math.isfinite(number):
-                raise ValueError("Geçersiz ifade")
+                raise CalculatorError("invalid_expression")
             stack.append(number)
         elif not isinstance(token, str):
-            raise ValueError("Geçersiz ifade")  # noqa: TRY004
+            raise CalculatorError("invalid_expression")  # noqa: TRY004
         elif token in ("u-", "u+"):
             # Unary minus - only one operand needed
             if len(stack) < 1:
-                raise ValueError("Geçersiz ifade")
+                raise CalculatorError("invalid_expression")
             a = stack.pop()
             stack.append(_checked(-a if token == "u-" else a))
         elif token in FUNCTIONS:
             # Functions - one operand
             if len(stack) < 1:
-                raise ValueError("Geçersiz ifade")
+                raise CalculatorError("invalid_expression")
             a = stack.pop()
             try:
-                stack.append(_checked(FUNCTIONS[token](a)))
+                value = _checked(FUNCTIONS[token](a))
+                if display_roots and token in ("sin", "cos", "tan"):
+                    unit = math.pi / 2 if token == "cos" else math.pi
+                    multiple = round(a / unit)
+                    if (
+                        abs(multiple) <= 1_000_000
+                        and a == multiple * unit
+                        and (token != "cos" or multiple % 2)
+                    ):
+                        value = 0.0
+                stack.append(value)
             except OverflowError:
-                raise ValueError("Sonuç çok büyük (taşma)") from None
-            except ValueError as error:
-                # Our own domain messages are already user-facing Turkish and
-                # pass through unchanged. Anything else comes from the math
-                # module for a value the guards did not anticipate; its text
-                # is English, implementation-private and changed in CPython
-                # 3.14, so it is replaced rather than leaked.
-                if str(error) in _DOMAIN_MESSAGES:
-                    raise
-                raise ValueError(_DOMAIN_ERROR_MESSAGE) from None
+                raise CalculatorError("overflow") from None
+            except CalculatorError:
+                raise
+            except ValueError:
+                raise CalculatorError("domain") from None
         elif token in OPERATORS:
             # Binary operators - need two operands
             if len(stack) < 2:
-                raise ValueError("Geçersiz ifade")
+                raise CalculatorError("invalid_expression")
             b = stack.pop()
             a = stack.pop()
             stack.append(OPERATORS[token](a, b))
         else:
-            raise ValueError("Geçersiz ifade")
+            raise CalculatorError("invalid_expression")
 
     if len(stack) != 1:
-        raise ValueError("Geçersiz ifade")
+        raise CalculatorError("invalid_expression")
 
     return stack[0]
 
 
-def _insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
+def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
     """Insert multiplication between adjacent operands, except two numbers."""
     result: list[Token] = []
     ends = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
@@ -581,9 +572,9 @@ def evaluate_expression(
     separator is rejected, regardless of the number of fractional digits.
     """
     if not expr or not expr.strip():
-        raise ValueError("Boş ifade girilemez")
+        raise CalculatorError("empty_expression")
 
-    tokens = _insert_implicit_multiplication(tokenize(expr, style))
+    tokens = insert_implicit_multiplication(tokenize(expr, style))
 
     # Validate token sequence for strict syntax
     _validate_tokens(tokens)
@@ -593,3 +584,16 @@ def evaluate_expression(
 
     # Evaluate RPN
     return eval_rpn(rpn)
+
+
+def evaluate_display(expr: str, style: NumberStyle, result: float) -> float:
+    """Re-evaluate with exact trig roots for display only, falling back if unsafe.
+
+    Snapping a root may make a previously valid operation invalid, for example
+    division by sin(pi); in that case preserve the raw computed result.
+    """
+    rpn = to_rpn(insert_implicit_multiplication(tokenize(expr, style)))
+    try:
+        return eval_rpn(rpn, display_roots=True)
+    except (ValueError, OverflowError):
+        return result

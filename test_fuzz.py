@@ -12,7 +12,7 @@ import random
 
 import pytest
 
-from calculator import NumberStyle, evaluate_expression
+from faridasadov_calculator import NumberStyle, evaluate_expression
 
 _STYLES = (NumberStyle.AUTO, NumberStyle.DECIMAL_POINT, NumberStyle.DECIMAL_COMMA)
 _SEED = 20261209
@@ -77,7 +77,7 @@ def test_truncated_expressions_never_leak_other_exceptions() -> None:
 
 def test_replacing_math_errors_uses_our_own_domain_message() -> None:
     """A math-module error must never surface with CPython's default text."""
-    import calculator_core as core
+    import faridasadov_calculator.core as core
 
     saved = dict(core.FUNCTIONS)
     try:

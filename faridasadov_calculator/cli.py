@@ -1,19 +1,13 @@
 """Command-line interface for the calculator."""
 
 import argparse
-import math
-import re
+import os
 import sys
 from typing import Iterable, Sequence
 
-from calculator_core import (
-    _insert_implicit_multiplication,
-    eval_rpn,
-    evaluate_expression,
-    to_rpn,
-    tokenize,
-)
-from calculator_locale import NumberStyle, _coerce_style
+from .core import evaluate_display, evaluate_expression
+from .errors import CalculatorError
+from .number import NumberStyle, coerce_style
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
@@ -94,12 +88,12 @@ def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
     parser.add_argument(
         "--number-style",
         type=style_arg,
-        default=NumberStyle.AUTO,
+        default=None,
         metavar="{auto,point,comma}",
         help=(
-            "number format: auto rejects ambiguous literals; point or comma selects a decimal separator"
+            "number format: auto rejects ambiguous literals; point or comma selects a decimal separator (default: CALCULATOR_NUMBER_STYLE or auto)"
             if english
-            else "sayıları okuma biçimi: auto (varsayılan) noktayı ve virgülü "
+            else "sayıları okuma biçimi: auto (varsayılan; CALCULATOR_NUMBER_STYLE ile değiştirilebilir) noktayı ve virgülü "
             "ondalık ayırıcı sayar ve 1,000 gibi belirsiz sayıları reddeder; "
             "point ondalık ayırıcıyı nokta, comma virgül olarak sabitler "
             "(diğeri binlik ayırıcı sayılır ve desteklenmez)"
@@ -126,82 +120,19 @@ def _build_parser(language: str = "tr") -> argparse.ArgumentParser:
 
 
 def _english_error(error: ValueError) -> str:
-    """Translate calculator diagnostics while retaining the literal and advice."""
-    message = str(error)
-    translations = {
-        "Boş sayı girişi": "Empty number",
-        "NaN (Not a Number) geçersizdir": "NaN is not allowed",
-        "Sonsuz değer geçersizdir": "Infinity is not allowed",
-        "Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)": "Number is too small to represent (underflow)",
-        "Sonuç çok büyük (taşma)": "Result is too large (overflow)",
-        "Sıfır negatif bir üsse yükseltilemez": "Zero cannot be raised to a negative power",
-        "Negatif sayının kesirli üssü tanımsızdır": "A negative base cannot have a fractional exponent",
-        "Geçersiz ifade": "Invalid expression",
-        "Eşleşmeyen parantez": "Unmatched parentheses",
-        "İki operand arasında işleç gerekir": "An operator is required between operands",
-        "Eksik operand": "Missing operand",
-        "Sıfıra bölme tanımsızdır": "Division or modulo by zero is undefined",
-        "Karekök negatif sayı için tanımsızdır": "Square root of a negative number is undefined",
-        "Logaritma sıfır veya negatif için tanımsızdır": "Logarithm requires a positive argument",
-        "Doğal logaritma sıfır veya negatif için tanımsızdır": "Natural logarithm requires a positive argument",
-        "Fonksiyonun tanım kümesi dışında": "Argument is outside the function's domain",
-        "Boş ifade girilemez": "Expression cannot be empty",
-    }
-    if message in translations:
-        return translations[message]
-    if message.startswith("Belirsiz sayı:"):
-        match = re.match(
-            r"Belirsiz sayı: ('[^']*') — binlik ayırıcı olarak ([^,]+), ondalık ayırıcı olarak ([^ ]+) demek",
-            message,
-        )
-        if match:
-            return (
-                f"Ambiguous number: {match[1]} — {match[2]} with a thousands separator, "
-                f"{match[3]} with a decimal separator. Use --number-style point or comma; thousands separators are unsupported."
-            )
-    if message.startswith("Geçersiz sayı formatı:"):
-        literal = message.split(" — ", 1)[0].replace(
-            "Geçersiz sayı formatı:", "Invalid number format:", 1
-        )
-        return literal + (
-            " — check --number-style; thousands separators are unsupported"
-            if " — " in message
-            else ""
-        )
-    for prefix, replacement in (
-        ("Bilinmeyen fonksiyon veya sabit:", "Unknown function or constant:"),
-        ("Bilinmeyen sabit:", "Unknown constant:"),
-        ("Bilinmeyen sayı biçimi:", "Unknown number style:"),
-        ("Geçersiz karakter:", "Invalid character:"),
-    ):
-        if message.startswith(prefix):
-            return replacement + message[len(prefix) :]
-    if " fonksiyonundan sonra '(' gerekir" in message:
-        return message.replace(
-            " fonksiyonundan sonra '(' gerekir", " must be followed by '('"
-        )
-    return "Invalid expression"
+    """Localize known calculator errors; retain unexpected error details."""
+    return error.localized("en") if isinstance(error, CalculatorError) else str(error)
+
+
+def _error_text(error: ValueError, language: str) -> str:
+    label = "Error" if language == "en" else "Hata"
+    message = _english_error(error) if language == "en" else str(error)
+    return f"{label}: {message}"
 
 
 def _display_result(expr: str, result: float, style: NumberStyle) -> str:
-    """Show exact trig roots as zero without hiding genuinely small values.
-
-    Only a final trig call with an argument exactly representable as a small
-    integer multiple of pi (or pi/2 for cosine) is adjusted for display.
-    The evaluator itself always returns the unmodified float.
-    """
-    rpn = to_rpn(_insert_implicit_multiplication(tokenize(expr, style)))
-    if rpn and rpn[-1] in ("sin", "cos", "tan"):
-        argument = eval_rpn(rpn[:-1])
-        unit = math.pi / 2 if rpn[-1] == "cos" else math.pi
-        multiple = round(argument / unit)
-        if (
-            abs(multiple) <= 1_000_000
-            and argument == multiple * unit
-            and (rpn[-1] != "cos" or multiple % 2)
-        ):
-            result = 0.0
-    return _format_result(result)
+    """Format a display-only re-evaluation with exact trig roots."""
+    return _format_result(evaluate_display(expr, style, result))
 
 
 def _format_result(result: float) -> str:
@@ -229,9 +160,7 @@ def _run_batch(
         try:
             result = evaluate_expression(expr, number_style)
         except ValueError as error:
-            print(
-                f"{'Error' if language == 'en' else 'Hata'}: {_english_error(error) if language == 'en' else error}"
-            )
+            print(_error_text(error, language))
             had_error = True
             continue
         print(
@@ -308,16 +237,25 @@ def main(
             if lang == "en"
             else "--expression ve DOSYA birlikte kullanılamaz"
         )
-    number_style = _coerce_style(style) if style is not None else args.number_style
+    if style is not None:
+        number_style = coerce_style(style)
+    elif args.number_style is not None:
+        number_style = args.number_style
+    else:
+        configured_style = os.environ.get("CALCULATOR_NUMBER_STYLE", "auto")
+        try:
+            number_style = coerce_style(configured_style)
+        except CalculatorError as error:
+            parser.error(
+                f"CALCULATOR_NUMBER_STYLE: {_english_error(error) if lang == 'en' else error}"
+            )
 
     # Single-expression mode: clean, scripting-friendly output, no banner.
     if args.expression is not None:
         try:
             result = evaluate_expression(args.expression, number_style)
         except ValueError as error:
-            print(
-                f"{'Error' if lang == 'en' else 'Hata'}: {_english_error(error) if lang == 'en' else error}"
-            )
+            print(_error_text(error, lang))
             sys.exit(1)
         print(
             f"{'Result' if lang == 'en' else 'Sonuç'}: {_display_result(args.expression, result, number_style)}"
@@ -387,9 +325,7 @@ def main(
             )
 
         except ValueError as e:
-            print(
-                f"{'Error' if lang == 'en' else 'Hata'}: {_english_error(e) if lang == 'en' else e}"
-            )
+            print(_error_text(e, lang))
         except KeyboardInterrupt:
             print("\nExiting..." if lang == "en" else "\nÇıkılıyor...")
             break

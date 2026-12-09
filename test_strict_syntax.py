@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from calculator import evaluate_expression
+from faridasadov_calculator import evaluate_expression
 
 
 class TestStrictSyntax:

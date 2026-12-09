@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,10 +8,8 @@ version = "0.1.0"
 description = "A small expression calculator with a Turkish-language CLI."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "CC0 1.0 Universal"}
-classifiers = [
-    "License :: CC0 1.0 Universal (CC0 1.0) Public Domain Dedication",
-]
+# SPDX license expression (PEP 639); the full text is in LICENSE.
+license = "CC0-1.0"
 
 [project.scripts]
 calculator = "calculator:main"
@@ -53,6 +51,7 @@ testpaths = ["."]
 addopts = "-q"
 
 [tool.mypy]
+strict = true
 python_version = "3.10"
 files = [
     "calculator.py",

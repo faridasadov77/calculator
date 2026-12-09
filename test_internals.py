@@ -17,19 +17,19 @@ from calculator import Token, TokenType, _validate_tokens, eval_rpn, to_rpn
 class TestToRpnGuards:
     """Defensive branches in the shunting-yard conversion."""
 
-    def test_closing_paren_without_opening(self):
+    def test_closing_paren_without_opening(self) -> None:
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
             to_rpn([Token(TokenType.NUMBER, 1.0), Token(TokenType.RPAREN, ")")])
 
-    def test_unclosed_paren_left_on_stack(self):
+    def test_unclosed_paren_left_on_stack(self) -> None:
         with pytest.raises(ValueError, match="Eşleşmeyen parantez"):
             to_rpn([Token(TokenType.LPAREN, "("), Token(TokenType.NUMBER, 1.0)])
 
-    def test_empty_token_sequence_is_rejected(self):
+    def test_empty_token_sequence_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             _validate_tokens([])
 
-    def test_unknown_token_type_is_rejected(self):
+    def test_unknown_token_type_is_rejected(self) -> None:
         unknown_type = cast(TokenType, "UNKNOWN")
         tokens = [
             Token(TokenType.NUMBER, 1.0),
@@ -38,7 +38,7 @@ class TestToRpnGuards:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             _validate_tokens(tokens)
 
-    def test_well_formed_tokens_convert(self):
+    def test_well_formed_tokens_convert(self) -> None:
         tokens = [
             Token(TokenType.NUMBER, 2.0),
             Token(TokenType.OPERATOR, "+"),
@@ -52,40 +52,42 @@ class TestToRpnGuards:
 class TestEvalRpnGuards:
     """Defensive branches in the RPN stack machine."""
 
-    def test_unary_minus_with_empty_stack(self):
+    def test_unary_minus_with_empty_stack(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(["u-"])
 
-    def test_function_with_empty_stack(self):
+    def test_function_with_empty_stack(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(["sqrt"])
 
-    def test_binary_operator_with_one_operand(self):
+    def test_binary_operator_with_one_operand(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([5.0, "+"])
 
-    def test_unknown_operator_is_rejected(self):
+    def test_unknown_operator_is_rejected(self) -> None:
         # '^' never reaches RPN (the tokenizer maps it to '**'), so '%' is
         # used here as a genuinely unknown operator string.
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([5.0, 3.0, "%"])
 
-    def test_non_string_rpn_token_is_rejected(self):
+    def test_non_string_rpn_token_is_rejected(self) -> None:
         invalid_rpn = cast(list[str | float], [object()])
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(invalid_rpn)
 
     @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
     @pytest.mark.parametrize("suffix", [[], ["u-"]])
-    def test_non_finite_rpn_numbers_are_rejected(self, value, suffix):
+    def test_non_finite_rpn_numbers_are_rejected(
+        self, value: float, suffix: list[str]
+    ) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([value, *suffix])
 
-    def test_leftover_operands_on_stack(self):
+    def test_leftover_operands_on_stack(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn([5.0, 3.0])
 
-    def test_well_formed_rpn_evaluates(self):
+    def test_well_formed_rpn_evaluates(self) -> None:
         assert eval_rpn([2.0, 3.0, 4.0, "*", "+"]) == 14.0
         assert eval_rpn([5.0, "u-"]) == -5.0
         assert eval_rpn([9.0, "sqrt"]) == 3.0

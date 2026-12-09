@@ -54,6 +54,7 @@ the user, so the CLI loop catches a single exception family:
 - `sqrt` of a negative number, `log`/`ln` of a value `<= 0`
 - negative base with a fractional exponent (`(-8) ** 0.5`)
 - overflow (`10 ** 400`), NaN and infinity
+- a missing operator between two operands (for example `2pi` — write `2 * pi`)
 - unknown functions or constants and malformed expressions
 
 ## Development

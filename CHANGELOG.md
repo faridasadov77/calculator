@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The 100,000-character limit now applies to whitespace-only input too: more
+  than that many spaces previously reported `empty_expression` instead of
+  `expression_too_long`, because the blank-input check ran before the length
+  check. Both checks now share one limit helper, so the error matches the
+  README's statement that the limit includes whitespace.
 - Unknown bare options after `-e`/`--expression` are left for argparse to
   diagnose instead of being evaluated as expressions. Valid double-unary forms
   such as `--2` and `--pi` continue to work; `-e=--name` forces evaluation of an

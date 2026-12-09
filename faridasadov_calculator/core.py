@@ -66,6 +66,19 @@ def _check_power(a: float, b: float) -> float:
     return _checked(result)
 
 
+def _check_length(expr: str) -> None:
+    """Reject input longer than ``MAX_EXPRESSION_LENGTH`` characters.
+
+    The limit counts whitespace, so it has to be applied before any caller
+    inspects the input for blankness: otherwise a whitespace-only expression
+    over the limit would be reported as ``empty_expression`` instead of
+    ``expression_too_long``. Keeping the check in one place means the public
+    ``tokenize`` and the expression API cannot drift apart.
+    """
+    if len(expr) > MAX_EXPRESSION_LENGTH:
+        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+
+
 def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).
 
@@ -73,8 +86,7 @@ def tokenize(expr: str, style: NumberStyle | str = NumberStyle.AUTO) -> list[Tok
     default rejects literals such as ``1,000`` whose value depends on the
     assumed decimal separator, instead of silently returning one reading.
     """
-    if len(expr) > MAX_EXPRESSION_LENGTH:
-        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+    _check_length(expr)
     style = coerce_style(style)
     tokens = []
     i = 0
@@ -584,6 +596,9 @@ def evaluate_expression(
 
 def _parse_expression(expr: str, style: NumberStyle | str) -> list[str | float]:
     """Build validated RPN once, shared by raw and display evaluation."""
+    # Check the length limit first: it includes whitespace, so an oversized
+    # whitespace-only expression is "too long", not "empty".
+    _check_length(expr)
     if not expr or not expr.strip():
         raise CalculatorError("empty_expression")
     tokens = insert_implicit_multiplication(tokenize(expr, style))

@@ -66,6 +66,50 @@ def test_length_limit_boundary() -> None:
         evaluate_expression("1" + " " * MAX_EXPRESSION_LENGTH)
 
 
+@pytest.mark.parametrize("blank", [" ", "\t", "\n", "\u3000"])
+def test_length_limit_applies_to_whitespace_only_expressions(blank: str) -> None:
+    """An oversized blank expression is too long, not empty.
+
+    The limit includes whitespace, so it must be checked before the blank
+    check in ``_parse_expression``; otherwise this input would be reported as
+    ``empty_expression`` while the same text one character shorter is not.
+    """
+    oversized = blank * (MAX_EXPRESSION_LENGTH + 1)
+    for evaluate in (
+        evaluate_expression,
+        lambda expr: evaluate_for_display(expr, NumberStyle.AUTO),
+        lambda expr: evaluate_display(expr, NumberStyle.AUTO),
+        tokenize,
+    ):
+        with pytest.raises(CalculatorError) as error:
+            evaluate(oversized)
+        assert error.value.code == "expression_too_long"
+
+
+def test_whitespace_only_expression_at_the_limit_is_still_empty() -> None:
+    assert MAX_EXPRESSION_LENGTH == 100_000  # README documents this number
+    for evaluate in (
+        evaluate_expression,
+        lambda expr: evaluate_for_display(expr, NumberStyle.AUTO),
+        lambda expr: evaluate_display(expr, NumberStyle.AUTO),
+    ):
+        with pytest.raises(CalculatorError) as error:
+            evaluate(" " * MAX_EXPRESSION_LENGTH)
+        assert error.value.code == "empty_expression"
+
+
+def test_oversized_blank_expression_reports_the_documented_cli_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The single-expression CLI path surfaces the localized limit message."""
+    with pytest.raises(SystemExit) as error:
+        main(["--language", "en", "-e", " " * (MAX_EXPRESSION_LENGTH + 1)])
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "Expression is too long" in output
+    assert str(MAX_EXPRESSION_LENGTH) in output
+
+
 def test_display_without_fallback_propagates_error() -> None:
     with pytest.raises(CalculatorError) as error:
         evaluate_display("1/0", NumberStyle.AUTO)

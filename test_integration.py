@@ -17,6 +17,7 @@ from faridasadov_calculator import (
     to_rpn,
     tokenize,
 )
+from faridasadov_calculator.cli import _expression_args
 
 
 @pytest.mark.parametrize(
@@ -129,6 +130,7 @@ def test_cli_process_help_does_not_start_interactive_loop() -> None:
         ("-(2+3)", "-5"),
         ("-sin(pi/2)", "-1"),
         ("--2", "2"),
+        ("--pi", f"{math.pi:.15g}"),
         ("-e", f"{-math.e:.15g}"),
     ],
 )
@@ -139,11 +141,33 @@ def test_cli_negative_expression(flag: str, expression: str, expected: str) -> N
     assert result.stderr == ""
 
 
-@pytest.mark.parametrize("args", [("-e",), ("-e", "--number-style", "point")])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("-e",),
+        ("-e", "--number-style", "point"),
+        ("-e", "--bogus"),
+        ("--expression", "--bogus"),
+        ("-e", "--pi=1"),
+        ("-e", "-x"),
+    ],
+)
 def test_cli_missing_expression(args: tuple[str, ...]) -> None:
     result = _run_cli(*args)
     assert result.returncode == 2
     assert "expected one argument" in result.stderr
+
+
+def test_cli_attached_option_like_expression_is_still_evaluated() -> None:
+    result = _run_cli("-e=--bogus")
+    assert result.returncode == 1
+    assert "Bilinmeyen fonksiyon veya sabit: 'bogus'" in result.stdout
+    assert result.stderr == ""
+
+
+def test_expression_args_distinguishes_options_from_double_unary_names() -> None:
+    assert _expression_args(["-e", "--pi=1"]) == ["-e", "--pi=1"]
+    assert _expression_args(["-e", "--pi"]) == ["-e=--pi"]
 
 
 @pytest.mark.parametrize("filename", ["expressions.txt", "-"])

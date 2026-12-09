@@ -121,6 +121,33 @@ def test_display_precision(expression: str, expected: str) -> None:
 
 def test_api_keeps_raw_float() -> None:
     assert evaluate_expression("sin(pi)") == math.sin(math.pi) != 0
+    assert evaluate_expression("0 ** sin(pi)") == 0.0
+    with pytest.raises(calculator.CalculatorError):
+        evaluate_expression("(-1) ** sin(pi)")
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("(-1) ** sin(pi)", "1"),
+        ("sqrt(-sin(pi))", "0"),
+        ("0 ** sin(pi)", "1"),
+    ],
+)
+def test_cli_display_roots_apply_before_reporting_errors(
+    expression: str, expected: str
+) -> None:
+    result = run_cli("--language", "en", "-e", expression)
+    assert result.returncode == 0
+    assert result.stdout == f"Result: {expected}\n"
+    assert result.stderr == ""
+
+
+def test_cli_display_rescue_does_not_hide_genuine_domain_errors() -> None:
+    result = run_cli("--language", "en", "-e", "sqrt(-1)")
+    assert result.returncode == 1
+    assert result.stdout == ("Error: Square root of a negative number is undefined\n")
+    assert result.stderr == ""
 
 
 @pytest.mark.parametrize(

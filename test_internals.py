@@ -8,12 +8,29 @@ produces a wrong answer instead of an error.
 """
 
 import math
-from typing import cast
+from typing import Callable, cast
 
 import pytest
 
-from faridasadov_calculator import Token, TokenType, eval_rpn, to_rpn
+from faridasadov_calculator import (
+    FUNCTIONS,
+    OPERATORS,
+    Token,
+    TokenType,
+    eval_rpn,
+    to_rpn,
+)
 from faridasadov_calculator.core import _validate_tokens
+
+
+def test_public_dispatch_tables_are_read_only() -> None:
+    functions = cast(dict[str, Callable[[float], float]], FUNCTIONS)
+    operators = cast(dict[str, Callable[[float, float], float]], OPERATORS)
+
+    with pytest.raises(TypeError):
+        functions["sin"] = math.sin
+    with pytest.raises(TypeError):
+        operators["+"] = lambda a, b: a + b
 
 
 class TestToRpnGuards:

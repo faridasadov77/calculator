@@ -141,6 +141,8 @@ and formatting check on Python 3.10 through 3.15.
 | `test_strict_syntax.py` | syntax validation and error messages |
 | `test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `test_oracle.py` | differential tests against CPython's `eval` as an oracle |
+| `test_integration.py` | parsing pipeline and the real command-line process |
+| `test_readme.py` | the README's tables and documented claims, executed |
 
 ## Known limitations
 

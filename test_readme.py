@@ -1,0 +1,230 @@
+"""Tests that execute the documentation in README.md.
+
+The README's markdown tables are parsed and run against the real
+implementation, so an example that drifts from the code — in either
+direction — fails here. Prose claims that have no table are pinned by hand
+below, each with a pointer to the sentence it locks down.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from calculator import (
+    AmbiguousNumberError,
+    NumberStyle,
+    evaluate_expression,
+    main,
+)
+
+_README = Path(__file__).with_name("README.md")
+
+
+def _is_separator_row(row: list[str]) -> bool:
+    """A markdown separator row is made of cells like '---'."""
+    return all(cell and set(cell) == {"-"} for cell in row)
+
+
+def _readme_tables() -> list[tuple[list[str], list[list[str]]]]:
+    """Return every markdown table in README.md as (header, data rows)."""
+    tables: list[tuple[list[str], list[list[str]]]] = []
+    lines = _README.read_text(encoding="utf-8").splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not (stripped.startswith("|") and stripped.endswith("|")):
+            i += 1
+            continue
+        block: list[list[str]] = []
+        while i < len(lines):
+            stripped = lines[i].strip()
+            if not (stripped.startswith("|") and stripped.endswith("|")):
+                break
+            block.append([cell.strip() for cell in stripped.strip("|").split("|")])
+            i += 1
+        header, *rows = block
+        tables.append((header, [row for row in rows if not _is_separator_row(row)]))
+    return tables
+
+
+def _table(header: list[str]) -> list[list[str]]:
+    """Return the data rows of the README table with exactly this header."""
+    for found, rows in _readme_tables():
+        if found == header:
+            return rows
+    raise AssertionError(f"README.md has no table with header {header!r}")
+
+
+def _code(cell: str) -> str:
+    """Strip the markdown backticks around a table cell's code span."""
+    assert cell.startswith("`") and cell.endswith("`"), f"not a code span: {cell!r}"
+    return cell[1:-1]
+
+
+# ---------------------------------------------------------------------------
+# "Supported syntax" table: every example must yield its documented result.
+# ---------------------------------------------------------------------------
+
+_SYNTAX_CASES = [
+    (_code(example), float(_code(result)))
+    for _feature, example, result in _table(["Feature", "Example", "Result"])
+]
+
+
+@pytest.mark.parametrize(("example", "expected"), _SYNTAX_CASES)
+def test_supported_syntax_example_matches_its_documented_result(
+    example: str, expected: float
+) -> None:
+    assert evaluate_expression(example) == pytest.approx(expected)
+
+
+# ---------------------------------------------------------------------------
+# "Number formats and locale" matrix: every cell of the literal columns.
+# ---------------------------------------------------------------------------
+
+_MATRIX_HEADER = [
+    "`--number-style`",
+    "`.`",
+    "`,`",
+    "`1,000`",
+    "`1.000`",
+    "`1.000e2`",
+    "`12.345`",
+]
+
+
+def _matrix_style(label: str) -> NumberStyle:
+    for member in NumberStyle:
+        if member.value in label:
+            return member
+    raise AssertionError(f"unknown --number-style row {label!r}")
+
+
+def _matrix_cases() -> tuple[
+    list[tuple[NumberStyle, str, float]],
+    list[tuple[NumberStyle, str, type[ValueError]]],
+]:
+    """Split the matrix into value cells and error cells.
+
+    'error: ambiguous' names AmbiguousNumberError; a plain 'error' cell
+    (including 'thousands group -> error') is a different ValueError. The '.'
+    and ',' columns classify the separator characters and carry no literal of
+    their own to evaluate, so they are skipped.
+    """
+    values: list[tuple[NumberStyle, str, float]] = []
+    errors: list[tuple[NumberStyle, str, type[ValueError]]] = []
+    for row in _table(_MATRIX_HEADER):
+        label, _dot, _comma, *cells = row
+        style = _matrix_style(label)
+        for column, cell in zip(_MATRIX_HEADER[3:], cells):
+            literal = _code(column)
+            if cell.startswith("`"):
+                values.append((style, literal, float(_code(cell))))
+            elif cell == "error: ambiguous":
+                errors.append((style, literal, AmbiguousNumberError))
+            elif cell.endswith("error"):
+                errors.append((style, literal, ValueError))
+            else:
+                raise AssertionError(f"unparseable matrix cell {cell!r}")
+    return values, errors
+
+
+_MATRIX_VALUES, _MATRIX_ERRORS = _matrix_cases()
+
+
+@pytest.mark.parametrize(("style", "literal", "expected"), _MATRIX_VALUES)
+def test_number_format_matrix_value_cells(
+    style: NumberStyle, literal: str, expected: float
+) -> None:
+    assert evaluate_expression(literal, style) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("style", "literal", "error"), _MATRIX_ERRORS)
+def test_number_format_matrix_error_cells(
+    style: NumberStyle, literal: str, error: type[ValueError]
+) -> None:
+    with pytest.raises(error) as excinfo:
+        evaluate_expression(literal, style)
+    if error is ValueError:
+        # A plain 'error' cell is not the ambiguous-literal error, which the
+        # table spells out as 'error: ambiguous'.
+        assert not isinstance(excinfo.value, AmbiguousNumberError)
+
+
+# ---------------------------------------------------------------------------
+# "Test layout" table: must list exactly the test files in the repository.
+# ---------------------------------------------------------------------------
+
+
+def test_test_layout_table_lists_every_test_file() -> None:
+    documented = {_code(file_cell) for file_cell, _covers in _table(["File", "Covers"])}
+    present = {path.name for path in _README.parent.glob("test_*.py")}
+    assert documented == present
+
+
+# ---------------------------------------------------------------------------
+# Prose claims without a table, keyed to the sentence they lock down.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("style", list(NumberStyle))
+@pytest.mark.parametrize(
+    ("literal", "expected"),
+    [
+        ("0.125", 0.125),
+        ("0,125", 0.125),
+        ("0.000", 0.0),
+        ("2,5", 2.5),
+        ("1234.5", 1234.5),
+        ("0,5000", 0.5),
+    ],
+)
+def test_non_group_literals_keep_their_decimal_meaning(
+    style: NumberStyle, literal: str, expected: float
+) -> None:
+    """'Number formats and locale': the paragraph listing these literals.
+
+    A mantissa that cannot be a thousands group has a single possible
+    reading, so it keeps its decimal meaning even in a fixed style: the
+    style only decides literals that could be read either way ('1,000',
+    '12.345'), as the matrix above shows.
+    """
+    assert evaluate_expression(literal, style) == expected
+
+
+def test_floating_point_operations_may_still_underflow() -> None:
+    """'Known limitations': operations can underflow even though literals cannot."""
+    assert evaluate_expression("1e-300 * 1e-300") == 0.0
+
+
+@pytest.mark.parametrize("src", ["+5", "5 + +3"])
+def test_unary_plus_is_not_supported(src: str) -> None:
+    """'Known limitations': unary plus is rejected.
+
+    The standalone parse_number('+5') convenience is tested in
+    test_calculator.py; expressions have no unary plus.
+    """
+    with pytest.raises(ValueError):
+        evaluate_expression(src)
+
+
+def test_cli_does_not_snap_trig_results(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """'Known limitations': sin(pi) still displays a tiny nonzero value."""
+    expressions = iter(("sin(pi)", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([])
+    out = capsys.readouterr().out
+    assert f"Sonuç: {evaluate_expression('sin(pi)'):.15g}\n" in out
+    assert "Sonuç: 0\n" not in out
+
+
+def test_cli_result_carries_exactly_fifteen_significant_digits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """'Known limitations': results are formatted to 15 significant digits."""
+    expressions = iter(("1 / 3", "q"))
+    monkeypatch.setattr("builtins.input", lambda _: next(expressions))
+    main([])
+    assert "Sonuç: 0.333333333333333\n" in capsys.readouterr().out

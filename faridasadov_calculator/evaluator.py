@@ -1,0 +1,566 @@
+"""Expression parsing, evaluation, and the stateful calculator session."""
+
+from decimal import (
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
+from decimal import (
+    DivisionByZero as DecimalDivisionByZero,
+)
+from decimal import (
+    Overflow as DecimalOverflow,
+)
+from decimal import (
+    Underflow as DecimalUnderflow,
+)
+from types import MappingProxyType
+from typing import Any, Mapping, cast
+
+from .errors import CalculatorError
+from .functions import (
+    _ACTIVE_DECIMAL_CONTEXT,
+    _TRIG_NAMES,
+    CONSTANTS,
+    FUNCTIONS,
+    OPERATORS,
+    AngleUnit,
+    _check_function_arity,
+    _checked,
+    _coerce_angle_unit,
+    _constant_value,
+    _context_for_precision,
+    _function_token,
+    _named_value,
+    _number_token_value,
+)
+from .number import NumberStyle, coerce_style, validate_precision
+from .tokenizer import (
+    Token,
+    TokenType,
+    _check_length,
+    _normalize_word,
+    _relocate,
+    _validate_tokens,
+    insert_implicit_multiplication,
+)
+
+_PRECEDENCE = {
+    "+": 1,
+    "-": 1,
+    "*": 2,
+    "/": 2,
+    "%": 2,
+    "u-": 3,
+    "u+": 3,
+    "**": 4,
+}
+
+
+def _core() -> Any:
+    """Late import so patched ``core.<name>`` lookups stay visible to callers."""
+    import faridasadov_calculator.core as core
+
+    return core
+
+
+def to_rpn(
+    tokens: list[Token],
+    *,
+    names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+) -> list[str | float | Decimal]:
+    """Convert tokens to Reverse Polish Notation using Shunting Yard algorithm.
+
+    Hand-built token lists are checked too: unknown operators or functions,
+    non-finite or non-numeric NUMBER tokens, and a function not followed by
+    '(' fail here instead of silently taking precedence 0 or reaching RPN.
+    ``precision`` selects Decimal constants and operands; argument separators
+    are converted into function arities in the resulting RPN.
+    """
+    precision = validate_precision(precision)
+    output: list[str | float | Decimal] = []
+    operators: list[str] = []
+    function_argument_counts: list[int | None] = []
+
+    for i, token in enumerate(tokens):
+        if token.type == TokenType.NUMBER:
+            output.append(_number_token_value(token.value, token.position, precision))
+        elif token.type == TokenType.CONSTANT:
+            name = str(token.value)
+            if name in CONSTANTS:
+                output.append(_constant_value(name, precision))
+            elif names is not None and name in names:
+                output.append(
+                    _named_value(name, names[name], token.position, precision=precision)
+                )
+            else:
+                # Dropping an unknown constant would silently change the result.
+                raise CalculatorError(
+                    "unknown_constant", name=token.value, position=token.position
+                )
+        elif token.type in (TokenType.UNARY_MINUS, TokenType.UNARY_PLUS):
+            operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
+        elif token.type == TokenType.LPAREN:
+            is_function_call = i > 0 and tokens[i - 1].type == TokenType.FUNCTION
+            function_argument_counts.append(0 if is_function_call else None)
+            operators.append("(")
+        elif token.type == TokenType.ARGSEP:
+            while operators and operators[-1] != "(":
+                output.append(operators.pop())
+            if (
+                not operators
+                or not function_argument_counts
+                or function_argument_counts[-1] is None
+            ):
+                raise CalculatorError("invalid_expression", position=token.position)
+            function_argument_counts[-1] += 1
+        elif token.type == TokenType.RPAREN:
+            while operators and operators[-1] != "(":
+                output.append(operators.pop())
+            if not operators or not function_argument_counts:
+                raise CalculatorError("parenthesis", position=token.position)
+            operators.pop()  # Remove '('
+            argument_separators = function_argument_counts.pop()
+            # If there's a function on the stack, apply it with its parsed arity.
+            if operators and operators[-1] in FUNCTIONS:
+                function = operators.pop()
+                actual = (
+                    0
+                    if i > 0 and tokens[i - 1].type == TokenType.LPAREN
+                    else (argument_separators or 0) + 1
+                )
+                _check_function_arity(function, actual, token.position)
+                output.append(_function_token(function, actual))
+        elif token.type == TokenType.FUNCTION:
+            func = str(token.value)
+            if func not in FUNCTIONS:
+                raise CalculatorError(
+                    "unknown_name", name=func, position=token.position
+                )
+            if i + 1 >= len(tokens) or tokens[i + 1].type != TokenType.LPAREN:
+                raise CalculatorError(
+                    "function_parenthesis", name=func, position=token.position
+                )
+            operators.append(func)
+        elif token.type == TokenType.OPERATOR:
+            # '**' is right-associative: pop only strictly higher precedence.
+            # Other operators are left-associative: also pop equal precedence.
+            # `token.value` is str | float, so narrow it once to a str.
+            op = str(token.value)
+            if op not in _PRECEDENCE:
+                raise CalculatorError("invalid_expression", position=token.position)
+            op_precedence = _PRECEDENCE[op]
+            while (
+                operators
+                and operators[-1] != "("
+                and (
+                    _PRECEDENCE.get(operators[-1], 0) > op_precedence
+                    or (
+                        op != "**"
+                        and _PRECEDENCE.get(operators[-1], 0) == op_precedence
+                    )
+                )
+            ):
+                output.append(operators.pop())
+            operators.append(op)
+        else:
+            # Unknown token types can only come from a hand-built token list;
+            # treat them as invalid rather than silently discarding them.
+            raise CalculatorError("invalid_expression", position=token.position)
+
+    while operators:
+        if operators[-1] == "(":
+            raise CalculatorError("parenthesis")
+        output.append(operators.pop())
+
+    return output
+
+
+def eval_rpn(
+    rpn: list[str | float | Decimal],
+    *,
+    display_roots: bool = False,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+) -> float | Decimal:
+    """Evaluate Reverse Polish Notation with optional Decimal precision and angle units.
+
+    ``int`` and ``Decimal`` operands are accepted alongside ``float``
+    (``bool`` is not). When ``precision`` is supplied, numeric operands are
+    converted to Decimal and all arithmetic uses that many significant digits.
+    """
+    precision = validate_precision(precision)
+    angle_unit = _coerce_angle_unit(angle_unit)
+    context = _context_for_precision(precision)
+    context_token = _ACTIVE_DECIMAL_CONTEXT.set(context)
+    try:
+        with localcontext(context):
+            return _eval_rpn(
+                rpn,
+                display_roots=display_roots,
+                precision=precision,
+                angle_unit=angle_unit,
+            )
+    finally:
+        _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
+
+
+def _eval_rpn(
+    rpn: list[str | float | Decimal],
+    *,
+    display_roots: bool,
+    precision: int | None,
+    angle_unit: AngleUnit,
+) -> float | Decimal:
+    stack: list[float | Decimal] = []
+
+    for token in rpn:
+        if isinstance(token, Decimal) or (
+            isinstance(token, (int, float)) and not isinstance(token, bool)
+        ):
+            stack.append(_number_token_value(token, None, precision))
+        elif not isinstance(token, str):
+            raise CalculatorError("invalid_expression")  # noqa: TRY004
+        elif token in ("u-", "u+"):
+            if not stack:
+                raise CalculatorError("invalid_expression")
+            a = stack.pop()
+            unary_value = (
+                a.copy_negate()
+                if token == "u-" and isinstance(a, Decimal)
+                else -a
+                if token == "u-"
+                else a
+            )
+            stack.append(_checked(unary_value))
+        elif token in FUNCTIONS or "#" in token:
+            if token in FUNCTIONS:
+                name, arity = token, 1
+            else:
+                name, separator, arity_text = token.rpartition("#")
+                if (
+                    not separator
+                    or name not in FUNCTIONS
+                    or not arity_text.isascii()
+                    or not arity_text.isdigit()
+                ):
+                    raise CalculatorError("invalid_expression")
+                arity = int(arity_text)
+            _check_function_arity(name, arity, None)
+            if len(stack) < arity:
+                raise CalculatorError("invalid_expression")
+            arguments = stack[-arity:]
+            del stack[-arity:]
+            try:
+                stack.append(
+                    _core()._apply_function(
+                        name,
+                        arguments,
+                        angle_unit=angle_unit,
+                        display_roots=display_roots,
+                    )
+                )
+            except DecimalOverflow:
+                raise CalculatorError("overflow") from None
+            except DecimalUnderflow:
+                raise CalculatorError("underflow") from None
+            except DecimalDivisionByZero:
+                raise CalculatorError("division_zero") from None
+            except InvalidOperation:
+                raise CalculatorError("domain") from None
+            except OverflowError:
+                raise CalculatorError("overflow") from None
+            except CalculatorError:
+                raise
+            except ValueError:
+                raise CalculatorError("domain") from None
+        elif token in OPERATORS:
+            if len(stack) < 2:
+                raise CalculatorError("invalid_expression")
+            b = stack.pop()
+            a = stack.pop()
+            try:
+                stack.append(OPERATORS[token](a, b))
+            except DecimalOverflow:
+                raise CalculatorError("overflow") from None
+            except DecimalUnderflow:
+                raise CalculatorError("underflow") from None
+            except DecimalDivisionByZero:
+                raise CalculatorError("division_zero") from None
+            except InvalidOperation:
+                raise CalculatorError("domain") from None
+        else:
+            raise CalculatorError("invalid_expression")
+
+    if len(stack) != 1:
+        raise CalculatorError("invalid_expression")
+
+    # Match parse_number() and display formatting: signed zero is normalized
+    # at the public evaluation boundary so equivalent zero inputs agree.
+    result = stack[0]
+    if result == 0:
+        return Decimal("0") if isinstance(result, Decimal) else 0.0
+    return result
+
+
+def evaluate_expression(
+    expr: str,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
+    *,
+    names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+) -> float | Decimal:
+    """Evaluate an expression using binary64 floats or optional Decimal precision.
+
+    Numeric syntax includes arithmetic, right-associative ``**``/``^``,
+    parentheses, implicit multiplication, Unicode decimal digits and the
+    common Unicode operators ``×``, ``·``, ``÷`` and ``−``. Functions include
+    unary math functions plus ``min``/``max`` (two or more arguments),
+    ``hypot`` (two or more), ``atan2(y, x)``, and ``log(value, base)``.
+    Arguments are comma-separated except in decimal-comma style, where a
+    semicolon separates function arguments. Direct trigonometric functions
+    use radians by default; ``angle_unit="degrees"`` selects degrees.
+
+    By default, normal-range arithmetic keeps binary64 behavior, with a
+    bounded Decimal fallback for extremes. ``precision`` selects Decimal
+    arithmetic at 2..1000 significant digits, including high-precision pi,
+    e, and trigonometric functions. This is useful for scientific calculations
+    but is not a fixed-point financial rounding policy.
+
+    ``names`` optionally binds extra finite real constants for this call,
+    keyed by lowercase canonical name (for example ``names={"ans": previous}``;
+    identifiers in ``expr`` match case-insensitively). The API is stateless by
+    default; built-in functions and ``pi``/``e``/``tau`` cannot be shadowed.
+    """
+    precision = validate_precision(precision)
+    angle_unit = _coerce_angle_unit(angle_unit)
+    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    return cast(
+        float | Decimal,
+        _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+    )
+
+
+def _parse_expression(
+    expr: str,
+    style: NumberStyle | str,
+    *,
+    names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+) -> list[str | float | Decimal]:
+    """Build validated RPN once, shared by raw and display evaluation."""
+    _check_length(expr)
+    precision = validate_precision(precision)
+    if not expr or not expr.strip():
+        raise CalculatorError("empty_expression")
+    tokens = insert_implicit_multiplication(
+        _core().tokenize(expr, style, names=names, precision=precision)
+    )
+    _validate_tokens(tokens)
+    return to_rpn(tokens, names=names, precision=precision)
+
+
+def _eval_display_rpn(
+    rpn: list[str | float | Decimal],
+    raw_result: float | Decimal | None = None,
+    *,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+) -> float | Decimal:
+    """Evaluate validated RPN under the CLI exact-root display convention."""
+    precision = validate_precision(precision)
+    angle_unit = _coerce_angle_unit(angle_unit)
+    if raw_result is not None:
+        actual = cast(
+            float | Decimal,
+            _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+        )
+        if actual != raw_result:
+            raise ValueError("result does not match the expression's raw value")
+    if not any(
+        isinstance(token, str) and token.split("#", 1)[0] in _TRIG_NAMES
+        for token in rpn
+    ):
+        return (
+            actual
+            if raw_result is not None
+            else cast(
+                float | Decimal,
+                _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+            )
+        )
+    if raw_result is None:
+        try:
+            _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit)
+        except ValueError as raw_error:
+            try:
+                return cast(
+                    float | Decimal,
+                    _core().eval_rpn(
+                        rpn,
+                        display_roots=True,
+                        precision=precision,
+                        angle_unit=angle_unit,
+                    ),
+                )
+            except (ValueError, OverflowError):
+                raise raw_error from None
+    return cast(
+        float | Decimal,
+        _core().eval_rpn(
+            rpn,
+            display_roots=True,
+            precision=precision,
+            angle_unit=angle_unit,
+        ),
+    )
+
+
+def evaluate_display(
+    expr: str,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
+    result: float | Decimal | None = None,
+    *,
+    names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+) -> float | Decimal:
+    """Evaluate with the CLI exact-root convention, parsing the expression once.
+
+    ``result`` is an optional raw result retained for compatibility. It is
+    checked against the expression and a mismatch raises ``ValueError``.
+    """
+    precision = validate_precision(precision)
+    angle_unit = _coerce_angle_unit(angle_unit)
+    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    return _eval_display_rpn(rpn, result, precision=precision, angle_unit=angle_unit)
+
+
+def evaluate_for_display(
+    expr: str,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
+    *,
+    names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+) -> float | Decimal:
+    """Apply the CLI convention while parsing once and retaining raw errors."""
+    precision = validate_precision(precision)
+    angle_unit = _coerce_angle_unit(angle_unit)
+    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    return _eval_display_rpn(rpn, precision=precision, angle_unit=angle_unit)
+
+
+class CalculatorSession:
+    """An isolated stateful calculator with assignment and previous-result memory.
+
+    ``name = expression`` stores a result for later expressions in this session.
+    Assignments are transactional: a failing right-hand side leaves both the
+    variable and ``ans`` unchanged. Sessions are independent and never create
+    process-global calculator state.
+    """
+
+    def __init__(
+        self,
+        style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
+        *,
+        precision: int | None = None,
+        angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    ) -> None:
+        self.style = coerce_style(style)
+        self.precision = validate_precision(precision)
+        self.angle_unit = _coerce_angle_unit(angle_unit)
+        self._variables: dict[str, float | Decimal] = {}
+        self._ans: float | Decimal | None = None
+        self.last_assignment: str | None = None
+
+    @property
+    def variables(self) -> Mapping[str, float | Decimal]:
+        """Read-only view of the session's named values (excluding ``ans``)."""
+        return MappingProxyType(self._variables.copy())
+
+    @property
+    def ans(self) -> float | Decimal | None:
+        """Most recent successful expression or assignment result, if any."""
+        return self._ans
+
+    def reset(self) -> None:
+        """Clear session variables and the previous result."""
+        self._variables.clear()
+        self._ans = None
+        self.last_assignment = None
+
+    def evaluate(self, expression: str, *, raw: bool = False) -> float | Decimal:
+        """Evaluate an expression or ``name = expression`` in this session.
+
+        By default the CLI exact-root display convention is used. Set ``raw``
+        for the same unadjusted numerical semantics as ``evaluate_expression``.
+        """
+        _check_length(expression)
+        self.last_assignment = None
+        equals = expression.find("=")
+        names = dict(self._variables)
+        if self._ans is not None:
+            names["ans"] = self._ans
+        evaluator = evaluate_expression if raw else evaluate_for_display
+        if equals < 0:
+            result = evaluator(
+                expression,
+                self.style,
+                names=names or None,
+                precision=self.precision,
+                angle_unit=self.angle_unit,
+            )
+            self._ans = result
+            return result
+
+        if expression.find("=", equals + 1) >= 0:
+            raise CalculatorError(
+                "invalid_assignment", position=expression.find("=", equals + 1)
+            )
+        target = expression[:equals].strip()
+        if (
+            not target
+            or not target[0].isalpha()
+            or any(
+                not (
+                    character.isalpha()
+                    or character == "\\u0307"
+                    or "0" <= character <= "9"
+                )
+                for character in target
+            )
+        ):
+            # Let the expression parser point at the actual invalid '=' token.
+            return evaluator(
+                expression,
+                self.style,
+                names=names or None,
+                precision=self.precision,
+                angle_unit=self.angle_unit,
+            )
+        name = _normalize_word(target)
+        if name in CONSTANTS or name in FUNCTIONS or name == "ans":
+            raise CalculatorError("reserved_name", name=name, position=0)
+        right_start = equals + 1
+        right = expression[right_start:]
+        if not right.strip():
+            raise CalculatorError("missing_operand", position=right_start)
+        try:
+            result = evaluator(
+                right,
+                self.style,
+                names=names or None,
+                precision=self.precision,
+                angle_unit=self.angle_unit,
+            )
+        except CalculatorError as error:
+            if error.position is None:
+                raise
+            raise _relocate(error, error.position + right_start) from None
+        self._variables[name] = result
+        self._ans = result
+        self.last_assignment = name
+        return result

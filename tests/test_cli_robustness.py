@@ -5,6 +5,7 @@ interpreter (stdio encodings, closed pipes, signals); in-process tests cover
 the helpers that decide what gets printed.
 """
 
+import errno
 import io
 import os
 import signal
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -425,3 +427,133 @@ def test_broken_pipe_exits_without_flushing_errors() -> None:
     stderr = process.stderr.read() if process.stderr is not None else ""
     assert process.wait(timeout=30) == 1, stderr
     assert stderr == ""
+
+
+# ---------------------------------------------------------------------------
+# Platform-specific and hard-to-reach failure paths
+#
+# These branches only run on Windows, or when the interpreter raises an
+# OSError at a very specific moment. Simulating them in-process keeps branch
+# coverage honest without ``# pragma: no cover`` exclusions.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (OSError(errno.EINVAL, "closed pipe"), BrokenPipeError),
+        (OSError(errno.EPIPE, "broken pipe"), OSError),
+    ],
+)
+def test_safe_print_translates_only_windows_einval(
+    monkeypatch: pytest.MonkeyPatch, error: OSError, expected: type[BaseException]
+) -> None:
+    from faridasadov_calculator import cli
+
+    def failing_print(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(cli, "builtins", SimpleNamespace(print=failing_print))
+    monkeypatch.setattr(os, "name", "nt")
+    with pytest.raises(expected) as raised:
+        cli._safe_print("hello")
+    if expected is BrokenPipeError:
+        assert isinstance(raised.value, BrokenPipeError)
+        assert raised.value.__cause__ is error
+    else:
+        assert raised.value is error
+
+
+def test_windows_shutdown_replaces_stdout_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faridasadov_calculator import cli
+
+    original = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", original)
+    monkeypatch.setattr(sys, "__stdout__", original)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(cli, "_redirect_stdout_to_devnull", lambda: None)
+
+    replacements: list[io.StringIO] = []
+
+    def fake_devnull(*_args: object, **_kwargs: object) -> io.StringIO:
+        replacement = io.StringIO()
+        replacements.append(replacement)
+        return replacement
+
+    monkeypatch.setattr(cli, "open", fake_devnull, raising=False)
+
+    with pytest.raises(SystemExit) as raised:
+        cli._exit_after_output_failure(130)
+    assert raised.value.code == 130
+    current_stdout: object = sys.stdout
+    current_original: object = sys.__stdout__
+    assert current_stdout is replacements[0]
+    assert current_original is replacements[0]
+    assert original.closed
+
+
+def test_language_parser_ignores_empty_messages() -> None:
+    from faridasadov_calculator import cli
+
+    out, err = io.StringIO(), io.StringIO()
+    parser = cli._LanguageParser(prog="calculator", add_help=False)
+    parser.output = out
+    parser.errors = err
+    parser._print_message(None, sys.stderr)
+    assert out.getvalue() == ""
+    assert err.getvalue() == ""
+
+
+def test_run_interactive_eof_with_injected_streams() -> None:
+    from faridasadov_calculator import run
+
+    out, err = io.StringIO(), io.StringIO()
+    assert run(["--language", "en"], stdin=io.StringIO(""), stdout=out, stderr=err) == 0
+    assert "Goodbye!" in out.getvalue()
+    assert err.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("exc", "status"),
+    [
+        (KeyboardInterrupt(), 130),
+        (BrokenPipeError(), 1),
+        (UnicodeEncodeError("ascii", "ç", 0, 1, "not ascii"), 1),
+    ],
+)
+def test_run_maps_stream_failures_to_statuses(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException, status: int
+) -> None:
+    from faridasadov_calculator import cli
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise exc
+
+    monkeypatch.setattr(cli, "_main", boom)
+    assert cli.run([]) == status
+
+
+@pytest.mark.parametrize(("platform", "handled"), [("nt", True), ("posix", False)])
+def test_main_windows_einval_oserror(
+    monkeypatch: pytest.MonkeyPatch, platform: str, handled: bool
+) -> None:
+    from faridasadov_calculator import cli
+
+    def boom(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EINVAL, "closed pipe")
+
+    monkeypatch.setattr(cli, "_main", boom)
+    monkeypatch.setattr(cli, "_configure_streams", lambda: None)
+    monkeypatch.setattr(os, "name", platform)
+    monkeypatch.setattr(
+        cli, "_exit_after_output_failure", lambda code=1: sys.exit(code)
+    )
+    if handled:
+        with pytest.raises(SystemExit) as raised:
+            cli.main([])
+        assert raised.value.code == 1
+    else:
+        with pytest.raises(OSError):
+            cli.main([])

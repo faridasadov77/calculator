@@ -1,0 +1,244 @@
+"""Trigonometric functions and angle-unit helpers."""
+
+import math
+from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from typing import cast
+
+from ..errors import CalculatorError
+from ..number import DECIMAL_CONTEXT, MAX_DECIMAL_PRECISION
+from . import (
+    MAX_EXACT_TRIG_MULTIPLE,
+    _decimal_context,
+    _decimal_pi,
+    _divide,
+    _to_decimal,
+)
+
+
+def _decimal_trig_pair(angle: Decimal) -> tuple[Decimal, Decimal]:
+    """Return Decimal sine/cosine using guarded range reduction and Taylor sums."""
+    context = _decimal_context()
+    precision = context.prec
+    adjusted = max(0, angle.adjusted()) if angle else 0
+    work_precision = precision + max(12, adjusted + 12)
+    if work_precision > MAX_DECIMAL_PRECISION * 2 + 64:
+        raise CalculatorError("trig_precision")
+
+    # Treat the rounded pi constant and its exact multiples consistently. This
+    # also makes Decimal-mode sin(pi) exactly zero instead of a tiny residue.
+    with localcontext(context):
+        public_pi = +_decimal_pi(precision)
+        public_half_pi = public_pi / 2
+        full_turns = (angle / public_pi).to_integral_value()
+        half_turns = (angle / public_half_pi).to_integral_value()
+        exact_full_turn = angle == full_turns * public_pi
+        exact_half_turn = (
+            int(half_turns) % 2 == 1 and angle == half_turns * public_half_pi
+        )
+        if exact_full_turn or exact_half_turn:
+            quadrant = (
+                (2 * int(full_turns)) % 4 if exact_full_turn else int(half_turns) % 4
+            )
+            return (
+                (Decimal(0), Decimal(1))
+                if quadrant == 0
+                else (Decimal(1), Decimal(0))
+                if quadrant == 1
+                else (Decimal(0), Decimal(-1))
+                if quadrant == 2
+                else (Decimal(-1), Decimal(0))
+            )
+
+    work_context = Context(
+        prec=work_precision,
+        Emax=DECIMAL_CONTEXT.Emax,
+        Emin=DECIMAL_CONTEXT.Emin,
+    )
+    with localcontext(work_context):
+        half_pi = _decimal_pi(work_precision + 4) / 2
+        half_turn = int((angle / half_pi).to_integral_value(rounding=ROUND_HALF_EVEN))
+        reduced = angle - Decimal(half_turn) * half_pi
+        square = reduced * reduced
+        sine_term = reduced
+        sine = reduced
+        cosine_term = Decimal(1)
+        cosine = Decimal(1)
+        threshold = Decimal(1).scaleb(-(work_precision - 5))
+        index = 1
+        while True:
+            sine_term *= -square / (2 * index * (2 * index + 1))
+            cosine_term *= -square / ((2 * index - 1) * 2 * index)
+            sine += sine_term
+            cosine += cosine_term
+            if abs(sine_term) < threshold and abs(cosine_term) < threshold:
+                break
+            index += 1
+            if index > work_precision * 2 + 100:
+                raise CalculatorError("trig_precision")
+        quadrant = half_turn % 4
+        if quadrant == 1:
+            sine, cosine = cosine, -sine
+        elif quadrant == 2:
+            sine, cosine = -sine, -cosine
+        elif quadrant == 3:
+            sine, cosine = -cosine, sine
+    with localcontext(context):
+        return +sine, +cosine
+
+
+def _decimal_atan(value: Decimal) -> Decimal:
+    """Compute atan(value) using range reduction and a convergent Taylor series."""
+    if value.is_zero():
+        return Decimal(0)
+    context = _decimal_context()
+    precision = context.prec
+    work_precision = precision + max(12, max(0, value.adjusted()) + 12)
+    if work_precision > MAX_DECIMAL_PRECISION * 2 + 64:
+        raise CalculatorError("trig_precision")
+    work_context = Context(
+        prec=work_precision,
+        Emax=DECIMAL_CONTEXT.Emax,
+        Emin=DECIMAL_CONTEXT.Emin,
+    )
+    with localcontext(work_context):
+        sign = -1 if value < 0 else 1
+        argument = abs(value)
+        complement = argument > 1
+        if complement:
+            argument = Decimal(1) / argument
+        doublings = 0
+        # atan(x) = 2*atan(x / (1 + sqrt(1 + x*x))). Repeated application
+        # leaves a small argument where the alternating series converges fast.
+        while argument > Decimal("0.1"):
+            argument = argument / (Decimal(1) + (Decimal(1) + argument**2).sqrt())
+            doublings += 1
+        square = argument * argument
+        term = argument
+        total = argument
+        index = 1
+        threshold = Decimal(1).scaleb(-(work_precision - 5))
+        while True:
+            term *= -square
+            addend = term / (2 * index + 1)
+            total += addend
+            if abs(addend) < threshold:
+                break
+            index += 1
+            if index > work_precision * 2 + 100:
+                raise CalculatorError("trig_precision")
+        total *= 2**doublings
+        if complement:
+            total = _decimal_pi(work_precision + 4) / 2 - total
+        if sign < 0:
+            total = -total
+    with localcontext(context):
+        return cast(Decimal, +total)
+
+
+def _check_angle(a: float) -> float:
+    """Return a float angle, rejecting arguments whose binary64 quadrant is lost."""
+    if math.ulp(a) >= math.pi:
+        raise CalculatorError("trig_precision")
+    return a
+
+
+def _sin(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        return _decimal_trig_pair(a)[0]
+    return math.sin(_check_angle(a))
+
+
+def _cos(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        return _decimal_trig_pair(a)[1]
+    return math.cos(_check_angle(a))
+
+
+def _tan(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        sine, cosine = _decimal_trig_pair(a)
+        if cosine == 0:
+            raise CalculatorError("tan_pole")
+        return _divide(sine, cosine)
+    return math.tan(_check_angle(a))
+
+
+def _atan2(y: float | Decimal, x: float | Decimal) -> float | Decimal:
+    """Two-argument arctangent, with Decimal precision when either input is Decimal."""
+    if isinstance(y, Decimal) or isinstance(x, Decimal):
+        dec_y = _to_decimal(y)
+        dec_x = _to_decimal(x)
+        with localcontext(_decimal_context()):
+            half_pi = _decimal_pi(_decimal_context().prec) / 2
+            pi = _decimal_pi(_decimal_context().prec)
+            if dec_x > 0:
+                return _decimal_atan(dec_y / dec_x)
+            if dec_x < 0:
+                return _decimal_atan(dec_y / dec_x) + (pi if dec_y >= 0 else -pi)
+            if dec_y > 0:
+                return +half_pi
+            if dec_y < 0:
+                return -half_pi
+            return Decimal(0)
+    return math.atan2(y, x)
+
+
+def _display_trig(
+    name: str, argument: float | Decimal, value: float | Decimal
+) -> float | Decimal:
+    """Apply exact-root zeros and tangent poles for display-mode evaluation."""
+    if isinstance(argument, Decimal):
+        # Decimal arguments (extremes beyond float range) snap against the
+        # Decimal spelling of pi; tiny/huge values never match a multiple.
+        with localcontext(_decimal_context()):
+            dec_pi = +_decimal_pi(_decimal_context().prec)
+            dec_half_pi = dec_pi / Decimal(2)
+            dec_half_turns = int((argument / dec_half_pi).to_integral_value())
+            if (
+                name == "tan"
+                and abs(dec_half_turns) <= MAX_EXACT_TRIG_MULTIPLE
+                and dec_half_turns % 2 == 1
+                and argument == dec_half_turns * dec_half_pi
+            ):
+                raise CalculatorError("tan_pole")
+            dec_unit = dec_half_pi if name == "cos" else dec_pi
+            dec_multiple = int((argument / dec_unit).to_integral_value())
+            if (
+                abs(dec_multiple) <= MAX_EXACT_TRIG_MULTIPLE
+                and argument == dec_multiple * dec_unit
+                and (name != "cos" or dec_multiple % 2)
+            ):
+                return Decimal("0")
+        return value
+    half_pi = math.pi / 2
+    half_turns = round(argument / half_pi)
+    if (
+        name == "tan"
+        and abs(half_turns) <= MAX_EXACT_TRIG_MULTIPLE
+        and half_turns % 2 == 1
+        and argument == half_turns * half_pi
+    ):
+        raise CalculatorError("tan_pole")
+    unit = half_pi if name == "cos" else math.pi
+    multiple = round(argument / unit)
+    if (
+        abs(multiple) <= MAX_EXACT_TRIG_MULTIPLE
+        and argument == multiple * unit
+        and (name != "cos" or multiple % 2)
+    ):
+        return 0.0
+    return value
+
+
+def _degrees_to_radians(value: float | Decimal) -> float | Decimal:
+    if isinstance(value, Decimal):
+        with localcontext(_decimal_context()):
+            return value * _decimal_pi(_decimal_context().prec) / Decimal(180)
+    return math.radians(value)
+
+
+def _radians_to_degrees(value: float | Decimal) -> float | Decimal:
+    if isinstance(value, Decimal):
+        with localcontext(_decimal_context()):
+            return value * Decimal(180) / _decimal_pi(_decimal_context().prec)
+    return math.degrees(value)

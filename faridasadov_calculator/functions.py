@@ -138,6 +138,11 @@ def _to_decimal(value: float | Decimal) -> Decimal:
     return Decimal(str(value))
 
 
+def _is_zero(value: int | float | Decimal) -> bool:
+    """Test zero without comparing huge pure-Python Decimal coefficients to int."""
+    return value.is_zero() if isinstance(value, Decimal) else value == 0
+
+
 def _checked(value: float | Decimal) -> float | Decimal:
     """Reject results that overflowed to inf or became NaN."""
     if isinstance(value, Decimal):
@@ -153,7 +158,7 @@ def _check_decimal_result(value: Decimal, *, nonzero_inputs: bool) -> Decimal:
     """Reject Decimal results beyond the exponent range (absurd exponents only)."""
     if not value.is_finite():
         raise CalculatorError("overflow")
-    if value == 0 and nonzero_inputs:
+    if value.is_zero() and nonzero_inputs:
         raise CalculatorError("underflow")
     return value
 
@@ -171,16 +176,26 @@ def _named_value(
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise CalculatorError("invalid_name_value", name=name, position=position)
-        if value == 0:
+        if value.is_zero():
             return Decimal("0")
         if precision is not None:
             with localcontext(_context_for_precision(precision)):
                 return +value
         return value
-    if precision is not None:
-        if isinstance(value, int):
+    if isinstance(value, int):
+        if precision is not None:
             with localcontext(_context_for_precision(precision)):
-                return +Decimal(value)
+                return +_decimal_from_int(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return _decimal_from_int(value)
+        if not math.isfinite(number):
+            return _decimal_from_int(value)
+        if abs(number) < _MIN_NORMAL and value != 0:
+            return _decimal_from_int(value)
+        return number
+    if precision is not None:
         number = float(value)
         if not math.isfinite(number):
             raise CalculatorError("invalid_name_value", name=name, position=position)
@@ -217,7 +232,9 @@ def _multiply(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         return _check_decimal_result(result, nonzero_inputs=(a != 0.0 and b != 0.0))
     with localcontext(_decimal_context()):
         result = _to_decimal(a) * _to_decimal(b)
-    return _check_decimal_result(result, nonzero_inputs=(a != 0 and b != 0))
+    return _check_decimal_result(
+        result, nonzero_inputs=(not _is_zero(a) and not _is_zero(b))
+    )
 
 
 def _add(a: float | Decimal, b: float | Decimal) -> float | Decimal:
@@ -298,7 +315,7 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
     # Decimal path (either operand is Decimal).
     dec_a = _to_decimal(a)
     dec_b = _to_decimal(b)
-    if dec_a == 0 and dec_b < 0:
+    if dec_a.is_zero() and dec_b < 0:
         raise CalculatorError("zero_power")
     with localcontext(_decimal_context()):
         try:
@@ -307,12 +324,12 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             raise CalculatorError("overflow") from None
         except InvalidOperation:
             raise CalculatorError("complex_power") from None
-    return _check_decimal_result(dec_result, nonzero_inputs=(dec_a != 0))
+    return _check_decimal_result(dec_result, nonzero_inputs=(not dec_a.is_zero()))
 
 
 def _divide(a: float | Decimal, b: float | Decimal) -> float | Decimal:
     """Divide a by b, rejecting zero divisors; extremes fall back to Decimal."""
-    if b == 0:
+    if _is_zero(b):
         raise CalculatorError("division_zero")
     if isinstance(a, float) and isinstance(b, float):
         value = a / b
@@ -327,11 +344,11 @@ def _divide(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         return _check_decimal_result(result, nonzero_inputs=(a != 0.0))
     with localcontext(_decimal_context()):
         result = _to_decimal(a) / _to_decimal(b)
-    return _check_decimal_result(result, nonzero_inputs=(a != 0))
+    return _check_decimal_result(result, nonzero_inputs=(not _is_zero(a)))
 
 
 def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
-    if b == 0:
+    if _is_zero(b):
         raise CalculatorError("division_zero")
     if isinstance(a, float) and isinstance(b, float):
         return _checked(a % b)
@@ -439,7 +456,7 @@ def _decimal_trig_pair(angle: Decimal) -> tuple[Decimal, Decimal]:
 
 def _decimal_atan(value: Decimal) -> Decimal:
     """Compute atan(value) using range reduction and a convergent Taylor series."""
-    if value == 0:
+    if value.is_zero():
         return Decimal(0)
     context = _decimal_context()
     precision = context.prec
@@ -526,7 +543,7 @@ def _sqrt(a: float | Decimal) -> float | Decimal:
 def _cbrt(a: float | Decimal) -> float | Decimal:
     """Real cube root, defined for negative arguments too: cbrt(-8) == -2."""
     if isinstance(a, Decimal):
-        if a == 0:
+        if a.is_zero():
             return Decimal("0")
         with localcontext(_decimal_context()):
             third = Decimal(1) / Decimal(3)
@@ -691,10 +708,16 @@ def _factorial(a: float | Decimal) -> float | Decimal:
             raise CalculatorError("domain")
     elif not math.isfinite(a) or a != math.floor(a):
         raise CalculatorError("domain")
-    if a < 0:
-        raise CalculatorError("domain")
-    if a > MAX_FACTORIAL:
-        raise CalculatorError("overflow")
+    if isinstance(a, Decimal):
+        if a.is_signed() and not a.is_zero():
+            raise CalculatorError("domain")
+        if a > Decimal(MAX_FACTORIAL):
+            raise CalculatorError("overflow")
+    else:
+        if a < 0:
+            raise CalculatorError("domain")
+        if a > MAX_FACTORIAL:
+            raise CalculatorError("overflow")
     integer = int(a)
     exact = math.factorial(integer)
     if isinstance(a, Decimal) or integer > 170:
@@ -815,7 +838,7 @@ def _number_token_value(
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise CalculatorError("invalid_expression", position=position)
-        if value == 0:
+        if value.is_zero():
             return Decimal("0")
         if precision is not None:
             with localcontext(_context_for_precision(precision)):

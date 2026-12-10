@@ -72,12 +72,16 @@ class TestDecimalFallbackDispatch:
         )
         assert evaluate_expression("ans", names={"ans": 5e-324}) == Decimal("5e-324")
         assert evaluate_expression("ans", names={"ans": 0}) == 0.0
-        for invalid in (True, "2", Decimal("Infinity"), float("inf"), 10**400):
+        for invalid in (True, "2", Decimal("Infinity"), float("inf")):
             with pytest.raises(CalculatorError) as error:
                 evaluate_expression(
                     "ans", names=cast(dict[str, float | Decimal], {"ans": invalid})
                 )
             assert error.value.code == "invalid_name_value"
+
+        large_integer = evaluate_expression("ans", names={"ans": 10**400})
+        assert isinstance(large_integer, Decimal)
+        assert large_integer.adjusted() == 400
 
     def test_float_operations_fall_back_on_extremes(self) -> None:
         assert core.OPERATORS["*"](1e200, 1e200) == Decimal("1e400")
@@ -421,7 +425,7 @@ class TestNewFunctionsAndNames:
         )
 
     @pytest.mark.parametrize(
-        "bad", [True, False, "3", None, float("nan"), float("inf"), 10**400]
+        "bad", [True, False, "3", None, float("nan"), float("inf")]
     )
     def test_invalid_named_values_rejected_with_position(self, bad: object) -> None:
         names = cast(dict[str, float], {"x": bad})

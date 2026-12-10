@@ -155,7 +155,7 @@ def _assert_factorial_child_succeeds(script: str) -> None:
     """
     try:
         result = subprocess.run(
-            [sys.executable, "-c", textwrap.dedent(script)],
+            [sys.executable, "-S", "-c", textwrap.dedent(script)],
             cwd=Path(__file__).resolve().parents[1],
             capture_output=True,
             text=True,
@@ -221,9 +221,66 @@ def test_factorial_large_result_works_with_pure_python_decimal() -> None:
         result = evaluate_expression("factorial(10000)")
         assert isinstance(result, Decimal)
         assert result.adjusted() == 35659
+        named_default = evaluate_expression("x", names={"x": 10**5000})
+        assert isinstance(named_default, Decimal)
+        assert named_default.adjusted() == 5000
+        named = evaluate_expression("x", names={"x": 10**5000}, precision=50)
+        assert isinstance(named, Decimal)
+        assert named.adjusted() == 5000
         print("ok")
         """
     )
+
+
+def test_large_integer_named_values_are_supported_with_and_without_precision() -> None:
+    value = 10**5000
+    result = evaluate_expression("x", names={"x": value})
+    assert isinstance(result, Decimal)
+    assert result.adjusted() == 5000
+
+    precise = evaluate_expression("x", names={"x": value}, precision=50)
+    assert isinstance(precise, Decimal)
+    assert precise.adjusted() == 5000
+    assert len(precise.as_tuple().digits) == 50
+
+
+def test_session_unicode_identifiers_normalize_and_casefold_consistently() -> None:
+    session = CalculatorSession()
+    session.evaluate("İ = 7")
+    assert session.evaluate("i\u0307") == 7.0
+    assert session.evaluate("i\u0307 = 8") == 8.0
+    assert session.evaluate("İ") == 8.0
+
+    session.evaluate("Straße = 9")
+    assert session.evaluate("STRASSE") == 9.0
+    session.evaluate("ΟΣ = 11")
+    assert session.evaluate("οσ") == 11.0
+    assert session.evaluate("ος") == 11.0
+
+
+def test_session_operation_budget_and_assignment_rollback() -> None:
+    session = CalculatorSession()
+    session.evaluate("x = 10")
+    previous_ans = session.ans
+    with pytest.raises(CalculatorError) as error:
+        session.evaluate("x = 1 + 2", max_operations=0)
+    assert error.value.code == "resource_limit"
+    assert session.variables["x"] == 10.0
+    assert session.ans == previous_ans
+
+    with pytest.raises(CalculatorError) as raw_error:
+        session.evaluate("1 + 2", raw=True, max_operations=0)
+    assert raw_error.value.code == "resource_limit"
+    with pytest.raises(ValueError, match="max_operations"):
+        session.evaluate("1", max_operations=-1)
+    assert session.evaluate("x + 1", max_operations=1) == 11.0
+
+
+def test_reserved_assignment_error_points_at_name_after_leading_whitespace() -> None:
+    with pytest.raises(CalculatorError) as error:
+        CalculatorSession().evaluate("  pi = 4")
+    assert error.value.code == "reserved_name"
+    assert error.value.position == 2
 
 
 def test_session_variables_assignments_are_isolated_and_transactional() -> None:

@@ -73,7 +73,7 @@ def _normalize_word(raw: str) -> str:
         unicodedata.normalize("NFC", raw)
         .replace("İ", "i")
         .replace("i\u0307", "i")
-        .lower()
+        .casefold()
     )
 
 
@@ -93,7 +93,7 @@ def tokenize(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
 ) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).

@@ -337,10 +337,13 @@ def evaluate_expression(
     parentheses, implicit multiplication, Unicode decimal digits and the
     common Unicode operators ``×``, ``·``, ``÷`` and ``−``. Functions include
     unary math functions plus ``min``/``max`` (two or more arguments),
-    ``hypot`` (two or more), ``atan2(y, x)``, and ``log(value, base)``.
-    Arguments are comma-separated except in decimal-comma style, where a
-    semicolon separates function arguments. Direct trigonometric functions
-    use radians by default; ``angle_unit="degrees"`` selects degrees.
+    ``hypot`` (two or more), ``atan2(y, x)``, ``log(value, base)``, the
+    statistics functions ``mean``, ``median``, ``stdev`` and ``variance``
+    (two or more), and the combinatorics functions ``ncr(n, r)`` and
+    ``npr(n, r)`` (exactly two). Arguments are comma-separated except in
+    decimal-comma style, where a semicolon separates function arguments.
+    Direct trigonometric functions use radians by default;
+    ``angle_unit="degrees"`` selects degrees.
 
     By default, normal-range arithmetic keeps binary64 behavior, with a
     bounded Decimal fallback for extremes. ``precision`` selects Decimal

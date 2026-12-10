@@ -258,6 +258,12 @@ from .functions import (
     _max as _max,
 )
 from .functions import (
+    _mean as _mean,
+)
+from .functions import (
+    _median as _median,
+)
+from .functions import (
     _min as _min,
 )
 from .functions import (
@@ -268,6 +274,12 @@ from .functions import (
 )
 from .functions import (
     _named_value as _named_value,
+)
+from .functions import (
+    _ncr as _ncr,
+)
+from .functions import (
+    _npr as _npr,
 )
 from .functions import (
     _number_token_value as _number_token_value,
@@ -297,6 +309,9 @@ from .functions import (
     _sqrt as _sqrt,
 )
 from .functions import (
+    _stdev as _stdev,
+)
+from .functions import (
     _sub as _sub,
 )
 from .functions import (
@@ -307,6 +322,9 @@ from .functions import (
 )
 from .functions import (
     _trunc as _trunc,
+)
+from .functions import (
+    _variance as _variance,
 )
 from .number import (
     DECIMAL_CONTEXT as DECIMAL_CONTEXT,

@@ -347,15 +347,19 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 - This is not a general-purpose arbitrary-precision or financial calculator;
   its Decimal fallback is limited to values outside binary64's normal range
-  and uses a fixed precision. Multi-argument functions, assignment/memory,
+  and uses a fixed precision. Multi-argument functions, variable assignment,
   degree modes, Unicode operator aliases and JSON output are not currently
-  supported. Factorial is available as `factorial(n)` for non-negative integer
-  `n` up to 170; larger results exceed the supported floating-point range. Use a suitable dedicated tool if these capabilities are required.
+  supported. The CLI provides the previous successful result as read-only
+  `ans` (and the Python API accepts per-call constant bindings via `names=`),
+  but there is no general variable or persistent-memory feature. Factorial is
+  available as `factorial(n)` for non-negative integer `n` up to 170; larger
+  results exceed the supported floating-point range. Use a suitable dedicated
+  tool if these capabilities are required.
 - Arithmetic uses IEEE-754 binary64 floats for ordinary values and falls back to
-  `Decimal` for values outside the float range; this is not a general-purpose
-  arbitrary-precision or financial mode. Normal-range cancellation and rounding
-  remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`, `5.5 % 0.1` is
-  `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
+  `Decimal` for values outside binary64's normal range; this is not a
+  general-purpose arbitrary-precision or financial mode. Normal-range
+  cancellation and rounding remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`,
+  `5.5 % 0.1` is `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
   rejected. The same ASCII grammar applies to the standalone `parse_number()`

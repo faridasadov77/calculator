@@ -43,6 +43,7 @@ from faridasadov_calculator.cli import (
     _json_error,
 )
 from faridasadov_calculator.core import MAX_EXPRESSION_LENGTH
+from faridasadov_calculator.functions import _decimal_from_int
 from faridasadov_calculator.number import _parse_decimal
 
 
@@ -173,6 +174,7 @@ def test_factorial_domain_validation_and_decimal_result() -> None:
         float("inf"),
         -1.0,
         1.5,
+        Decimal("10000.5"),
     )
     for invalid in invalid_values:
         with pytest.raises(CalculatorError) as error:
@@ -180,6 +182,27 @@ def test_factorial_domain_validation_and_decimal_result() -> None:
         assert error.value.code == "domain"
     assert _error_code(lambda: core._factorial(10001.0)) == "overflow"
     assert core._factorial(Decimal(5)) == Decimal(120)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        1,
+        -1,
+        999_999_999,
+        1_000_000_000,
+        1_000_000_001,
+        -9_876_543_210,
+        123_456_789_012_345,
+    ],
+)
+def test_decimal_from_int_matches_decimal_constructor(value: int) -> None:
+    assert _decimal_from_int(value) == Decimal(value)
+
+
+def test_decimal_from_int_avoids_large_int_string_conversion() -> None:
+    assert _decimal_from_int(10**5000) == Decimal("1e5000")
 
 
 def test_shunting_yard_rejects_bad_separators_and_rpn_function_tags() -> None:

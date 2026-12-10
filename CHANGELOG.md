@@ -117,6 +117,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `factorial` checked integrality with `math.floor()` before applying its
+  10,000 work cap, so a short literal such as `factorial(1e1000000)` first
+  materialized a million-digit integer and could hang. Decimal arguments now
+  use the compact `to_integral_value()` comparison and are rejected as
+  `overflow` (or `domain` for negative values) without expanding the exponent;
+  a subprocess-timeout regression test covers the largest supported exponent.
+  Large accepted results are also converted to Decimal in small chunks, so
+  `factorial(10000)` works with the pure-Python decimal module on Python 3.15
+  instead of hitting the 4,300-digit integer-to-string conversion limit.
 - A closed downstream pipe printed `Exception ignored ... BrokenPipeError`
   during interpreter shutdown (with CPython's flush-failure status 120) when
   the CLI exited through `sys.exit()` after a failed `-e` expression or a

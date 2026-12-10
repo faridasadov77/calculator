@@ -476,6 +476,11 @@ does not impose a total file-size or line-count limit. A whitespace-only
 expression within the limit is empty in the API/`-e` and skipped in batch and
 interactive modes.
 
+The character cap is an input-size bound, not a CPU-time budget: an expression
+within the cap can still contain many expensive high-precision function calls.
+Applications evaluating untrusted expressions should also enforce a
+process-level timeout or resource limit.
+
 Python API exceptions retain Turkish `str(error)` messages for compatibility;
 use `error.localized("en")` for English, or inspect stable `error.code`,
 `error.details` and optional `error.position` fields.

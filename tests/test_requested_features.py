@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
+import sys
+import textwrap
 from decimal import Decimal
 from io import StringIO
+from pathlib import Path
 
 import pytest
 
@@ -136,9 +140,90 @@ def test_factorial_uses_decimal_above_binary64_and_has_a_work_limit() -> None:
     assert isinstance(result, Decimal)
     assert result == Decimal("1.2410180702176678234248405241031039926166055775017e309")
     assert evaluate_expression("factorial(5)") == 120.0
+    assert isinstance(evaluate_expression("factorial(10000)"), Decimal)
+    assert isinstance(evaluate_expression("factorial(1234)", precision=2), Decimal)
     with pytest.raises(CalculatorError) as error:
         evaluate_expression("factorial(10001)")
     assert error.value.code == "overflow"
+
+
+def _assert_factorial_child_succeeds(script: str) -> None:
+    """Run a factorial check in a killable child process.
+
+    A regression can spend minutes inside math.floor(), which an in-process
+    pytest timeout cannot reliably interrupt on every supported platform.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(script)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        pytest.fail(f"factorial child process hung: {error}")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_factorial_huge_decimal_exponents_are_rejected_promptly() -> None:
+    """A short huge-exponent literal must not expand into a giant integer."""
+    _assert_factorial_child_succeeds(
+        """
+        from decimal import Decimal
+
+        from faridasadov_calculator import CalculatorError, evaluate_expression
+        from faridasadov_calculator.core import _factorial
+
+        def error_code(call):
+            try:
+                call()
+            except CalculatorError as error:
+                return error.code
+            raise AssertionError("expected CalculatorError")
+
+        cases = (
+            (lambda: evaluate_expression("factorial(1e1000000)"), "overflow"),
+            (
+                lambda: evaluate_expression(
+                    "factorial(1e999999999)", precision=1000
+                ),
+                "overflow",
+            ),
+            (
+                lambda: evaluate_expression("factorial(-1e999999999)"),
+                "domain",
+            ),
+            (lambda: _factorial(Decimal("1e999999999")), "overflow"),
+        )
+        for call, expected in cases:
+            assert error_code(call) == expected
+        print("ok")
+        """
+    )
+
+
+def test_factorial_large_result_works_with_pure_python_decimal() -> None:
+    """Python 3.15 CI builds without _decimal; Decimal(int) hits str's limit."""
+    _assert_factorial_child_succeeds(
+        """
+        import sys
+
+        sys.modules["_decimal"] = None
+        from decimal import Decimal
+
+        assert "_pydecimal" in sys.modules
+        from faridasadov_calculator import evaluate_expression
+
+        result = evaluate_expression("factorial(10000)")
+        assert isinstance(result, Decimal)
+        assert result.adjusted() == 35659
+        print("ok")
+        """
+    )
 
 
 def test_session_variables_assignments_are_isolated_and_transactional() -> None:

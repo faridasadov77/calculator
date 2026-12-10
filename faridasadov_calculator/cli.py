@@ -264,12 +264,12 @@ def _build_parser(
         default=None,
         metavar="{auto,point,comma}",
         help=(
-            "number format: auto rejects ambiguous literals; point or comma selects a decimal separator (default: CALCULATOR_NUMBER_STYLE or auto)"
+            "number format: auto rejects ambiguous literals; point or comma selects a decimal separator (default: CALCULATOR_NUMBER_STYLE or point)"
             if english
-            else "sayıları okuma biçimi: auto (varsayılan; CALCULATOR_NUMBER_STYLE ile değiştirilebilir) noktayı ve virgülü "
+            else "sayıları okuma biçimi: auto noktayı ve virgülü "
             "ondalık ayırıcı sayar ve 1,000 gibi belirsiz sayıları reddeder; "
             "point ondalık ayırıcıyı nokta, comma virgül olarak sabitler "
-            "(diğeri binlik ayırıcı sayılır ve desteklenmez)"
+            "(varsayılan point; CALCULATOR_NUMBER_STYLE ile değiştirilebilir; binlik ayırıcı desteklenmez)"
         ),
     )
     parser.add_argument(
@@ -616,7 +616,7 @@ def _main(
     elif args.number_style is not None:
         number_style = args.number_style
     else:
-        configured_style = os.environ.get("CALCULATOR_NUMBER_STYLE", "auto")
+        configured_style = os.environ.get("CALCULATOR_NUMBER_STYLE", "point")
         try:
             number_style = coerce_style(configured_style)
         except CalculatorError as error:

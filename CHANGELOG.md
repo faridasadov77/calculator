@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** The CLI and Python expression APIs now default to decimal point
+  instead of `auto`. Use `--number-style comma` or `style="comma"` for decimal
+  commas; explicitly select `auto` to retain the previous ambiguity checks.
+  Thousands separators remain unsupported.
+
 ### Added
 
 - A non-exiting `run()` CLI API with injectable text streams and `--version`.

@@ -433,7 +433,7 @@ class TestEnglishSeparatorDetails:
 
     def test_grouping_error_keeps_english_hint_and_embedder_fallback(self) -> None:
         with pytest.raises(CalculatorError) as error:
-            evaluate_expression("1,000,000")
+            evaluate_expression("1,000,000", "auto")
         assert error.value.localized("en") == (
             "Invalid number format: '1,000,000' — thousands separators are "
             "unsupported; use '.' or ',' as the decimal separator (one per number)"

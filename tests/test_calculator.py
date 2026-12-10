@@ -358,20 +358,20 @@ class TestEvaluateExpression:
 
     def test_decimal_comma(self) -> None:
         # A comma directly between digits is a decimal separator.
-        assert evaluate_expression("2,5") == 2.5
-        assert evaluate_expression("2,5 + 1") == 3.5
-        assert evaluate_expression("(2,5 + 1,5) * 2") == 8.0
-        assert evaluate_expression("2,5e-1") == 0.25
+        assert evaluate_expression("2,5", "auto") == 2.5
+        assert evaluate_expression("2,5 + 1", "auto") == 3.5
+        assert evaluate_expression("(2,5 + 1,5) * 2", "auto") == 8.0
+        assert evaluate_expression("2,5e-1", "auto") == 0.25
 
     def test_decimal_comma_must_touch_digits(self) -> None:
         # A spaced or trailing comma is still an invalid character...
         with pytest.raises(ValueError, match="Geçersiz karakter"):
-            evaluate_expression("2 ,5")
+            evaluate_expression("2 ,5", "auto")
         with pytest.raises(ValueError, match="Geçersiz karakter"):
-            evaluate_expression("5,")
+            evaluate_expression("5,", "auto")
         # ...and repeated commas do not form a number.
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            evaluate_expression("2,5,6")
+            evaluate_expression("2,5,6", "auto")
 
     @pytest.mark.parametrize(
         "src",
@@ -392,11 +392,11 @@ class TestEvaluateExpression:
     )
     def test_ambiguous_literals_are_rejected(self, src: str) -> None:
         with pytest.raises(AmbiguousNumberError, match="Belirsiz sayı"):
-            evaluate_expression(src)
+            evaluate_expression(src, "auto")
 
     def test_ambiguity_error_names_both_values_and_the_way_out(self) -> None:
         with pytest.raises(AmbiguousNumberError) as excinfo:
-            evaluate_expression("1.000 * 10 ** 2")
+            evaluate_expression("1.000 * 10 ** 2", "auto")
         message = str(excinfo.value)
         assert "1000" in message
         assert "1.000" in message
@@ -409,17 +409,17 @@ class TestEvaluateExpression:
         ["0.125", "0,125", "0.000", "0,000", "2,5", "12.5", "1234.5", "10,0001"],
     )
     def test_unambiguous_decimals_still_evaluate(self, src: str) -> None:
-        evaluate_expression(src)  # must not raise
+        evaluate_expression(src, "auto")  # must not raise
 
     @pytest.mark.parametrize("src", ["-1.000", "-(1,000)", "2 * -1.000e2"])
     def test_ambiguous_literals_are_rejected_after_a_sign(self, src: str) -> None:
         # The sign is a separate token; the literal behind it is still checked.
         with pytest.raises(AmbiguousNumberError, match="Belirsiz sayı"):
-            evaluate_expression(src)
+            evaluate_expression(src, "auto")
 
     def test_ambiguity_quotes_the_literal_without_the_sign(self) -> None:
         with pytest.raises(AmbiguousNumberError, match=re.escape("'1.000'")):
-            evaluate_expression("-1.000")
+            evaluate_expression("-1.000", "auto")
 
     @pytest.mark.parametrize("src", ["1,000,000", "1.000.000", "12,345,678"])
     def test_thousands_separators_are_rejected_as_unsupported(self, src: str) -> None:
@@ -691,7 +691,7 @@ def test_cli_evaluates_unambiguous_decimals(
     monkeypatch.setattr(
         "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
     )
-    main([])
+    main(["--number-style", "auto"])
     out = capsys.readouterr().out
     assert "Hata:" not in out
     assert f"Sonuç: {expected_result}\n" in out
@@ -709,7 +709,7 @@ def test_cli_rejects_ambiguous_grouping(
     monkeypatch.setattr(
         "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
     )
-    main([])
+    main(["--number-style", "auto"])
     out = capsys.readouterr().out
     assert "Hata: Belirsiz sayı:" in out
     assert "Sonuç:" not in out
@@ -722,7 +722,7 @@ def test_cli_explains_both_readings(
     monkeypatch.setattr(
         "faridasadov_calculator.cli._read_interactive", lambda _: next(expressions)
     )
-    main([])
+    main(["--number-style", "auto"])
     out = capsys.readouterr().out
     # Both candidate values are named, along with how to pick the locale.
     assert "binlik ayırıcı olarak 1000" in out

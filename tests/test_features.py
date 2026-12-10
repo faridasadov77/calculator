@@ -108,7 +108,7 @@ def run_cli(*args: str, input_text: str = "") -> subprocess.CompletedProcess[str
 
 
 def test_english_batch_and_help() -> None:
-    result = run_cli("--language", "en", "-", input_text="2pi\n1/0\n1,000\n")
+    result = run_cli("--language", "en", "--number-style", "auto", "-", input_text="2pi\n1/0\n1,000\n")
     assert result.returncode == 1
     assert result.stdout == "Result: 6.283185307179586\n"
     assert "Line 2: Error: Division" in result.stderr
@@ -212,8 +212,9 @@ def test_environment_style_precedence(
     assert "1.414" in capsys.readouterr().out
     main(["--number-style", "comma", "-e", "9.807"], style="point")
     assert "9.807" in capsys.readouterr().out
+    assert evaluate_expression("3.142") == 3.142  # Environment does not alter the Python API.
     with pytest.raises(ValueError):
-        evaluate_expression("3.142")  # Environment does not alter the Python API.
+        evaluate_expression("3,142")
 
 
 def test_environment_style_invalid_and_override(

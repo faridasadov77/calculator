@@ -112,6 +112,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A closed downstream pipe printed `Exception ignored ... BrokenPipeError`
+  during interpreter shutdown (with CPython's flush-failure status 120) when
+  the CLI exited through `sys.exit()` after a failed `-e` expression or a
+  failed batch line: those paths skipped the stdout flush inside `main()`'s
+  pipe handler. All exit paths now flush inside the handler, keeping the
+  documented quiet exit with status 1 and the diagnostic on stderr.
 - `-e -log2(8)` and `-e -floor(2.5)` were rejected as unknown options because
   only names without expression punctuation were treated as expressions.
   A token containing `(`/`)`/`.`/operators is now always attached to `-e`,

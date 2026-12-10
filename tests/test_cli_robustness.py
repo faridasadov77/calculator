@@ -345,6 +345,41 @@ def test_main_flushes_stdout_inside_the_pipe_handler(
     assert flushed == [True]
 
 
+@pytest.mark.parametrize(("code", "status"), [(1, 1), (0, 1), (2, 2), (None, 1)])
+def test_main_sys_exit_flushes_stdout_inside_the_pipe_handler(
+    monkeypatch: pytest.MonkeyPatch, code: int | None, status: int
+) -> None:
+    """sys.exit() inside _main must flush inside the pipe handler too.
+
+    Without that flush the shutdown flush raises ``Exception ignored``
+    BrokenPipeError on a closed pipe and CPython exits with status 120. A
+    cut-short success (``--help``, exit 0) becomes status 1 like the
+    documented evaluation paths.
+    """
+    from faridasadov_calculator import cli
+
+    flushed: list[bool] = []
+
+    class Recording(io.StringIO):
+        def flush(self) -> None:
+            flushed.append(True)
+            raise BrokenPipeError
+
+    def exiting(_argv: object, _style: object) -> None:
+        raise SystemExit(code)
+
+    monkeypatch.setattr(cli, "_main", exiting)
+    monkeypatch.setattr(cli, "_configure_streams", lambda: None)
+    monkeypatch.setattr(sys, "stdout", Recording())
+    monkeypatch.setattr(
+        cli, "_exit_after_output_failure", lambda code=1: sys.exit(code)
+    )
+    with pytest.raises(SystemExit) as raised:
+        cli.main([])
+    assert raised.value.code == status
+    assert flushed == [True]
+
+
 def test_batch_file_broken_pipe_is_reraised(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -427,6 +462,37 @@ def test_broken_pipe_exits_without_flushing_errors() -> None:
     stderr = process.stderr.read() if process.stderr is not None else ""
     assert process.wait(timeout=30) == 1, stderr
     assert stderr == ""
+
+
+def test_batch_failure_broken_pipe_exits_quietly(tmp_path: Path) -> None:
+    """A failed batch line exits 1 quietly even when the pipe is gone.
+
+    Regression: the ``sys.exit(1)`` path skipped main()'s in-handler flush,
+    so the shutdown flush printed ``Exception ignored ... BrokenPipeError``
+    and CPython exited with status 120 instead of the documented status 1.
+    """
+    source = tmp_path / "expressions.txt"
+    source.write_text("1+1\n1/0\n", encoding="utf-8")
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "faridasadov_calculator",
+            "--language",
+            "en",
+            str(source),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    process.stdout.close()
+    stderr = process.stderr.read() if process.stderr is not None else ""
+    assert process.wait(timeout=30) == 1, stderr
+    assert "Line 2: Error: Division or modulo by zero is undefined" in stderr
+    assert "Exception ignored" not in stderr
+    assert "BrokenPipe" not in stderr
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ missing English separator hints, lack of source offsets, and no ans binding.
 
 import io
 import math
+from decimal import Decimal
 from typing import Callable, cast
 from unittest.mock import patch
 
@@ -43,30 +44,44 @@ from faridasadov_calculator.core import (
 )
 
 
+def test_decimal_cli_format_preserves_significant_digits_without_context_rounding() -> (
+    None
+):
+    value = Decimal("1.23456789012345678901234567890123456789012345678901E-400")
+    assert (
+        _format_result(value)
+        == "1.23456789012345678901234567890123456789012345678901e-400"
+    )
+    assert _format_result(Decimal("1E+400")) == "1e+400"
+    assert _format_result(Decimal("-0")) == "0"
+
+
 class TestUnderflowGuards:
     @pytest.mark.parametrize(
-        "expression",
+        ("expression", "expected"),
         [
-            "1e-300 * 1e-300",
-            "-1e-200 * 1e-200",
-            "1e-300 / 1e300",
-            "10 ** -400",
-            "0.5 ** 2000",
-            "(-1e-200) ** 3",
-            "exp(-1000)",
+            ("1e-300 * 1e-300", Decimal("1e-600")),
+            ("-1e-200 * 1e-200", Decimal("-1e-400")),
+            ("1e-300 / 1e300", Decimal("1e-600")),
+            ("10 ** -400", Decimal("1e-400")),
+            (
+                "0.5 ** 2000",
+                Decimal("8.7098098162172166755761954947788722958591037427054E-603"),
+            ),
+            ("(-1e-200) ** 3", Decimal("-1e-600")),
+            (
+                "exp(-1000)",
+                Decimal("5.0759588975494567652918094795743369193055992828928E-435"),
+            ),
         ],
     )
-    def test_nonzero_results_rounding_to_zero_raise_underflow(
-        self, expression: str
+    def test_tiny_results_are_preserved(
+        self, expression: str, expected: Decimal
     ) -> None:
-        with pytest.raises(CalculatorError) as error:
-            evaluate_expression(expression)
-        assert error.value.code == "underflow"
+        assert evaluate_expression(expression) == expected
 
-    def test_underflowing_denominator_reports_underflow_not_division_zero(self) -> None:
-        with pytest.raises(CalculatorError) as error:
-            evaluate_expression("1 / (1e-300 * 1e-300)")
-        assert error.value.code == "underflow"
+    def test_tiny_denominator_reciprocal_is_preserved(self) -> None:
+        assert evaluate_expression("1 / (1e-300 * 1e-300)") == Decimal("1e600")
 
     @pytest.mark.parametrize(
         "expression",
@@ -82,15 +97,16 @@ class TestUnderflowGuards:
     def test_exact_zero_results_do_not_raise_underflow(self, expression: str) -> None:
         assert evaluate_expression(expression) == 0.0
 
-    def test_smallest_subnormal_survives_identity_operations(self) -> None:
+    def test_subnormal_survives_identity_operations(self) -> None:
         tiny = evaluate_expression("5e-324")
-        assert tiny > 0.0
+        assert tiny == Decimal("5e-324")
         assert evaluate_expression("5e-324 * 1") == tiny
         assert evaluate_expression("5e-324 / 1") == tiny
 
-    def test_display_exact_root_can_rescue_raw_underflow(self) -> None:
-        with pytest.raises(CalculatorError):
-            evaluate_expression("1e-320 * sin(pi)")
+    def test_display_exact_root_remains_zero(self) -> None:
+        assert evaluate_expression("1e-320 * sin(pi)") == Decimal(
+            "1.2246467991473532E-336"
+        )
         assert evaluate_for_display("1e-320 * sin(pi)") == 0.0
 
 
@@ -333,8 +349,8 @@ class TestSourcePositions:
             ("  2,5", "separator", 2),
             ("  inf", "infinity", 2),
             ("  nan", "nan", 2),
-            ("  1e400", "overflow", 2),
-            ("  1e-400", "underflow", 2),
+            ("  1e1000000000", "overflow", 2),
+            ("  1e-1000000000", "underflow", 2),
             ("  (2 + 3", "parenthesis", 2),
             ("( (2)", "parenthesis", 0),
             ("(2) + (3", "parenthesis", 6),

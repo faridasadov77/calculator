@@ -251,9 +251,8 @@ the user, so the CLI loop catches a single exception family:
 - division by zero
 - `sqrt` of a negative number, `log`/`ln` of a value `<= 0`
 - negative base with a fractional exponent (`(-8) ** 0.5`)
-- overflow (`10 ** 400`), NaN and infinity
-- underflow: nonzero literals (`1e-400`) and nonzero arithmetic results that
-  would round all the way to zero (`1e-300 * 1e-300`, `10 ** -400`, `exp(-1000)`)
+- values beyond the supported Decimal exponent range (`1e1000000000` or
+  `1e-1000000000`), NaN and infinity
 - `sin`/`cos`/`tan` arguments too large for meaningful angle precision (`sin(1e20)`)
 - in CLI display mode, `tan` at odd multiples of `pi/2` (`tan_pole`) and
   operations undefined at an exact snapped root, such as `1 / sin(pi)`
@@ -346,22 +345,16 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Known limitations
 
-- Nonzero numeric literals too small to represent as a float are rejected rather
-  than silently converted to zero. Multiplication, division, exponentiation and
-  `exp` likewise raise `underflow` when a nonzero result would round all the
-  way to zero (so `1 / (1e-300 * 1e-300)` reports `underflow`, not division by
-  zero). Exact zeros such as `0 * 1e-300` remain `0`. Nonzero subnormal results
-  are still returned, with the reduced precision inherent to subnormals, and
-  under the CLI display convention an exact trig root can resolve a raw
-  underflow (`1e-320 * sin(pi)` displays as `0`).
-- This is a binary64 expression evaluator, not a financial calculator: there is
-  no Decimal/money mode or configurable precision. Factorial, multi-argument
-  functions, assignment/memory, degree modes, Unicode operator aliases and JSON
-  output are not currently supported. Use a suitable dedicated tool if these
-  capabilities are required.
-- Arithmetic uses IEEE-754 binary64 floats, not `Decimal` or exact rationals:
-  cancellation and rounding remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`,
-  `5.5 % 0.1` is `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
+- This is not a general-purpose arbitrary-precision or financial calculator;
+  its Decimal fallback is limited to values outside binary64's normal range
+  and uses a fixed precision. Factorial, multi-argument functions, assignment/memory,
+  degree modes, Unicode operator aliases and JSON output are not currently
+  supported. Use a suitable dedicated tool if these capabilities are required.
+- Arithmetic uses IEEE-754 binary64 floats for ordinary values and falls back to
+  `Decimal` for values outside the float range; this is not a general-purpose
+  arbitrary-precision or financial mode. Normal-range cancellation and rounding
+  remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`, `5.5 % 0.1` is
+  `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
 - Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
   Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
   rejected. The same ASCII grammar applies to the standalone `parse_number()`

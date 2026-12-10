@@ -2,9 +2,21 @@
 
 import math
 import re
+import sys
+from decimal import Context, Decimal, InvalidOperation
 from enum import Enum
 
 from .errors import AmbiguousNumberError, CalculatorError
+
+# Decimal fallback for values outside the binary64 normal range. Floats keep
+# their existing semantics (including artifacts such as 0.1 + 0.2) for the
+# normal range; subnormal, underflowing and overflowing values are evaluated
+# with Decimal instead of raising underflow/overflow or losing precision.
+# The exponent range is far beyond any practical expression (a literal needs
+# a 10-digit exponent to exceed it), so underflow/overflow now only occur
+# for absurd exponents such as 1e1000000000.
+DECIMAL_CONTEXT = Context(prec=50, Emax=999999999, Emin=-999999999)
+_MIN_NORMAL = sys.float_info.min
 
 # The only numeric literal grammar the calculator accepts: an optional sign,
 # ASCII digits with at most one dot, and an optional exponent. float() on its
@@ -45,8 +57,33 @@ class NumberStyle(str, Enum):
     DECIMAL_COMMA = "comma"
 
 
-def parse_number(s: str) -> float:
-    """Parse a string to float with validation.
+def _parse_decimal(s: str) -> Decimal:
+    """Parse a validated literal as Decimal, rejecting only absurd exponents."""
+    exponent_text = s.lower().partition("e")[2]
+    try:
+        value = Decimal(s)
+    except InvalidOperation:
+        # Decimal has a hard exponent-field ceiling beyond our configured
+        # context. Such exponents cannot be offset by any practical mantissa.
+        raise CalculatorError(
+            "underflow" if exponent_text.startswith("-") else "overflow"
+        ) from None
+    if value == 0:
+        return Decimal("0")
+    if not value.is_finite():
+        raise CalculatorError(
+            "underflow" if exponent_text.startswith("-") else "overflow"
+        )
+    adjusted = value.adjusted()
+    if adjusted > DECIMAL_CONTEXT.Emax:
+        raise CalculatorError("overflow")
+    if adjusted < DECIMAL_CONTEXT.Emin:
+        raise CalculatorError("underflow")
+    return value
+
+
+def parse_number(s: str) -> float | Decimal:
+    """Parse a string to float or Decimal with validation.
 
     Accepts the calculator's ASCII number grammar — an optional leading sign,
     ASCII digits with at most one dot, and an optional exponent (``5``,
@@ -59,6 +96,12 @@ def parse_number(s: str) -> float:
 
     NaN and infinity spellings (``nan``, ``inf``, ``infinity``, case-insensitive)
     are rejected with dedicated messages.
+
+    Values in the binary64 normal range return ``float``. Subnormal,
+    underflowing (``1e-400``) and overflowing (``1e400``) literals return
+    ``Decimal`` instead of raising ``underflow``/``overflow`` or losing
+    precision; only exponents beyond the Decimal range (``1e1000000000``)
+    still raise those errors. An all-zero mantissa is an exact zero.
     """
     if not isinstance(s, str):
         raise TypeError("number must be a string")
@@ -68,28 +111,28 @@ def parse_number(s: str) -> float:
 
     if _ASCII_NUMBER_RE.fullmatch(s):
         value = float(s)
+        if math.isnan(value):
+            raise CalculatorError("nan")
+        if math.isinf(value):
+            # Finite decimal literal too large for float (e.g. 1e400).
+            return _parse_decimal(s)
+        if value == 0.0:
+            if any(ch in "123456789" for ch in s.lower().split("e")[0]):
+                # Nonzero mantissa that underflowed float to zero.
+                return _parse_decimal(s)
+            return 0.0
+        if abs(value) >= _MIN_NORMAL:
+            return value
+        # Subnormal float: keep full precision as Decimal.
+        return _parse_decimal(s)
     elif NAN_INF_RE.fullmatch(s.lower()):
         # Preserve the dedicated NaN/infinity messages float() used to produce.
         value = float(s.lower())
+        if math.isnan(value):
+            raise CalculatorError("nan")
+        raise CalculatorError("infinity")
     else:
         raise CalculatorError("invalid_number", literal=s)
-
-    if math.isnan(value):
-        raise CalculatorError("nan")
-    if math.isinf(value):
-        raise CalculatorError(
-            "infinity" if NAN_INF_RE.fullmatch(s.lower()) else "overflow"
-        )
-
-    if value == 0.0 and any(ch in "123456789" for ch in s.lower().split("e")[0]):
-        raise CalculatorError("underflow")
-
-    # Normalise negative zero to 0.0 so the standalone API agrees with the
-    # expression-result formatting, which also shows negative zero as 0.
-    if value == 0.0:
-        value = 0.0
-
-    return value
 
 
 def _decimal_separator_hint(style: NumberStyle, language: str = "tr") -> str:

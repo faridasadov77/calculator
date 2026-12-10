@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Tiny and huge values now use a bounded-precision `Decimal` fallback when
+  binary64 floats would underflow to zero, become subnormal, or overflow. Normal
+  range operations remain floats, preserving established results such as
+  `0.1 + 0.2 == 0.30000000000000004`; the README no longer lists underflow as
+  a limitation.
 - **Breaking:** The CLI and Python expression APIs now default to decimal point
   instead of `auto`. Use `--number-style comma` or `style="comma"` for decimal
   commas; explicitly select `auto` to retain the previous ambiguity checks.

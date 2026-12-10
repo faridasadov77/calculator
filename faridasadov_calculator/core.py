@@ -2,14 +2,31 @@
 
 import math
 import operator
+import sys
 import unicodedata
 from dataclasses import dataclass, field
+from decimal import (
+    ROUND_CEILING,
+    ROUND_DOWN,
+    ROUND_FLOOR,
+    ROUND_HALF_EVEN,
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
+from decimal import (
+    DivisionByZero as DecimalDivisionByZero,
+)
+from decimal import (
+    Overflow as DecimalOverflow,
+)
 from enum import Enum
 from types import MappingProxyType
-from typing import Callable, Mapping, NoReturn
+from typing import Callable, Mapping, NoReturn, cast
 
 from .errors import AmbiguousNumberError, CalculatorError
 from .number import (
+    DECIMAL_CONTEXT,
     NAN_INF_RE,
     NumberStyle,
     check_literal_style,
@@ -44,7 +61,7 @@ class Token:
     """
 
     type: TokenType
-    value: str | float
+    value: str | float | Decimal
     position: int | None = field(default=None, compare=False)
 
 
@@ -63,10 +80,38 @@ _PRECEDENCE = {
 }
 
 
-def _checked(value: float) -> float:
-    """Reject results that overflowed to inf (e.g. 10 ** 308 * 10) or became NaN."""
+_MIN_NORMAL = sys.float_info.min
+
+
+def _is_normal_float(value: float) -> bool:
+    """True for floats that need no Decimal fallback (zero or normal range)."""
+    return value == 0.0 or abs(value) >= _MIN_NORMAL
+
+
+def _to_decimal(value: float | Decimal) -> Decimal:
+    """Convert a float operand to Decimal for mixed/extreme arithmetic."""
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
+
+
+def _checked(value: float | Decimal) -> float | Decimal:
+    """Reject results that overflowed to inf or became NaN."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CalculatorError("overflow")
+        return value
     if not math.isfinite(value):
         raise CalculatorError("overflow")
+    return value
+
+
+def _check_decimal_result(value: Decimal, *, nonzero_inputs: bool) -> Decimal:
+    """Reject Decimal results beyond the exponent range (absurd exponents only)."""
+    if not value.is_finite():
+        raise CalculatorError("overflow")
+    if value == 0 and nonzero_inputs:
+        raise CalculatorError("underflow")
     return value
 
 
@@ -82,10 +127,16 @@ def _relocate(
     return CalculatorError(error.code, position=position, **details)
 
 
-def _named_value(name: str, value: object, position: int | None = None) -> float:
+def _named_value(
+    name: str, value: object, position: int | None = None
+) -> float | Decimal:
     """Validate an external named value supplied via ``names`` (e.g. ``ans``)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         raise CalculatorError("invalid_name_value", name=name, position=position)
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CalculatorError("invalid_name_value", name=name, position=position)
+        return Decimal("0") if value == 0 else value
     try:
         number = float(value)
     except OverflowError:
@@ -94,35 +145,120 @@ def _named_value(name: str, value: object, position: int | None = None) -> float
         ) from None
     if not math.isfinite(number):
         raise CalculatorError("invalid_name_value", name=name, position=position)
-    return 0.0 if number == 0.0 else number
+    if number == 0.0:
+        return 0.0
+    if abs(number) < _MIN_NORMAL:
+        return Decimal(str(number))
+    return number
 
 
-def _multiply(a: float, b: float) -> float:
-    value = _checked(operator.mul(a, b))
-    if value == 0.0 and a != 0.0 and b != 0.0:
-        raise CalculatorError("underflow")
-    return value
+def _multiply(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    if isinstance(a, float) and isinstance(b, float):
+        value = float(operator.mul(a, b))
+        if value == 0.0 and a != 0.0 and b != 0.0:
+            # Nonzero inputs rounding all the way to zero: retry as Decimal.
+            with localcontext(DECIMAL_CONTEXT):
+                result = _to_decimal(a) * _to_decimal(b)
+            return _check_decimal_result(result, nonzero_inputs=True)
+        if math.isfinite(value) and _is_normal_float(value):
+            return value
+        # Subnormal or overflow to inf: retry as Decimal.
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a) * _to_decimal(b)
+        return _check_decimal_result(result, nonzero_inputs=(a != 0.0 and b != 0.0))
+    with localcontext(DECIMAL_CONTEXT):
+        result = _to_decimal(a) * _to_decimal(b)
+    return _check_decimal_result(result, nonzero_inputs=(a != 0 and b != 0))
 
 
-def _check_power(a: float, b: float) -> float:
-    """Raise ValueError if a ** b would overflow, underflow, be complex, or divide by zero.
+def _add(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    if isinstance(a, float) and isinstance(b, float):
+        value = float(operator.add(a, b))
+        if math.isfinite(value) and _is_normal_float(value):
+            return value
+        if math.isfinite(value):
+            with localcontext(DECIMAL_CONTEXT):
+                result = _to_decimal(a) + _to_decimal(b)
+            return _check_decimal_result(result, nonzero_inputs=False)
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a) + _to_decimal(b)
+        return _check_decimal_result(result, nonzero_inputs=False)
+    with localcontext(DECIMAL_CONTEXT):
+        result = _to_decimal(a) + _to_decimal(b)
+    return _check_decimal_result(result, nonzero_inputs=False)
 
-    Returns the validated result if successful.
+
+def _sub(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    if isinstance(a, float) and isinstance(b, float):
+        value = float(operator.sub(a, b))
+        if math.isfinite(value) and _is_normal_float(value):
+            return value
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a) - _to_decimal(b)
+        return _check_decimal_result(result, nonzero_inputs=False)
+    with localcontext(DECIMAL_CONTEXT):
+        result = _to_decimal(a) - _to_decimal(b)
+    return _check_decimal_result(result, nonzero_inputs=False)
+
+
+def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    """Raise ValueError if a ** b would overflow, be complex, or divide by zero.
+
+    Returns the validated result if successful. Float results that are
+    subnormal, underflow to zero, or overflow to inf are retried as Decimal,
+    so only absurd exponents beyond the Decimal range still raise.
     """
-    try:
-        result = a**b
-    except OverflowError:
-        raise CalculatorError("overflow") from None
-    except ZeroDivisionError:
-        raise CalculatorError("zero_power") from None
-    if isinstance(result, complex):
-        # ValueError (not TypeError) is deliberate: it keeps the calculator's
-        # whole error surface as one catchable family for the CLI loop.
-        raise CalculatorError("complex_power")  # noqa: TRY004
-    value = _checked(result)
-    if value == 0.0 and a != 0.0:
-        raise CalculatorError("underflow")
-    return value
+    if isinstance(a, float) and isinstance(b, float):
+        try:
+            result = a**b
+        except OverflowError:
+            with localcontext(DECIMAL_CONTEXT):
+                try:
+                    dec_result = _to_decimal(a) ** _to_decimal(b)
+                except DecimalOverflow:
+                    raise CalculatorError("overflow") from None
+                except InvalidOperation:
+                    raise CalculatorError("complex_power") from None
+            return _check_decimal_result(dec_result, nonzero_inputs=(a != 0.0))
+        except ZeroDivisionError:
+            raise CalculatorError("zero_power") from None
+        if isinstance(result, complex):
+            # ValueError (not TypeError) is deliberate: it keeps the calculator's
+            # whole error surface as one catchable family for the CLI loop.
+            raise CalculatorError("complex_power")  # noqa: TRY004
+        result = cast(float, result)
+        if result == 0.0 and a != 0.0:
+            with localcontext(DECIMAL_CONTEXT):
+                try:
+                    dec_result = _to_decimal(a) ** _to_decimal(b)
+                except DecimalOverflow:
+                    raise CalculatorError("overflow") from None
+                except InvalidOperation:
+                    raise CalculatorError("complex_power") from None
+            return _check_decimal_result(dec_result, nonzero_inputs=True)
+        if math.isfinite(result) and _is_normal_float(result):
+            return result
+        with localcontext(DECIMAL_CONTEXT):
+            try:
+                dec_result = _to_decimal(a) ** _to_decimal(b)
+            except DecimalOverflow:
+                raise CalculatorError("overflow") from None
+            except InvalidOperation:
+                raise CalculatorError("complex_power") from None
+        return _check_decimal_result(dec_result, nonzero_inputs=(a != 0.0))
+    # Decimal path (either operand is Decimal).
+    dec_a = _to_decimal(a)
+    dec_b = _to_decimal(b)
+    if dec_a == 0 and dec_b < 0:
+        raise CalculatorError("zero_power")
+    with localcontext(DECIMAL_CONTEXT):
+        try:
+            dec_result = dec_a**dec_b
+        except DecimalOverflow:
+            raise CalculatorError("overflow") from None
+        except InvalidOperation:
+            raise CalculatorError("complex_power") from None
+    return _check_decimal_result(dec_result, nonzero_inputs=(dec_a != 0))
 
 
 def _check_length(expr: str) -> None:
@@ -154,7 +290,7 @@ def tokenize(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float] | None = None,
+    names: Mapping[str, float | Decimal] | None = None,
 ) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).
 
@@ -449,35 +585,56 @@ def _validate_tokens(tokens: list[Token]) -> None:
         raise CalculatorError("missing_operand", position=tokens[-1].position)
 
 
-def _divide(a: float, b: float) -> float:
-    """Divide a by b, rejecting zero divisors, overflow and underflow to zero."""
+def _divide(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    """Divide a by b, rejecting zero divisors; extremes fall back to Decimal."""
     if b == 0:
         raise CalculatorError("division_zero")
-    value = _checked(a / b)
-    if value == 0.0 and a != 0.0:
-        raise CalculatorError("underflow")
-    return value
+    if isinstance(a, float) and isinstance(b, float):
+        value = a / b
+        if value == 0.0 and a != 0.0:
+            with localcontext(DECIMAL_CONTEXT):
+                result = _to_decimal(a) / _to_decimal(b)
+            return _check_decimal_result(result, nonzero_inputs=True)
+        if math.isfinite(value) and _is_normal_float(value):
+            return value
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a) / _to_decimal(b)
+        return _check_decimal_result(result, nonzero_inputs=(a != 0.0))
+    with localcontext(DECIMAL_CONTEXT):
+        result = _to_decimal(a) / _to_decimal(b)
+    return _check_decimal_result(result, nonzero_inputs=(a != 0))
 
 
-def _modulo(a: float, b: float) -> float:
+def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
     if b == 0:
         raise CalculatorError("division_zero")
-    return _checked(a % b)
+    if isinstance(a, float) and isinstance(b, float):
+        return _checked(a % b)
+    # Python-style remainder (sign of divisor) for Decimal, whose % is
+    # truncated remainder (sign of dividend).
+    with localcontext(DECIMAL_CONTEXT):
+        dec_a = _to_decimal(a)
+        dec_b = _to_decimal(b)
+        quotient = (dec_a / dec_b).to_integral_value(rounding=ROUND_FLOOR)
+        result = dec_a - quotient * dec_b
+    return _check_decimal_result(result, nonzero_inputs=False)
 
 
 # Operator dispatch table. Every result passes through _checked (or
 # _check_power) so overflow to inf and NaN surface as ValueError, the
 # single exception family the CLI loop catches. The public mappings are
 # read-only views so callers cannot accidentally alter process-wide behavior.
-_OPERATORS: dict[str, Callable[[float, float], float]] = {
-    "+": lambda a, b: _checked(operator.add(a, b)),
-    "-": lambda a, b: _checked(operator.sub(a, b)),
+_OPERATORS: dict[str, Callable[[float | Decimal, float | Decimal], float | Decimal]] = {
+    "+": _add,
+    "-": _sub,
     "*": _multiply,
     "/": _divide,
-    "%": lambda a, b: _modulo(a, b),
+    "%": _modulo,
     "**": _check_power,
 }
-OPERATORS: Mapping[str, Callable[[float, float], float]] = MappingProxyType(_OPERATORS)
+OPERATORS: Mapping[
+    str, Callable[[float | Decimal, float | Decimal], float | Decimal]
+] = MappingProxyType(_OPERATORS)
 
 # Python 3.11 added math.cbrt; keep Python 3.10 on the same real-valued cube
 # root with one Newton refinement step (intermediate x*x stays in float range
@@ -485,20 +642,78 @@ OPERATORS: Mapping[str, Callable[[float, float], float]] = MappingProxyType(_OPE
 _MATH_CBRT: Callable[[float], float] | None = getattr(math, "cbrt", None)
 
 
-def _check_angle(a: float) -> float:
-    """Reject angles whose float spacing is at least pi radians.
+def _check_angle(a: float | Decimal) -> float:
+    """Return the float angle for sin/cos/tan, rejecting meaningless precision.
 
-    Above that scale adjacent floats differ by pi or more, so even the
-    quadrant of the input is unknowable and sin/cos/tan would return
-    plausible-looking but meaningless digits (for example sin(1e20)).
+    Above 2**54 adjacent floats differ by pi or more, so even the quadrant
+    of the input is unknowable and sin/cos/tan would return plausible-looking
+    but meaningless digits (for example sin(1e20)). Decimal arguments are
+    checked against the same magnitude cutoff before float conversion.
     """
+    if isinstance(a, Decimal):
+        if abs(a) >= Decimal(2**54):
+            raise CalculatorError("trig_precision")
+        return float(a)
     if math.ulp(a) >= math.pi:
         raise CalculatorError("trig_precision")
     return a
 
 
-def _cbrt(a: float) -> float:
+def _sin(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        _check_angle(a)
+        if abs(a) < Decimal("1e-15"):
+            # Float conversion would underflow/lose precision; sin(x) ~ x.
+            with localcontext(DECIMAL_CONTEXT):
+                return a - (a**3) / Decimal(6)
+        value = math.sin(float(a))
+        return Decimal(str(value))
+    value = math.sin(_check_angle(a))
+    return value
+
+
+def _cos(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        _check_angle(a)
+        if abs(a) < Decimal("1e-15"):
+            with localcontext(DECIMAL_CONTEXT):
+                return Decimal(1) - (a**2) / Decimal(2)
+        value = math.cos(float(a))
+        return Decimal(str(value))
+    value = math.cos(_check_angle(a))
+    return value
+
+
+def _tan(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        _check_angle(a)
+        if abs(a) < Decimal("1e-15"):
+            with localcontext(DECIMAL_CONTEXT):
+                return a + (a**3) / Decimal(3)
+        value = math.tan(float(a))
+        return Decimal(str(value))
+    value = math.tan(_check_angle(a))
+    return value
+
+
+def _sqrt(a: float | Decimal) -> float | Decimal:
+    if a < 0:
+        return _raise_sqrt_negative()
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.sqrt()
+    return math.sqrt(a)
+
+
+def _cbrt(a: float | Decimal) -> float | Decimal:
     """Real cube root, defined for negative arguments too: cbrt(-8) == -2."""
+    if isinstance(a, Decimal):
+        if a == 0:
+            return Decimal("0")
+        with localcontext(DECIMAL_CONTEXT):
+            third = Decimal(1) / Decimal(3)
+            root = abs(a) ** third
+        return root.copy_negate() if a < 0 else root
     if _MATH_CBRT is not None:
         return _MATH_CBRT(a)
     if a == 0.0:
@@ -509,37 +724,133 @@ def _cbrt(a: float) -> float:
     return math.copysign(root, a)
 
 
-def _exp(a: float) -> float:
-    value = math.exp(a)
-    if value == 0.0:
-        raise CalculatorError("underflow")
-    return value
+def _log(a: float | Decimal) -> float | Decimal:
+    if a <= 0:
+        return _raise_log_negative()
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.log10()
+    return math.log10(a)
 
 
-_FUNCTIONS: dict[str, Callable[[float], float]] = {
-    "sqrt": lambda a: math.sqrt(a) if a >= 0 else _raise_sqrt_negative(),
-    "cbrt": _cbrt,
-    "sin": lambda a: math.sin(_check_angle(a)),
-    "cos": lambda a: math.cos(_check_angle(a)),
-    "tan": lambda a: math.tan(_check_angle(a)),
-    "log": lambda a: math.log10(a) if a > 0 else _raise_log_negative(),
-    "log2": lambda a: math.log2(a) if a > 0 else _raise_log_negative(),
-    "ln": lambda a: math.log(a) if a > 0 else _raise_ln_negative(),
-    "abs": abs,
+def _log2(a: float | Decimal) -> float | Decimal:
+    if a <= 0:
+        return _raise_log_negative()
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.ln() / Decimal(2).ln()
+    return math.log2(a)
+
+
+def _ln(a: float | Decimal) -> float | Decimal:
+    if a <= 0:
+        return _raise_ln_negative()
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.ln()
+    return math.log(a)
+
+
+def _asin(a: float | Decimal) -> float | Decimal:
     # asin/acos are guarded explicitly instead of relying on the message of
     # the ValueError raised by ``math``: that message changed in CPython 3.14
     # ("math domain error" -> "expected a number in range from -1 up to 1,
     # got ..."), and a library-private English string must never reach users.
-    "asin": lambda a: math.asin(a) if -1 <= a <= 1 else _raise_domain_error(),
-    "acos": lambda a: math.acos(a) if -1 <= a <= 1 else _raise_domain_error(),
-    "atan": math.atan,
+    if not -1 <= a <= 1:
+        return _raise_domain_error()
+    value = math.asin(float(a))
+    return Decimal(str(value)) if isinstance(a, Decimal) else value
+
+
+def _acos(a: float | Decimal) -> float | Decimal:
+    if not -1 <= a <= 1:
+        return _raise_domain_error()
+    value = math.acos(float(a))
+    return Decimal(str(value)) if isinstance(a, Decimal) else value
+
+
+def _atan(a: float | Decimal) -> float | Decimal:
+    value = math.atan(float(a))
+    return Decimal(str(value)) if isinstance(a, Decimal) else value
+
+
+def _exp(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            result = a.exp()
+        return _check_decimal_result(result, nonzero_inputs=True)
+    try:
+        value = math.exp(a)
+    except OverflowError:
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a).exp()
+        return _check_decimal_result(result, nonzero_inputs=True)
+    if value == 0.0:
+        # exp never returns an exact zero; this is underflow to zero.
+        with localcontext(DECIMAL_CONTEXT):
+            result = _to_decimal(a).exp()
+        return _check_decimal_result(result, nonzero_inputs=True)
+    if math.isfinite(value) and _is_normal_float(value):
+        return value
+    with localcontext(DECIMAL_CONTEXT):
+        result = _to_decimal(a).exp()
+    return _check_decimal_result(result, nonzero_inputs=True)
+
+
+def _floor(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.to_integral_value(rounding=ROUND_FLOOR)
+    return float(math.floor(a))
+
+
+def _ceil(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.to_integral_value(rounding=ROUND_CEILING)
+    return float(math.ceil(a))
+
+
+def _round(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.to_integral_value(rounding=ROUND_HALF_EVEN)
+    return float(round(a))
+
+
+def _trunc(a: float | Decimal) -> float | Decimal:
+    if isinstance(a, Decimal):
+        with localcontext(DECIMAL_CONTEXT):
+            return a.to_integral_value(rounding=ROUND_DOWN)
+    return float(math.trunc(a))
+
+
+def _abs(a: float | Decimal) -> float | Decimal:
+    return cast(float | Decimal, abs(a))
+
+
+_FUNCTIONS: dict[str, Callable[[float | Decimal], float | Decimal]] = {
+    "sqrt": _sqrt,
+    "cbrt": _cbrt,
+    "sin": _sin,
+    "cos": _cos,
+    "tan": _tan,
+    "log": _log,
+    "log2": _log2,
+    "ln": _ln,
+    "abs": _abs,
+    "asin": _asin,
+    "acos": _acos,
+    "atan": _atan,
     "exp": _exp,
-    "floor": lambda a: float(math.floor(a)),
-    "ceil": lambda a: float(math.ceil(a)),
-    "round": lambda a: float(round(a)),
-    "trunc": lambda a: float(math.trunc(a)),
+    "floor": _floor,
+    "ceil": _ceil,
+    "round": _round,
+    "trunc": _trunc,
 }
-FUNCTIONS: Mapping[str, Callable[[float], float]] = MappingProxyType(_FUNCTIONS)
+FUNCTIONS: Mapping[str, Callable[[float | Decimal], float | Decimal]] = (
+    MappingProxyType(_FUNCTIONS)
+)
 
 
 # The helpers below never return: they exist so a function can be used as an
@@ -561,8 +872,12 @@ def _raise_domain_error() -> NoReturn:
     raise CalculatorError("domain")
 
 
-def _number_token_value(value: object, position: int | None) -> float:
+def _number_token_value(value: object, position: int | None) -> float | Decimal:
     """Validate a NUMBER token from a hand-built token list like eval_rpn does."""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CalculatorError("invalid_expression", position=position)
+        return Decimal("0") if value == 0 else value
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise CalculatorError("invalid_expression", position=position)  # noqa: TRY004
     try:
@@ -575,8 +890,8 @@ def _number_token_value(value: object, position: int | None) -> float:
 
 
 def to_rpn(
-    tokens: list[Token], *, names: Mapping[str, float] | None = None
-) -> list[str | float]:
+    tokens: list[Token], *, names: Mapping[str, float | Decimal] | None = None
+) -> list[str | float | Decimal]:
     """Convert tokens to Reverse Polish Notation using Shunting Yard algorithm.
 
     Hand-built token lists are checked too: unknown operators or functions,
@@ -584,7 +899,7 @@ def to_rpn(
     '(' fail here instead of silently taking precedence 0 or reaching RPN.
     Parenthesis and unary tokens are interpreted by their ``TokenType``.
     """
-    output: list[str | float] = []
+    output: list[str | float | Decimal] = []
     operators: list[str] = []
 
     for i, token in enumerate(tokens):
@@ -659,8 +974,33 @@ def to_rpn(
     return output
 
 
-def _display_trig(name: str, argument: float, value: float) -> float:
+def _display_trig(
+    name: str, argument: float | Decimal, value: float | Decimal
+) -> float | Decimal:
     """Apply exact-root zeros and tangent poles for display-mode evaluation."""
+    if isinstance(argument, Decimal):
+        # Decimal arguments (extremes beyond float range) snap against the
+        # Decimal spelling of pi; tiny/huge values never match a multiple.
+        with localcontext(DECIMAL_CONTEXT):
+            dec_pi = Decimal(str(math.pi))
+            dec_half_pi = dec_pi / Decimal(2)
+            dec_half_turns = int((argument / dec_half_pi).to_integral_value())
+            if (
+                name == "tan"
+                and abs(dec_half_turns) <= MAX_EXACT_TRIG_MULTIPLE
+                and dec_half_turns % 2 == 1
+                and argument == dec_half_turns * dec_half_pi
+            ):
+                raise CalculatorError("tan_pole")
+            dec_unit = dec_half_pi if name == "cos" else dec_pi
+            dec_multiple = int((argument / dec_unit).to_integral_value())
+            if (
+                abs(dec_multiple) <= MAX_EXACT_TRIG_MULTIPLE
+                and argument == dec_multiple * dec_unit
+                and (name != "cos" or dec_multiple % 2)
+            ):
+                return Decimal("0")
+        return value
     half_pi = math.pi / 2
     half_turns = round(argument / half_pi)
     if (
@@ -681,17 +1021,24 @@ def _display_trig(name: str, argument: float, value: float) -> float:
     return value
 
 
-def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
+def eval_rpn(
+    rpn: list[str | float | Decimal], *, display_roots: bool = False
+) -> float | Decimal:
     """Evaluate Reverse Polish Notation expression.
 
-    ``int`` operands are accepted alongside ``float`` (``bool`` is not):
-    the tokenizer only emits ``float``, but hand-built RPN lists in tests
-    and embedders commonly use ``int`` literals such as ``[2, 3, "+"]``.
+    ``int`` and ``Decimal`` operands are accepted alongside ``float``
+    (``bool`` is not): the tokenizer only emits ``float``/``Decimal``, but
+    hand-built RPN lists in tests and embedders commonly use ``int``
+    literals such as ``[2, 3, "+"]``.
     """
-    stack: list[float] = []
+    stack: list[float | Decimal] = []
 
     for token in rpn:
-        if isinstance(token, (int, float)) and not isinstance(token, bool):
+        if isinstance(token, Decimal):
+            if not token.is_finite():
+                raise CalculatorError("invalid_expression")
+            stack.append(Decimal("0") if token == 0 else token)
+        elif isinstance(token, (int, float)) and not isinstance(token, bool):
             try:
                 number = float(token)
             except OverflowError:
@@ -706,7 +1053,14 @@ def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
             if len(stack) < 1:
                 raise CalculatorError("invalid_expression")
             a = stack.pop()
-            stack.append(_checked(-a if token == "u-" else a))
+            unary_value = (
+                a.copy_negate()
+                if token == "u-" and isinstance(a, Decimal)
+                else -a
+                if token == "u-"
+                else a
+            )
+            stack.append(_checked(unary_value))
         elif token in FUNCTIONS:
             # Functions - one operand
             if len(stack) < 1:
@@ -717,6 +1071,12 @@ def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
                 if display_roots and token in _TRIG_NAMES:
                     value = _display_trig(token, a, value)
                 stack.append(value)
+            except DecimalOverflow:
+                raise CalculatorError("overflow") from None
+            except DecimalDivisionByZero:
+                raise CalculatorError("division_zero") from None
+            except InvalidOperation:
+                raise CalculatorError("domain") from None
             except OverflowError:
                 raise CalculatorError("overflow") from None
             except CalculatorError:
@@ -729,7 +1089,14 @@ def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
                 raise CalculatorError("invalid_expression")
             b = stack.pop()
             a = stack.pop()
-            stack.append(OPERATORS[token](a, b))
+            try:
+                stack.append(OPERATORS[token](a, b))
+            except DecimalOverflow:
+                raise CalculatorError("overflow") from None
+            except DecimalDivisionByZero:
+                raise CalculatorError("division_zero") from None
+            except InvalidOperation:
+                raise CalculatorError("domain") from None
         else:
             raise CalculatorError("invalid_expression")
 
@@ -738,7 +1105,10 @@ def eval_rpn(rpn: list[str | float], *, display_roots: bool = False) -> float:
 
     # Match parse_number() and display formatting: signed zero is normalized
     # at the public evaluation boundary so equivalent zero inputs agree.
-    return 0.0 if stack[0] == 0.0 else stack[0]
+    result = stack[0]
+    if result == 0:
+        return Decimal("0") if isinstance(result, Decimal) else 0.0
+    return result
 
 
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
@@ -767,8 +1137,8 @@ def evaluate_expression(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float] | None = None,
-) -> float:
+    names: Mapping[str, float | Decimal] | None = None,
+) -> float | Decimal:
     """Evaluate a full mathematical expression with operator precedence.
 
     Supports:
@@ -806,8 +1176,8 @@ def _parse_expression(
     expr: str,
     style: NumberStyle | str,
     *,
-    names: Mapping[str, float] | None = None,
-) -> list[str | float]:
+    names: Mapping[str, float | Decimal] | None = None,
+) -> list[str | float | Decimal]:
     """Build validated RPN once, shared by raw and display evaluation."""
     # Check the length limit first: it includes whitespace, so an oversized
     # whitespace-only expression is "too long", not "empty".
@@ -819,7 +1189,9 @@ def _parse_expression(
     return to_rpn(tokens, names=names)
 
 
-def _eval_display_rpn(rpn: list[str | float], raw_result: float | None = None) -> float:
+def _eval_display_rpn(
+    rpn: list[str | float | Decimal], raw_result: float | Decimal | None = None
+) -> float | Decimal:
     """Evaluate validated RPN under the CLI display convention.
 
     Expressions without sin/cos/tan need only one raw evaluation. When raw
@@ -852,10 +1224,10 @@ def _eval_display_rpn(rpn: list[str | float], raw_result: float | None = None) -
 def evaluate_display(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
-    result: float | None = None,
+    result: float | Decimal | None = None,
     *,
-    names: Mapping[str, float] | None = None,
-) -> float:
+    names: Mapping[str, float | Decimal] | None = None,
+) -> float | Decimal:
     """Evaluate with the CLI's exact-root convention, parsing once.
 
     ``result`` is an optional raw result retained for compatibility. It is
@@ -868,7 +1240,7 @@ def evaluate_for_display(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float] | None = None,
-) -> float:
+    names: Mapping[str, float | Decimal] | None = None,
+) -> float | Decimal:
     """Apply the CLI convention while parsing only once and retaining raw errors."""
     return _eval_display_rpn(_parse_expression(expr, style, names=names))

@@ -4,6 +4,7 @@ import io
 import math
 import re
 import runpy
+from decimal import Decimal
 from pathlib import Path
 from typing import cast
 
@@ -110,9 +111,18 @@ class TestParseNumber:
 
     def test_overflow_and_underflow_messages_preserved(self) -> None:
         with pytest.raises(ValueError, match="taşma"):
-            parse_number("1e400")
+            parse_number("1e1000000000")
         with pytest.raises(ValueError, match="alt taşma"):
-            parse_number("1e-400")
+            parse_number("1e-1000000000")
+        # Decimal also imposes a hard exponent-field limit; convert those
+        # errors into the calculator's stable error family too.
+        for literal, code in (
+            ("1e999999999999999999999999", "overflow"),
+            ("1e-999999999999999999999999", "underflow"),
+        ):
+            with pytest.raises(CalculatorError) as error:
+                parse_number(literal)
+            assert error.value.code == code
         # ...but an all-zero mantissa is an exact zero, not underflow.
         assert parse_number("0e-400") == 0.0
 
@@ -335,9 +345,9 @@ class TestEvaluateExpression:
             evaluate_expression("inf + 3")
         with pytest.raises(ValueError, match="Sonsuz"):
             evaluate_expression("INFINITY - 1")
-        # A literal too large for a float overflows to inf and is rejected
+        # A literal beyond the Decimal range is rejected as overflow.
         with pytest.raises(ValueError, match="taşma"):
-            evaluate_expression("1" + "0" * 400)
+            evaluate_expression("1e1000000000")
 
     def test_divide_or_modulo_by_zero_is_localized_correctly(self) -> None:
         for expression in ("5 / 0", "5 % 0"):
@@ -516,9 +526,9 @@ class TestEvaluateExpression:
 
     def test_overflow_raises_value_error(self) -> None:
         with pytest.raises(ValueError, match="çok büyük"):
-            evaluate_expression("10 ** 1000")
+            evaluate_expression("10 ** 1000000000")
         with pytest.raises(ValueError, match="çok büyük"):
-            evaluate_expression("10 ** 308 * 10")
+            evaluate_expression("1e1000000000")
 
     def test_zero_to_negative_power(self) -> None:
         with pytest.raises(ValueError, match="Sıfır negatif"):
@@ -646,15 +656,22 @@ class TestEntryPoint:
         assert "Güle güle!" in output
 
 
-@pytest.mark.parametrize("src", ["1e-400", "-1e-400", "1 / 1e-400", "0.0001e-400"])
-def test_nonzero_literal_underflow_is_rejected(src: str) -> None:
-    with pytest.raises(ValueError, match="alt taşma"):
-        evaluate_expression(src)
+@pytest.mark.parametrize(
+    ("src", "expected"),
+    [
+        ("1e-400", Decimal("1e-400")),
+        ("-1e-400", Decimal("-1e-400")),
+        ("1 / 1e-400", Decimal("1e400")),
+        ("0.0001e-400", Decimal("1e-404")),
+    ],
+)
+def test_nonzero_tiny_values_are_preserved(src: str, expected: Decimal) -> None:
+    assert evaluate_expression(src) == expected
 
 
 def test_zero_and_subnormal_literals_are_allowed() -> None:
     assert evaluate_expression("0e-400") == 0
-    assert evaluate_expression("5e-324") > 0
+    assert evaluate_expression("5e-324") == Decimal("5e-324")
 
 
 def test_malformed_decimal_reports_original_input() -> None:

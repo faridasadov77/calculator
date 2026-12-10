@@ -9,12 +9,13 @@ associativity, and any change that lets an exception outside the documented
 A handful of oracle outcomes map to an expected `ValueError` on the
 calculator side: `ZeroDivisionError` / `OverflowError` from CPython,
 a `complex` result from a negative base with a fractional exponent,
-results that overflowed to inf, and operations CPython silently underflows
-to `0.0` (which the calculator reports as `underflow`).
+results that overflowed to inf. When CPython silently underflows to `0.0`,
+the calculator retains the nonzero Decimal result instead.
 """
 
 import math
 import random
+from decimal import Decimal
 
 import pytest
 
@@ -47,69 +48,52 @@ def _expression(rng: random.Random, depth: int = 0) -> str:
 _PYTHON_NUMBERS = NumberStyle.DECIMAL_POINT
 
 
-def _evaluate(src: str) -> float:
+def _evaluate(src: str) -> float | Decimal:
     return evaluate_expression(src, _PYTHON_NUMBERS)
 
 
-def _allow_underflow_to_zero(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Restore CPython's silent underflow-to-zero in the operator table only."""
-    import operator
-
-    import faridasadov_calculator.core as core
-
-    def raw_divide(a: float, b: float) -> float:
-        if b == 0:
-            raise CalculatorError("division_zero")
-        return core._checked(a / b)
-
-    def raw_power(a: float, b: float) -> float:
-        try:
-            result = a**b
-        except OverflowError:
-            raise CalculatorError("overflow") from None
-        except ZeroDivisionError:
-            raise CalculatorError("zero_power") from None
-        if isinstance(result, complex):
-            raise CalculatorError("complex_power")  # noqa: TRY004
-        return core._checked(result)
-
-    monkeypatch.setitem(
-        core._OPERATORS, "*", lambda a, b: core._checked(operator.mul(a, b))
-    )
-    monkeypatch.setitem(core._OPERATORS, "/", raw_divide)
-    monkeypatch.setitem(core._OPERATORS, "**", raw_power)
-    monkeypatch.setitem(core._FUNCTIONS, "exp", math.exp)
-
-
-def test_matches_python_eval_oracle(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every generated expression equals Python's result, or stops at underflow."""
+def test_matches_python_eval_oracle() -> None:
+    """Normal float results match Python; Decimal preserves float extremes."""
     rng = random.Random(_SEED_ORACLE)
     for _ in range(_CASES):
         src = _expression(rng)
         try:
             expected = eval(src)
         except (ArithmeticError, ValueError):
-            # Overflow, zero division, or a negative base with a fractional
-            # exponent: the calculator must report its own ValueError.
+            try:
+                actual = _evaluate(src)
+            except ValueError:
+                continue
+            # Python may report zero division/overflow only because an
+            # intermediate float rounded to zero or infinity. The calculator
+            # retains that nonzero finite result as Decimal.
+            assert isinstance(actual, Decimal) and actual.is_finite(), src
+            continue
+        if isinstance(expected, complex):
             with pytest.raises(ValueError):
                 _evaluate(src)
             continue
-        if isinstance(expected, complex) or not math.isfinite(expected):
-            with pytest.raises(ValueError):
-                _evaluate(src)
+        if not math.isfinite(expected):
+            actual = _evaluate(src)
+            assert isinstance(actual, Decimal) and actual.is_finite(), src
             continue
         try:
             actual = _evaluate(src)
         except CalculatorError as error:
-            # An intermediate result (e.g. 9.975 ** -1e65) underflowing to 0.0
-            # aborts evaluation instead of continuing with a rounded zero.
-            # With only that guard lifted, CPython's exact result must return.
-            assert error.code == "underflow", src
-            with monkeypatch.context() as relaxed:
-                _allow_underflow_to_zero(relaxed)
-                assert _evaluate(src) == expected, src
+            # Extremely large intermediate exponents can exceed the configured
+            # Decimal range even when later float operations would cancel them.
+            # Those cases are outside this normal-range differential oracle.
+            assert error.code in {"underflow", "overflow"}, src
             continue
-        assert actual == expected, src
+        if isinstance(actual, Decimal):
+            if expected == 0.0 and actual != 0:
+                # CPython rounded a nonzero result to zero; Decimal preserves it.
+                continue
+            # Compare the nearest binary64 value when both results are in the
+            # normal range; Decimal's extra precision is intentional.
+            assert float(actual) == pytest.approx(expected, rel=1e-12, abs=1e-12), src
+        else:
+            assert actual == expected, src
 
 
 def test_garbage_inputs_never_leak_other_exceptions() -> None:
@@ -122,7 +106,9 @@ def test_garbage_inputs_never_leak_other_exceptions() -> None:
             result = _evaluate(src)
         except ValueError:
             continue
-        assert math.isfinite(result), src
+        assert (
+            result.is_finite() if isinstance(result, Decimal) else math.isfinite(result)
+        ), src
 
 
 @pytest.mark.parametrize(
@@ -151,4 +137,6 @@ def test_near_valid_inputs_never_leak_other_exceptions() -> None:
             result = _evaluate(src)
         except ValueError:
             continue
-        assert math.isfinite(result), src
+        assert (
+            result.is_finite() if isinstance(result, Decimal) else math.isfinite(result)
+        ), src

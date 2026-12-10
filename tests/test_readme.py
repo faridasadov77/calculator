@@ -6,6 +6,7 @@ direction — fails here. Prose claims that have no table are pinned by hand
 below, each with a pointer to the sentence it locks down.
 """
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -209,11 +210,10 @@ def test_number_format_matrix_separator_columns(row: list[str]) -> None:
                 raise AssertionError(f"unparseable separator cell {description!r}")
 
 
-def test_floating_point_underflow_to_zero_is_reported() -> None:
-    """'Known limitations': nonzero results that round to zero raise underflow."""
-    with pytest.raises(ValueError, match="alt taşma"):
-        evaluate_expression("1e-300 * 1e-300")
+def test_tiny_results_are_preserved_without_changing_normal_float_behavior() -> None:
+    assert evaluate_expression("1e-300 * 1e-300") == Decimal("1e-600")
     assert evaluate_expression("0 * 1e-300") == 0.0
+    assert evaluate_expression("0.1 + 0.2") == 0.30000000000000004
 
 
 @pytest.mark.parametrize(("src", "expected"), [("+5", 5), ("5 + +3", 8)])

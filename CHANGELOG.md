@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added opt-in `max_operations` budgeting for Python expression evaluation, with
+  a structured `resource_limit` error.
+- Replaced timing-based Ctrl-C test delay with subprocess output synchronization.
+- Expanded Windows/macOS CI and added resource, performance smoke, and
+  property-based test coverage.
+- Added contributor setup, API integration examples, and migration guidance.
+
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

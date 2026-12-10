@@ -8,10 +8,10 @@ the helpers that decide what gets printed.
 import errno
 import io
 import os
+import selectors
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -166,7 +166,7 @@ def test_keyboard_interrupt_exits_without_traceback(mode: str) -> None:
     """Ctrl-C while waiting for input is a normal exit, not a crash."""
     args = ["--language", "en"] + (["-"] if mode == "batch" else [])
     process = subprocess.Popen(
-        [sys.executable, "-m", "faridasadov_calculator", *args],
+        [sys.executable, "-u", "-m", "faridasadov_calculator", *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -174,7 +174,10 @@ def test_keyboard_interrupt_exits_without_traceback(mode: str) -> None:
     assert process.stdin is not None
     process.stdin.write(b"1+1\n")
     process.stdin.flush()
-    time.sleep(0.3)
+    assert process.stdout is not None
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        assert selector.select(timeout=15), "calculator did not reach its input prompt"
     process.send_signal(signal.SIGINT)
     _, stderr = process.communicate(timeout=30)
     if mode == "interactive":

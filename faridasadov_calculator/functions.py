@@ -426,7 +426,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                 # For modest gaps build the integer directly.
                 DIRECT_THRESHOLD = 10000
                 if exp_diff <= DIRECT_THRESHOLD:
-                    pow10 = 10 ** exp_diff
+                    pow10 = 10**exp_diff
                     b_prime = coeff_b * pow10
                     r_prime = coeff_a % b_prime
                     if r_prime == 0:
@@ -451,11 +451,13 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                     try:
                         # cap at 20000 digits for the attempt
                         if exp_diff <= 20000:
-                            pow10 = 10 ** exp_diff
+                            pow10 = 10**exp_diff
                             b_prime = coeff_b * pow10
                             r_prime = coeff_a + b_prime
                             if r_prime == 0:
-                                return _check_decimal_result(Decimal(0), nonzero_inputs=False)
+                                return _check_decimal_result(
+                                    Decimal(0), nonzero_inputs=False
+                                )
                             result = _int_to_decimal(r_prime, exp_a)
                             return _check_decimal_result(result, nonzero_inputs=False)
                     except MemoryError:
@@ -474,7 +476,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                     return _check_decimal_result(result, nonzero_inputs=False)
                 # Fallback: gap large but |A| >= |B| is impossible for
                 # exp_diff > DIRECT_THRESHOLD, but handle by widening.
-                pow10 = 10 ** exp_diff
+                pow10 = 10**exp_diff
                 b_prime = coeff_b * pow10
                 r_prime = coeff_a % b_prime
                 if r_prime == 0:
@@ -498,7 +500,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             if adj_a >= adj_b:
                 q_digits = adj_a - adj_b + 2
                 # coefficient ratio can add one more digit
-                q_digits += len(str(abs(coeff_b))) if 'coeff_b' in locals() else 2
+                q_digits += len(str(abs(coeff_b))) if "coeff_b" in locals() else 2
                 need = max(ctx.prec, q_digits + 10)
                 # Cap to avoid absurd allocation; MAX_DECIMAL_PRECISION is 1000
                 # and the Decimal range itself is far larger, but a quotient

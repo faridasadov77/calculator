@@ -32,7 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the offending byte (`0xff`) and its line where applicable.
 - `tests/test_cli_robustness.py` covering option-shaped expression arguments,
   narrow output encodings, broken pipes, Ctrl-C, wide-character carets and
-  batch file encoding.
+  batch file encoding. Platform-specific and rare stream-failure paths are now
+  simulated in-process, bringing statement and branch coverage to 100% without
+  `# pragma: no cover` exclusions.
 - `--raw` selects API-compatible floating-point semantics in all CLI modes,
   while keeping the existing exact-root display behavior as the default.
 - A 100,000-character expression limit with localized diagnostics protects the

@@ -3,6 +3,7 @@
 import math
 import re
 import sys
+import unicodedata
 from decimal import Context, Decimal, InvalidOperation
 from enum import Enum
 
@@ -16,7 +17,34 @@ from .errors import AmbiguousNumberError, CalculatorError
 # a 10-digit exponent to exceed it), so underflow/overflow now only occur
 # for absurd exponents such as 1e1000000000.
 DECIMAL_CONTEXT = Context(prec=50, Emax=999999999, Emin=-999999999)
+MIN_DECIMAL_PRECISION = 2
+MAX_DECIMAL_PRECISION = 1000
 _MIN_NORMAL = sys.float_info.min
+
+
+def validate_precision(precision: int | None) -> int | None:
+    """Validate an optional significant-digit precision for Decimal mode."""
+    if precision is None:
+        return None
+    if (
+        isinstance(precision, bool)
+        or not isinstance(precision, int)
+        or not MIN_DECIMAL_PRECISION <= precision <= MAX_DECIMAL_PRECISION
+    ):
+        raise CalculatorError(
+            "precision_range",
+            minimum=MIN_DECIMAL_PRECISION,
+            maximum=MAX_DECIMAL_PRECISION,
+        )
+    return precision
+
+
+def _normalize_decimal_digits(value: str) -> str:
+    """Map Unicode decimal digits (category Nd) to ASCII, preserving length."""
+    return "".join(
+        str(unicodedata.decimal(ch)) if ch.isdecimal() else ch for ch in value
+    )
+
 
 # The only numeric literal grammar the calculator accepts: an optional sign,
 # ASCII digits with at most one dot, and an optional exponent. float() on its
@@ -82,52 +110,51 @@ def _parse_decimal(s: str) -> Decimal:
     return value
 
 
-def parse_number(s: str) -> float | Decimal:
-    """Parse a string to float or Decimal with validation.
+def parse_number(s: str, *, precision: int | None = None) -> float | Decimal:
+    """Parse a decimal literal as a float, or as Decimal at ``precision``.
 
-    Accepts the calculator's ASCII number grammar — an optional leading sign,
-    ASCII digits with at most one dot, and an optional exponent (``5``,
-    ``-2.5``, ``.5``, ``5.``, ``1e5``, ``2.5e-3``) — plus surrounding
-    whitespace. Everything ``float()`` would take on top of that, such as
-    underscores as digit separators (``1_000``) and non-ASCII digits
-    (``١٢``), is rejected with the same ``ValueError`` as any other invalid
-    format. The expression tokenizer never passes a sign — unary minus is a
-    separate token — so the sign here is a convenience of the standalone API.
+    The grammar accepts a leading sign, Unicode decimal digits (including the
+    usual ASCII digits), at most one dot, an optional exponent, and surrounding
+    whitespace. Unicode digits are normalized one-for-one to ASCII, so source
+    offsets remain stable. Underscores, superscript digits and other numeric
+    symbols are rejected. The expression tokenizer represents unary signs as
+    separate tokens; a sign is mainly useful to standalone callers.
 
-    NaN and infinity spellings (``nan``, ``inf``, ``infinity``, case-insensitive)
-    are rejected with dedicated messages.
-
-    Values in the binary64 normal range return ``float``. Subnormal,
-    underflowing (``1e-400``) and overflowing (``1e400``) literals return
-    ``Decimal`` instead of raising ``underflow``/``overflow`` or losing
-    precision; only exponents beyond the Decimal range (``1e1000000000``)
-    still raise those errors. An all-zero mantissa is an exact zero.
+    NaN and infinity spellings are rejected with dedicated messages. By
+    default, normal binary64 values remain floats and values outside its normal
+    range use the bounded Decimal fallback. Supplying ``precision`` selects
+    Decimal evaluation for every literal; it must be between 2 and 1000
+    significant digits. Exponents beyond the Decimal range still raise.
     """
     if not isinstance(s, str):
         raise TypeError("number must be a string")
+    precision = validate_precision(precision)
     s = s.strip()
     if not s:
         raise CalculatorError("empty_number")
+    normalized = _normalize_decimal_digits(s)
 
-    if _ASCII_NUMBER_RE.fullmatch(s):
-        value = float(s)
+    if _ASCII_NUMBER_RE.fullmatch(normalized):
+        if precision is not None:
+            return _parse_decimal(normalized)
+        value = float(normalized)
         if math.isnan(value):
             raise CalculatorError("nan")
         if math.isinf(value):
             # Finite decimal literal too large for float (e.g. 1e400).
-            return _parse_decimal(s)
+            return _parse_decimal(normalized)
         if value == 0.0:
-            if any(ch in "123456789" for ch in s.lower().split("e")[0]):
+            if any(ch in "123456789" for ch in normalized.lower().split("e")[0]):
                 # Nonzero mantissa that underflowed float to zero.
-                return _parse_decimal(s)
+                return _parse_decimal(normalized)
             return 0.0
         if abs(value) >= _MIN_NORMAL:
             return value
         # Subnormal float: keep full precision as Decimal.
-        return _parse_decimal(s)
-    elif NAN_INF_RE.fullmatch(s.lower()):
+        return _parse_decimal(normalized)
+    elif NAN_INF_RE.fullmatch(normalized.lower()):
         # Preserve the dedicated NaN/infinity messages float() used to produce.
-        value = float(s.lower())
+        value = float(normalized.lower())
         if math.isnan(value):
             raise CalculatorError("nan")
         raise CalculatorError("infinity")

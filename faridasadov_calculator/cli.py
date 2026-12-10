@@ -4,6 +4,7 @@ import argparse
 import builtins
 import contextlib
 import errno
+import json
 import os
 import re
 import sys
@@ -17,12 +18,14 @@ from .core import (
     CONSTANTS,
     FUNCTIONS,
     MAX_EXPRESSION_LENGTH,
+    AngleUnit,
+    CalculatorSession,
     evaluate_display,
     evaluate_expression,
     evaluate_for_display,
 )
 from .errors import CalculatorError
-from .number import NAN_INF_RE, NumberStyle, coerce_style
+from .number import NAN_INF_RE, NumberStyle, coerce_style, validate_precision
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
@@ -247,9 +250,33 @@ def _build_parser(
     parser.add_argument(
         "--raw",
         action="store_true",
-        help="use raw floating-point semantics (no exact-root adjustment)"
+        help="use raw numerical semantics (no exact-root adjustment)"
         if english
-        else "ham kayan nokta hesabı kullan (tam kök düzeltmesi yok)",
+        else "ham sayısal hesabı kullan (tam kök düzeltmesi yok)",
+    )
+    parser.add_argument(
+        "--angle-unit",
+        choices=tuple(unit.value for unit in AngleUnit),
+        default=AngleUnit.RADIANS.value,
+        metavar="{radians,degrees}",
+        help="angle unit for trigonometric functions (default: radians)"
+        if english
+        else "trigonometri fonksiyonlarının açı birimi (varsayılan: radians)",
+    )
+    parser.add_argument(
+        "--precision",
+        type=int,
+        metavar="DIGITS",
+        help="use Decimal arithmetic at 2..1000 significant digits"
+        if english
+        else "2..1000 anlamlı basamakta Decimal hesabı kullan",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="write JSON records (JSON Lines in batch/stream mode)"
+        if english
+        else "JSON kayıtları yaz (toplu/akış modunda JSON Lines)",
     )
     parser.add_argument(
         "--language",
@@ -402,17 +429,62 @@ def _print_diagnostic(
             print(row, file=stream)
 
 
+def _json_success(
+    result: float | Decimal,
+    *,
+    assignment: str | None = None,
+    line: int | None = None,
+) -> str:
+    """Render one JSON Lines success record without rounding Decimal results."""
+    fields = [
+        '"ok":true',
+        f'"result":{_format_result(result)}',
+        f'"number_type":{json.dumps("decimal" if isinstance(result, Decimal) else "float")}',
+    ]
+    if assignment is not None:
+        fields.append(f'"assignment":{json.dumps(assignment, ensure_ascii=True)}')
+    if line is not None:
+        fields.append(f'"line":{line}')
+    return "{" + ",".join(fields) + "}"
+
+
+def _json_error(error: ValueError, language: str, *, line: int | None = None) -> str:
+    """Render a structured JSON error record with stable code and source offset."""
+    if isinstance(error, CalculatorError):
+        code = error.code
+        message = error.localized("en") if language == "en" else str(error)
+        position = error.position
+    else:
+        code = "error"
+        message = str(error)
+        position = None
+    details: dict[str, object] = {"code": code, "message": message}
+    if position is not None:
+        details["position"] = position
+    record: dict[str, object] = {"ok": False, "error": details}
+    if line is not None:
+        record["line"] = line
+    return json.dumps(record, ensure_ascii=True, separators=(",", ":"))
+
+
 def _evaluate_for_display(
     expr: str,
     style: NumberStyle,
     raw: bool = False,
     *,
     names: Mapping[str, float | Decimal] | None = None,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
 ) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
-    if raw:
-        return evaluate_expression(expr, style, names=names)
-    return evaluate_for_display(expr, style, names=names)
+    evaluator = evaluate_expression if raw else evaluate_for_display
+    return evaluator(
+        expr,
+        style,
+        names=names,
+        precision=precision,
+        angle_unit=angle_unit,
+    )
 
 
 def _display_result(expr: str, result: float | Decimal, style: NumberStyle) -> str:
@@ -519,6 +591,9 @@ def _run_batch(
     language: str = "tr",
     raw: bool = False,
     *,
+    json_output: bool = False,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -528,39 +603,58 @@ def _run_batch(
     with its 1-based line number (and a caret when available) while processing
     continues with the next line. Blank lines within the limit are skipped; lines
     keep leading and trailing whitespace so the expression length limit means
-    the same thing as in ``-e`` and the Python API. ``ans`` holds the last
-    successful result once one exists; failed lines leave it unchanged.
+    the same thing as in ``-e`` and the Python API. A fresh session keeps
+    variables and ``ans`` isolated to this batch; failed lines do not update
+    either. JSON mode writes one structured record per evaluated line to stdout.
     Returns ``True`` if every evaluated line succeeded, else ``False``.
     """
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     had_error = False
-    ans: float | Decimal | None = None
+    session = CalculatorSession(
+        number_style, precision=precision, angle_unit=angle_unit
+    )
     line_number = 0
     while True:
         line_number += 1
         try:
             expr = _read_bounded_line(source)
         except CalculatorError as error:
-            _print_diagnostic(error, language, stderr, line=line_number)
+            if json_output:
+                _safe_print(_json_error(error, language, line=line_number), file=stdout)
+            else:
+                _print_diagnostic(error, language, stderr, line=line_number)
             had_error = True
             continue
         if expr is None:
             break
         if not expr.strip():
             continue
-        names = {"ans": ans} if ans is not None else None
         try:
-            result = _evaluate_for_display(expr, number_style, raw, names=names)
+            result = session.evaluate(expr, raw=raw)
         except ValueError as error:
-            _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
+            if json_output:
+                _safe_print(_json_error(error, language, line=line_number), file=stdout)
+            else:
+                _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
             had_error = True
             continue
-        ans = result
-        _safe_print(
-            f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
-            file=stdout,
-        )
+        if json_output:
+            _safe_print(
+                _json_success(
+                    result, assignment=session.last_assignment, line=line_number
+                ),
+                file=stdout,
+            )
+        elif session.last_assignment is not None:
+            _safe_print(
+                f"{session.last_assignment} = {_format_result(result)}", file=stdout
+            )
+        else:
+            _safe_print(
+                f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
+                file=stdout,
+            )
     return not had_error
 
 
@@ -570,6 +664,9 @@ def _run_batch_file(
     language: str = "tr",
     raw: bool = False,
     *,
+    json_output: bool = False,
+    precision: int | None = None,
+    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -584,7 +681,15 @@ def _run_batch_file(
     """
     with open(path, encoding="utf-8-sig", errors="surrogateescape") as source:
         return _run_batch(
-            source, number_style, language, raw, stdout=stdout, stderr=stderr
+            source,
+            number_style,
+            language,
+            raw,
+            json_output=json_output,
+            precision=precision,
+            angle_unit=angle_unit,
+            stdout=stdout,
+            stderr=stderr,
         )
 
 
@@ -603,9 +708,12 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         "--help",
         "--version",
         "--raw",
+        "--json",
         "--expression",
         "--number-style",
         "--language",
+        "--precision",
+        "--angle-unit",
         "--",
     }
     i = 0
@@ -614,7 +722,12 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         if arg == "--":
             normalized.extend(argv[i:])
             break
-        if arg in {"--number-style", "--language"} and i + 1 < len(argv):
+        if arg in {
+            "--number-style",
+            "--language",
+            "--precision",
+            "--angle-unit",
+        } and i + 1 < len(argv):
             normalized.extend(argv[i : i + 2])
             i += 2
         elif (
@@ -677,16 +790,32 @@ def _main(
             parser.error(
                 f"CALCULATOR_NUMBER_STYLE: {_english_error(error) if lang == 'en' else error}"
             )
+    try:
+        precision = validate_precision(args.precision)
+    except CalculatorError as error:
+        parser.error(_english_error(error) if lang == "en" else str(error))
+    angle_unit = AngleUnit(args.angle_unit)
 
-    # Single-expression mode: result on stdout, diagnostics on stderr, no banner.
+    # Single-expression mode: output one value/record and do not print a banner.
     if args.expression is not None:
+        session = CalculatorSession(
+            number_style, precision=precision, angle_unit=angle_unit
+        )
         try:
             _validate_single_expression(args.expression)
-            result = _evaluate_for_display(args.expression, number_style, args.raw)
+            result = session.evaluate(args.expression, raw=args.raw)
         except ValueError as error:
-            _print_diagnostic(error, lang, stderr, expr=args.expression)
+            if args.json:
+                print(_json_error(error, lang))
+            else:
+                _print_diagnostic(error, lang, stderr, expr=args.expression)
             sys.exit(1)
-        print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
+        if args.json:
+            print(_json_success(result, assignment=session.last_assignment))
+        elif session.last_assignment is not None:
+            print(f"{session.last_assignment} = {_format_result(result)}")
+        else:
+            print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -694,65 +823,76 @@ def _main(
         try:
             if args.file == "-":
                 succeeded = _run_batch(
-                    stdin, number_style, lang, args.raw, stdout=stdout, stderr=stderr
+                    stdin,
+                    number_style,
+                    lang,
+                    args.raw,
+                    json_output=args.json,
+                    precision=precision,
+                    angle_unit=angle_unit,
+                    stdout=stdout,
+                    stderr=stderr,
                 )
             else:
-                succeeded = (
-                    _run_batch_file(
-                        args.file,
-                        number_style,
-                        lang,
-                        args.raw,
-                        stdout=stdout,
-                        stderr=stderr,
-                    )
-                    if custom_streams
-                    else _run_batch_file(args.file, number_style, lang, args.raw)
+                succeeded = _run_batch_file(
+                    args.file,
+                    number_style,
+                    lang,
+                    args.raw,
+                    json_output=args.json,
+                    precision=precision,
+                    angle_unit=angle_unit,
+                    stdout=stdout,
+                    stderr=stderr,
                 )
         except BrokenPipeError:
-            # A consumer such as `head` stopped reading results; this is not
-            # an input error, so let main() report it as a broken pipe.
             raise
         except OSError as error:
-            print(
-                _escape_controls(
-                    f"{'Error: Could not read input' if lang == 'en' else 'Hata: Girdi okunamadı'}: {error}"
-                ),
-                file=stderr,
-            )
+            input_error = CalculatorError("input_error", message=str(error))
+            if args.json:
+                print(_json_error(input_error, lang))
+            else:
+                print(_escape_controls(_error_text(input_error, lang)), file=stderr)
             sys.exit(1)
         if not succeeded:
             sys.exit(1)
         return
 
-    if lang == "en":
-        print("Calculator")
-        print(
-            "Operators: +, -, *, /, %, ** or ^ (power); implicit multiplication supported"
-        )
-        print(f"Functions: {_FUNCTION_LIST}")
-        print(f"Constants: {_CONSTANT_LIST}")
-        print(f"Number style: {number_style.value}")
-        print("Previous result is available as 'ans'")
-        print("Enter 'q' or 'quit' to exit")
-    else:
-        print("Hesap Makinesi")
-        print("İşlemler: +, -, *, /, %, ** veya ^ (üs alma)")
-        print(f"Fonksiyonlar: {_FUNCTION_LIST}")
-        print(f"Sabitler: {_CONSTANT_LIST}")
-        print("Parantez desteklenir: (5 + 3) * 2")
-        print("Örnekler: 5 + 3 * 2, (5 + 3) * 2, sqrt(25), 2 ** 3, sin(pi/2)")
-        if number_style == NumberStyle.AUTO:
+    if not args.json:
+        if lang == "en":
+            print("Calculator")
             print(
-                "Sayı biçimi: otomatik (belirsiz sayılar reddedilir; --number-style point|comma)"
+                "Operators: +, -, *, /, %, ** or ^ (power); Unicode aliases and implicit multiplication supported"
             )
+            print(f"Functions: {_FUNCTION_LIST}")
+            print(f"Constants: {_CONSTANT_LIST}")
+            print(f"Number style: {number_style.value}")
+            print(f"Angle unit: {angle_unit.value}")
+            if precision is not None:
+                print(f"Decimal precision: {precision} digits")
+            print("Assignments and previous result are available for this session")
+            print("Enter 'q' or 'quit' to exit")
         else:
-            print(f"Sayı biçimi: {number_style.value} ({_STYLE_LABELS[number_style]})")
-        print("Önceki sonuç 'ans' ile kullanılabilir")
-        print("Çıkmak için 'q' veya 'quit' yazın")
+            print("Hesap Makinesi")
+            print("İşlemler: +, -, *, /, %, ** veya ^ (üs alma)")
+            print(f"Fonksiyonlar: {_FUNCTION_LIST}")
+            print(f"Sabitler: {_CONSTANT_LIST}")
+            print("Parantez desteklenir: (5 + 3) * 2")
+            print("Örnekler: 5 + 3 * 2, (5 + 3) * 2, sqrt(25), 2 ** 3, sin(pi/2)")
+            if number_style == NumberStyle.AUTO:
+                print(
+                    "Sayı biçimi: otomatik (belirsiz sayılar reddedilir; --number-style point|comma)"
+                )
+            else:
+                print(
+                    f"Sayı biçimi: {number_style.value} ({_STYLE_LABELS[number_style]})"
+                )
+            print(f"Açı birimi: {angle_unit.value}")
+            if precision is not None:
+                print(f"Decimal hassasiyeti: {precision} basamak")
+            print("Değişken ataması ve önceki sonuç bu oturumda kullanılabilir")
+            print("Çıkmak için 'q' veya 'quit' yazın")
 
-    # Interactive errors stay on stdout so prompts, results and diagnostics
-    # remain in order in a terminal transcript (unlike -e and batch mode).
     def _read_interactive_stream(prompt: str) -> str:
         print(prompt, end="", flush=True)
         line = _read_bounded_line(stdin)
@@ -760,34 +900,56 @@ def _main(
             raise EOFError
         return line
 
-    ans: float | Decimal | None = None
+    def _read_json_stream() -> str:
+        line = _read_bounded_line(stdin)
+        if line is None:
+            raise EOFError
+        return line
+
+    session = CalculatorSession(
+        number_style, precision=precision, angle_unit=angle_unit
+    )
     while True:
         expr: str | None = None
         try:
-            expr = (_read_interactive_stream if custom_streams else _read_interactive)(
-                "\nEnter expression (e.g. 5 + 3): "
-                if lang == "en"
-                else "\nİşlem girin (örn: 5 + 3): "
-            )
+            if args.json:
+                expr = _read_json_stream()
+            else:
+                expr = (
+                    _read_interactive_stream if custom_streams else _read_interactive
+                )(
+                    "\nEnter expression (e.g. 5 + 3): "
+                    if lang == "en"
+                    else "\nİşlem girin (örn: 5 + 3): "
+                )
             if expr.strip().lower() in {"q", "quit"}:
                 break
             if not expr.strip():
                 continue
+            result = session.evaluate(expr, raw=args.raw)
+            if args.json:
+                print(_json_success(result, assignment=session.last_assignment))
+            elif session.last_assignment is not None:
+                print(f"{session.last_assignment} = {_format_result(result)}")
+            else:
+                print(
+                    f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}"
+                )
 
-            names = {"ans": ans} if ans is not None else None
-            result = _evaluate_for_display(expr, number_style, args.raw, names=names)
-            ans = result
-            print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
-
-        except ValueError as e:
-            _print_diagnostic(e, lang, stdout, expr=expr)
+        except ValueError as error:
+            if args.json:
+                print(_json_error(error, lang))
+            else:
+                _print_diagnostic(error, lang, stdout, expr=expr)
         except KeyboardInterrupt:
-            print("\nExiting..." if lang == "en" else "\nÇıkılıyor...")
+            if not args.json:
+                print("\nExiting..." if lang == "en" else "\nÇıkılıyor...")
             break
         except EOFError:
             break
 
-    print("Goodbye!" if lang == "en" else "Güle güle!")
+    if not args.json:
+        print("Goodbye!" if lang == "en" else "Güle güle!")
 
 
 def run(

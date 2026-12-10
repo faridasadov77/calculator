@@ -1,6 +1,8 @@
 # calculator
 
 A small expression calculator with a Python API and a Turkish or English CLI.
+It includes isolated stateful sessions, optional Decimal precision, degree or
+radian trigonometry, JSON Lines output, and Unicode-friendly expression syntax.
 
 Input is tokenized, validated, converted to Reverse Polish Notation with the
 shunting-yard algorithm, and evaluated on a stack. There is no use of `eval()`,
@@ -88,9 +90,20 @@ processing the remaining lines. Lines keep their leading and trailing whitespace
 so the 100,000-character limit counts the same text as `-e` and the Python API.
 Oversized lines, including blank ones, are rejected and discarded in bounded chunks.
 
-In both batch mode and the interactive loop, `ans` refers to the previous
-successful result (case-insensitive); failed lines leave it unchanged, and
-using `ans` before any successful result is an unknown-name error:
+Batch and interactive sessions support case-insensitive variable assignment
+(`name = expression`). Variables and `ans` live only for that process/session;
+`ans` refers to the previous successful result, including an assignment, and
+failed expressions leave both variables and `ans` unchanged. Built-ins and
+`ans` cannot be overwritten. Single-expression mode uses a temporary session.
+
+```console
+$ printf 'rate = 0.2\n100 * rate\nans + rate\n' | calculator --language en -
+rate = 0.2
+Result: 20
+Result: 20.2
+```
+
+`ans` is also available without assigning a named variable:
 
 ```console
 $ printf '6 * 7\nans / 2\n' | calculator --language en -
@@ -127,33 +140,86 @@ select Turkish, and unsupported or unset locales fall back to Turkish. Use
 single-expression, or batch mode (including help with
 `calculator --language en --help`). Python API errors remain in Turkish.
 
+Select degrees explicitly when needed; radians remain the default:
+
+```console
+$ calculator --angle-unit degrees -e "sin(30)"
+Sonuç: 0.49999999999999994
+```
+
+For decimal arithmetic, `--precision DIGITS` selects 2–1000 significant digits
+and evaluates the whole expression with `Decimal` (including high-precision
+constants and trigonometry):
+
+```console
+$ calculator --precision 50 --language en -e "0.1 + 0.2"
+Result: 0.3
+$ calculator --precision 50 --language en -e "1 / 3"
+Result: 0.33333333333333333333333333333333333333333333333333
+```
+
+The default keeps binary64 behavior for ordinary values and uses Decimal only
+for values outside binary64's normal range. Decimal precision is significant
+precision, not a fixed-point currency/rounding policy.
+
+Add `--json` for machine-readable output. Each evaluated input is one JSON
+object; batch and stream errors are JSON records on stdout too, so stdout stays
+valid JSON Lines and evaluation failures still return status 1. With no `-e` or
+file argument, JSON mode reads expressions from stdin to EOF without prompts:
+
+```console
+$ calculator --language en --json -e "0.1 + 0.2"
+{"ok":true,"result":0.30000000000000004,"number_type":"float"}
+$ printf 'x = 2\nx * 3\n' | calculator --language en --json -
+{"ok":true,"result":2,"number_type":"float","assignment":"x","line":1}
+{"ok":true,"result":6,"number_type":"float","line":2}
+```
+
+JSON results are emitted as JSON numbers without converting Decimal results to
+binary64; `number_type` identifies `"float"` versus `"decimal"`. For exact
+Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
+
 ## Supported syntax
 
 | Feature | Example | Result |
 | --- | --- | --- |
 | `+`, `-`, `*`, `/` with precedence | `2 + 3 * 4` | `14` |
+| Unicode operator aliases: `−`, `×`, `·`, `÷` | `−6 ÷ 2 + 4 × 2` | `5` |
 | Parentheses | `(5 + 3) * 2 ** 2` | `32` |
 | Exponentiation `**` (right-associative) | `2 ** 3 ** 2` | `512` |
 | `^` as an alias for `**` | `2 ^ 3` | `8` |
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
-| Functions: `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log` (base 10), `ln`, `exp`, `abs`, `floor`, `ceil`, `factorial` | `sqrt(25) + log(100)` | `7` |
+| Functions: `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `ln`, `exp`, `abs`, `floor`, `ceil`, `round`, `trunc`, `factorial`, `min`, `max`, `hypot` | `sqrt(25) + log(100)` | `7` |
+| Multi-argument functions | `min(5, 2, -1) + log(8, 2)` | `2` |
 | Real cube root and base-2 log: `cbrt`, `log2` | `cbrt(-8) + log2(8)` | `1` |
 | Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
 | Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
 | Scientific notation | `2.5e-3` | `0.0025` |
+| Unicode decimal digits | `١٢ + ３` | `15` |
 | Decimal point | `2.5 + 1` | `3.5` |
 | Flexible spacing | `(5+3)*2` | `16` |
 
-Functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
-Trigonometric functions use radians, including the inverse functions. `asin` and
-`acos` require arguments in [-1, 1]. Direct `sin`, `cos` and `tan` reject
-arguments whose floating-point spacing is at least pi radians (`|x| >= 2**54`,
-about `1.8e16`), where even the quadrant is unknowable (`trig_precision`).
-`cbrt` takes the real cube root, so `cbrt(-8)` is `-2`. `%` follows Python's
-remainder semantics, including the sign of the divisor, and rejects zero
-divisors.
+Unary functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
+`min` and `max` take at least two arguments, `hypot` takes two or more,
+`atan2(y, x)` takes two, and `log(value, base)` accepts either one argument
+(base 10) or two. Function arguments are comma-separated in `point` and `auto`
+styles; in `auto`, put whitespace after a numeric comma separator when both
+sides are digits (for example, `max(1, 2)`) so it cannot be mistaken for a
+decimal literal. Use semicolons as function argument separators with
+`--number-style comma`, where commas remain decimal separators.
+
+Trigonometric functions use radians by default, including inverse functions;
+`--angle-unit degrees` or `angle_unit="degrees"` switches both directions to
+degrees. `asin` and `acos` require arguments in [-1, 1]. Normal binary64 mode
+rejects direct `sin`, `cos` and `tan` arguments whose float spacing is at least
+pi radians (`|x| >= 2**54`), where even the quadrant is unknowable
+(`trig_precision`). Decimal precision mode performs guarded high-precision
+range reduction instead, and also rejects inputs whose size would exceed its
+configured guard-digit budget. `cbrt` takes the real cube root, so `cbrt(-8)` is
+`-2`. `%` follows Python's remainder semantics, including the sign of the
+divisor, and rejects zero divisors.
 
 Implicit multiplication has the same precedence and associativity as `*`:
 `2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
@@ -165,7 +231,10 @@ still reports that `log` requires `(`.
 Scientific notation takes priority: `2e3` means 2000 and `2e-3` means
 `0.002`, while `2e` means `2 * e`; inserting whitespace changes the parse, so
 `2e - 3` means `2 * e - 3`. A bare constant followed by digits, such as `e5`,
-means implicit multiplication (`e * 5`).
+means implicit multiplication (`e * 5`). Numeric literals also accept Unicode
+decimal digits (Unicode category `Nd`, such as `١٢` or `１２`) and normalize
+them one-for-one to ASCII; superscript numerals such as `²` are not decimal
+digits in this grammar.
 
 ### Common pitfalls
 
@@ -253,10 +322,11 @@ the user, so the CLI loop catches a single exception family:
 - negative base with a fractional exponent (`(-8) ** 0.5`)
 - values beyond the supported Decimal exponent range (`1e1000000000` or
   `1e-1000000000`), NaN and infinity
-- `sin`/`cos`/`tan` arguments too large for meaningful angle precision (`sin(1e20)`)
+- in default binary64 mode, `sin`/`cos`/`tan` arguments too large for meaningful angle precision (for example, `sin(1e20)`); Decimal precision mode has a bounded guard-digit range
 - in CLI display mode, `tan` at odd multiples of `pi/2` (`tan_pole`) and
   operations undefined at an exact snapped root, such as `1 / sin(pi)`
 - a missing operator between two numeric literals (for example `2 3`)
+- incorrect function argument counts and invalid variable assignments
 - ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
   (`AmbiguousNumberError` in `auto` mode)
 - thousands separators (`1,000,000`), which are never supported
@@ -268,8 +338,9 @@ The installed Python API lives under the project-specific
 `faridasadov_calculator` package, with `core`, `number`, `errors`, and `cli`
 modules. The package ships inline type information for type checkers via
 PEP 561. Import supported symbols from `faridasadov_calculator` (see its
-`__all__`), including `evaluate_display`, `evaluate_for_display`, and
-`MAX_EXPRESSION_LENGTH`. This replaces the old installed top-level `calculator`
+`__all__`), including `evaluate_display`, `evaluate_for_display`,
+`CalculatorSession`, `AngleUnit`, `MAX_EXPRESSION_LENGTH`, and
+`MAX_DECIMAL_PRECISION`. This replaces the old installed top-level `calculator`
 module: update imports from `calculator` to `faridasadov_calculator` when
 upgrading. `calculator.py` remains a compatibility shim for running from a
 checkout, but is not installed. The `calculator` command is unchanged.
@@ -288,11 +359,30 @@ Expression and number parsing functions require `str` input and raise
 `evaluate_expression`, `tokenize`, `to_rpn`, `evaluate_display` and
 `evaluate_for_display` accept a keyword-only `names` mapping for per-call
 constants (for example `evaluate_expression("ans * 2", names={"ans": 21})`).
-Without `names` the API is stateless and `ans` is not defined. Named values
-must be finite `int`/`float` numbers (`bool` is rejected). Keys of `names` are
-lowercase canonical names (`"ans"`), matched case-insensitively by identifiers
-in the expression (`ANS`); built-in functions and `pi`/`e`/`tau` cannot be
-shadowed.
+Without `names` the functions are stateless and `ans` is not defined. Named
+values may be finite `int`, `float`, or `Decimal` numbers (`bool` is rejected).
+Keys of `names` are lowercase canonical names (`"ans"`), matched
+case-insensitively by identifiers in the expression (`ANS`); built-in
+functions and `pi`/`e`/`tau` cannot be shadowed.
+
+For persistent variables, create a `CalculatorSession`; each instance keeps its
+own named values and `ans`, supports `name = expression`, and can be reset:
+
+```python
+from faridasadov_calculator import CalculatorSession
+
+session = CalculatorSession()
+session.evaluate("rate = 0.2")
+session.evaluate("100 * rate")  # 20.0
+session.ans  # 20.0
+```
+
+`evaluate_expression(..., precision=50)` switches the full evaluation to
+Decimal arithmetic at the requested 2–1000 significant digits. The same
+keyword is available on the tokenizer, RPN converter, display evaluators and
+`CalculatorSession`; `angle_unit="degrees"` selects degrees in the expression
+API. The default `precision=None` preserves binary64 semantics for normal values
+and uses the existing bounded Decimal fallback only for extremes.
 
 ## Development
 
@@ -328,6 +418,8 @@ combined statement and branch coverage.
 | `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
 | `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
+| `tests/test_edge_paths.py` | Decimal exception mapping, numeric fallbacks, parser guards and CLI JSON/precision paths |
+| `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |
 
 ### Embedding the CLI
@@ -343,75 +435,50 @@ Use `calculator --version` to print the installed version.
 `evaluate_display` accepts a legacy `result` argument, but now validates it
 against the raw evaluation and raises `ValueError` if it is stale.
 
-## Known limitations
+## Numerical behavior and input safety
 
-- This is not a general-purpose arbitrary-precision or financial calculator;
-  its Decimal fallback is limited to values outside binary64's normal range
-  and uses a fixed precision. Multi-argument functions, variable assignment,
-  degree modes, Unicode operator aliases and JSON output are not currently
-  supported. The CLI provides the previous successful result as read-only
-  `ans` (and the Python API accepts per-call constant bindings via `names=`),
-  but there is no general variable or persistent-memory feature. Factorial is
-  available as `factorial(n)` for non-negative integer `n` up to 170; larger
-  results exceed the supported floating-point range. Use a suitable dedicated
-  tool if these capabilities are required.
-- Arithmetic uses IEEE-754 binary64 floats for ordinary values and falls back to
-  `Decimal` for values outside binary64's normal range; this is not a
-  general-purpose arbitrary-precision or financial mode. Normal-range
-  cancellation and rounding remain (`0.1 + 0.2 - 0.3` is about `5.55e-17`,
-  `5.5 % 0.1` is `0.0999999999999997`, and `1e16 + 1 - 1e16` is `0`).
-- Only ASCII digits (`0`–`9`) are accepted in numeric literals. For example,
-  Arabic-Indic digits such as `١٢` and superscript digits such as `²` are
-  rejected. The same ASCII grammar applies to the standalone `parse_number()`
-  helper (which additionally tolerates surrounding whitespace and an optional
-  leading sign): `float()` conveniences it would otherwise accept, such as
-  `1_000` and non-ASCII digits like `١٢`, are rejected too.
-- Expressions are limited to 100,000 characters (including whitespace), in the
-  expression API, `-e`, interactive input, and batch lines (batch strips only
-  the line ending; blank lines within the limit are skipped). Oversized input
-  raises a localized `expression_too_long` error before tokenization — and before the
-  blank-input check, so more than 100,000 characters of whitespace alone is
-  rejected in every mode; whitespace-only input at or below the limit is
-  `empty_expression` in the API and `-e`, and skipped in batch and interactive
-  modes. CLI input is read and oversized lines discarded in bounded chunks.
-  This does not bound the total size of a batch file; network services should
-  also enforce request limits.
-- Direct `sin`, `cos` and `tan` reject arguments at or above `2**54` in
-  magnitude (`trig_precision`), where one float ULP is at least pi radians.
-  Below that cutoff, large arguments still lose angle precision through
-  binary64 argument reduction.
-- Use `--raw` in single-expression, batch, or interactive mode to disable the
-  exact-root adjustment and use the same numerical semantics as the Python API.
-  Output still uses round-trip precision. For example,
-  `calculator --language en --raw -e '0 ** sin(pi)'` prints `Result: 0`,
-  while the default prints `Result: 1`.
-- CLI results use the shortest decimal representation that round-trips to the
-  computed float, so the displayed value agrees with `ans`. This may show
-  floating-point artifacts such as `0.30000000000000004`. The expression API,
-  `parse_number` and CLI normalize signed zero to positive zero; it is displayed
-  as `0`. For CLI display, `sin` and `tan` at an exact float multiple
-  of pi, and `cos` at an odd multiple of pi/2, evaluate as zero (for multiples up to
-  one million), even inside larger expressions, and `tan` at an odd multiple
-  of pi/2 within that bound reports `tan_pole`. When raw evaluation succeeds,
-  this exact-root convention is authoritative: `sin(pi)` displays as `0`, so
-  `1 / sin(pi)` reports division by zero just like `1 / sin(pi - pi)` instead
-  of printing the large raw floating-point result. When raw evaluation fails,
-  the CLI tries exact-root evaluation before reporting the raw error, so `(-1) ** sin(pi)`
-  displays as `1`; genuine invalid expressions keep their raw error. Small
-  nonzero values are not generally rounded to zero, and snapping beyond one
-  million multiples is not attempted (for example `sin(1000001 * pi)` keeps its
-  float residue). The Python API returns the raw floating-point result, so
-  `evaluate_expression("sin(pi)")` still has a tiny residue and
-  `evaluate_expression("(-1) ** sin(pi)")` still raises. Under the CLI
-  convention, `0 ** sin(pi)` displays as `1` because the exact root is zero
-  and the evaluator follows Python's `0 ** 0 == 1` behavior; the raw API
-  result is `0`. This is a display convention, not arbitrary-precision
-  arithmetic.
-- Non-interactive diagnostics (`-e` and batch) go to standard error; interactive
-  diagnostics stay on standard output to preserve prompt order. Python API
-  exception strings (`str(error)`) remain Turkish for compatibility; call
-  `error.localized("en")` for English and inspect `error.code` / `error.position`
-  programmatically.
+Normal-range expressions use IEEE-754 binary64 floats by default, so ordinary
+rounding and cancellation remain visible: `0.1 + 0.2 - 0.3` is about
+`5.55e-17`, `5.5 % 0.1` is about `0.0999999999999997`, and
+`1e16 + 1 - 1e16` is `0`. Values that would overflow or underflow binary64 use
+a 50-significant-digit Decimal fallback. For Decimal arithmetic throughout an
+expression, select `precision=...` in Python or `--precision ...` in the CLI;
+this supports up to 1000 significant digits, not unlimited precision or a
+currency-specific rounding rule.
+
+`factorial(n)` accepts non-negative integer `n` through 10,000. Results above
+170 are returned as Decimal rather than overflowing binary64, using the active
+Decimal precision (50 digits in the default fallback, or the requested
+`precision`).
+
+In the default float mode, direct `sin`, `cos` and `tan` reject magnitudes at or
+above `2**54`, where a float ULP is at least pi radians. Smaller but very large
+angles can still lose precision during binary64 argument reduction. Decimal
+precision mode uses guarded reduction with its high-precision pi constant and
+rejects arguments only when the requested precision and argument magnitude
+exceed the available guard-digit budget.
+
+The Python expression API returns raw numerical results. CLI display mode
+snaps direct `sin`/`tan` roots at float multiples of pi and `cos` roots at odd
+multiples of pi/2 to zero, and reports `tan_pole` at odd half-turns (through
+one million multiples). The rule is applied inside larger expressions too, so
+`1 / sin(pi)` is a division-by-zero error in display mode. Use `--raw` in any
+CLI mode for the Python API's unadjusted default-float semantics. Decimal
+precision mode evaluates its pi multiples directly and does not depend on this
+float display adjustment. CLI floats use their shortest round-tripping decimal
+representation; signed zero is normalized to `0` in all public result paths.
+
+Expressions are limited to 100,000 characters, including whitespace, in the
+Python API, `-e`, interactive input, and each batch line. The check happens
+before tokenization and before the empty-input check; oversized lines are
+consumed in bounded chunks. Batch input is streamed, so the per-expression cap
+does not impose a total file-size or line-count limit. A whitespace-only
+expression within the limit is empty in the API/`-e` and skipped in batch and
+interactive modes.
+
+Python API exceptions retain Turkish `str(error)` messages for compatibility;
+use `error.localized("en")` for English, or inspect stable `error.code`,
+`error.details` and optional `error.position` fields.
 
 ## License
 

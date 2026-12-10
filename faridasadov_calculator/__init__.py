@@ -6,7 +6,10 @@ from .core import (
     CONSTANTS,
     FUNCTIONS,
     MAX_EXPRESSION_LENGTH,
+    MAX_FACTORIAL,
     OPERATORS,
+    AngleUnit,
+    CalculatorSession,
     Token,
     TokenType,
     eval_rpn,
@@ -17,14 +20,18 @@ from .core import (
     tokenize,
 )
 from .errors import AmbiguousNumberError, CalculatorError
-from .number import NumberStyle, parse_number
+from .number import MAX_DECIMAL_PRECISION, NumberStyle, parse_number
 
 __all__ = [
+    "AngleUnit",
     "AmbiguousNumberError",
     "CONSTANTS",
     "CalculatorError",
+    "CalculatorSession",
     "FUNCTIONS",
+    "MAX_DECIMAL_PRECISION",
     "MAX_EXPRESSION_LENGTH",
+    "MAX_FACTORIAL",
     "NumberStyle",
     "OPERATORS",
     "Token",

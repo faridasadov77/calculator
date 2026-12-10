@@ -9,7 +9,7 @@ missing English separator hints, lack of source offsets, and no ans binding.
 
 import io
 import math
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from typing import Callable, cast
 from unittest.mock import patch
 
@@ -42,6 +42,7 @@ from faridasadov_calculator.core import (
     evaluate_display,
     evaluate_for_display,
 )
+from faridasadov_calculator.number import DECIMAL_CONTEXT
 
 
 def test_decimal_cli_format_preserves_significant_digits_without_context_rounding() -> (
@@ -113,33 +114,50 @@ class TestDecimalFallbackDispatch:
         assert core._FUNCTIONS["sin"](tiny) > 0
         assert core._FUNCTIONS["cos"](tiny) == Decimal(1)
         assert core._FUNCTIONS["tan"](tiny) > 0
-        assert core._FUNCTIONS["sin"](Decimal("0.25")) == Decimal(str(math.sin(0.25)))
-        assert core._FUNCTIONS["cos"](Decimal("0.25")) == Decimal(str(math.cos(0.25)))
-        assert core._FUNCTIONS["tan"](Decimal("0.25")) == Decimal(str(math.tan(0.25)))
+        assert abs(
+            cast(Decimal, core._FUNCTIONS["sin"](Decimal("0.25")))
+            - Decimal(str(math.sin(0.25)))
+        ) < Decimal("1e-15")
+        assert abs(
+            cast(Decimal, core._FUNCTIONS["cos"](Decimal("0.25")))
+            - Decimal(str(math.cos(0.25)))
+        ) < Decimal("1e-15")
+        assert abs(
+            cast(Decimal, core._FUNCTIONS["tan"](Decimal("0.25")))
+            - Decimal(str(math.tan(0.25)))
+        ) < Decimal("1e-15")
         assert core._FUNCTIONS["sqrt"](tiny) == Decimal("1e-200")
         assert core._FUNCTIONS["cbrt"](Decimal(0)) == 0
         assert core._FUNCTIONS["cbrt"](Decimal(-8)) == Decimal(-2)
         assert core._FUNCTIONS["log"](Decimal("1e-400")) == Decimal(-400)
         assert core._FUNCTIONS["log2"](Decimal(2)) == Decimal(1)
         assert core._FUNCTIONS["ln"](Decimal(1)) == Decimal(0)
-        assert core._FUNCTIONS["asin"](Decimal("0.5")) == Decimal(str(math.asin(0.5)))
-        assert core._FUNCTIONS["acos"](Decimal("0.5")) == Decimal(str(math.acos(0.5)))
-        assert core._FUNCTIONS["atan"](Decimal("0.5")) == Decimal(str(math.atan(0.5)))
+        for function_name, expected in (
+            ("asin", math.asin(0.5)),
+            ("acos", math.acos(0.5)),
+            ("atan", math.atan(0.5)),
+        ):
+            assert abs(
+                cast(Decimal, core._FUNCTIONS[function_name](Decimal("0.5")))
+                - Decimal(str(expected))
+            ) < Decimal("1e-15")
         assert core._FUNCTIONS["exp"](Decimal(-1000)) > 0
         assert isinstance(core._FUNCTIONS["exp"](1000.0), Decimal)
         assert isinstance(core._FUNCTIONS["exp"](-1000.0), Decimal)
         for name in ("floor", "ceil", "round", "trunc", "abs"):
             assert isinstance(core._FUNCTIONS[name](Decimal("1.25")), Decimal)
-        decimal_pi = Decimal(str(math.pi))
+        decimal_pi = cast(Decimal, core._constant_value("pi", DECIMAL_CONTEXT.prec))
+        with localcontext(DECIMAL_CONTEXT):
+            decimal_half_pi = decimal_pi / 2
         assert core._display_trig("sin", decimal_pi, Decimal("1e-16")) == 0
         with pytest.raises(CalculatorError) as error:
-            core._display_trig("tan", decimal_pi / 2, Decimal("1e16"))
+            core._display_trig("tan", decimal_half_pi, Decimal("1e16"))
         assert error.value.code == "tan_pole"
         assert core._display_trig("sin", Decimal("0.25"), Decimal("0.2")) == Decimal(
             "0.2"
         )
         with pytest.raises(CalculatorError) as error:
-            core._check_angle(Decimal("1e20"))
+            core._check_angle(1e20)
         assert error.value.code == "trig_precision"
 
 

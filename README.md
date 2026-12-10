@@ -182,10 +182,10 @@ means implicit multiplication (`e * 5`).
 
 The default is `point`: `.` is the decimal separator and `1.000` means
 one, not one thousand. Select `comma` to use `,` instead, so `1,000`
-means one. In comma mode, optional whitespace around the decimal comma is
-allowed, so `2 , 5` is read as `2,5`. Thousands separators are not supported
-in either style; write `1000` for one thousand. The other separator is rejected
-rather than guessed.
+means one. In `comma` mode, whitespace immediately around a decimal comma is
+ignored when digits bracket it: `2 , 5`, `2, 5`, and `2 ,5` all mean `2,5`.
+Thousands separators are not supported in either style; write `1000` for one
+thousand. The other separator is rejected rather than guessed.
 
 The optional `auto` mode accepts either decimal separator, but rejects literals
 that could also be read as a thousands group, such as `1.000`, `1,000`,

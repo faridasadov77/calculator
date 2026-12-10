@@ -173,6 +173,7 @@ def test_factorial_domain_validation_and_decimal_result() -> None:
         float("inf"),
         -1.0,
         1.5,
+        Decimal("10000.5"),
     )
     for invalid in invalid_values:
         with pytest.raises(CalculatorError) as error:

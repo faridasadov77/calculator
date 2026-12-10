@@ -660,9 +660,14 @@ def _factorial(a: float | Decimal) -> float | Decimal:
     if isinstance(a, Decimal):
         if not a.is_finite():
             raise CalculatorError("domain")
-    elif not math.isfinite(a):
+        # to_integral_value() keeps Decimal's compact exponent form; using
+        # math.floor() here would materialize a huge Python int (millions of
+        # digits for 1e1000000) before the work cap can reject the argument.
+        if a != a.to_integral_value():
+            raise CalculatorError("domain")
+    elif not math.isfinite(a) or a != math.floor(a):
         raise CalculatorError("domain")
-    if a < 0 or a != math.floor(a):
+    if a < 0:
         raise CalculatorError("domain")
     if a > MAX_FACTORIAL:
         raise CalculatorError("overflow")

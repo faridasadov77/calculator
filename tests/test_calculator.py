@@ -89,12 +89,10 @@ class TestParseNumber:
         assert parse_number("5e+3") == 5000.0
         assert parse_number("2.5E-3") == 0.0025
 
-    def test_non_ascii_digits_rejected(self) -> None:
-        # float() would parse these; the calculator's grammar does not.
-        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            parse_number("١٢")
-        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            parse_number("１２３")
+    def test_unicode_decimal_digits_are_normalized(self) -> None:
+        assert parse_number("١٢") == 12.0
+        assert parse_number("１２３") == 123.0
+        assert parse_number("١٢.٥") == 12.5
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             parse_number("²")
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
@@ -126,10 +124,9 @@ class TestParseNumber:
         # ...but an all-zero mantissa is an exact zero, not underflow.
         assert parse_number("0e-400") == 0.0
 
-    def test_expressions_reject_the_same_inputs(self) -> None:
-        # The tokenizer already rejected these; parse_number now agrees.
-        with pytest.raises(ValueError):
-            evaluate_expression("١٢")
+    def test_expressions_normalize_unicode_digits_and_reject_underscores(self) -> None:
+        assert evaluate_expression("١٢") == 12.0
+        assert evaluate_expression("１２ + ３") == 15.0
         with pytest.raises(ValueError):
             evaluate_expression("1_000")
 
@@ -309,10 +306,11 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Boş ifade"):
             evaluate_expression("   ")
 
-    def test_ascii_digits_only(self) -> None:
-        for expression in ("١٢ + 1", "2²"):
-            with pytest.raises(ValueError):
-                evaluate_expression(expression)
+    def test_unicode_decimal_digits_and_superscript_rejection(self) -> None:
+        assert evaluate_expression("١٢ + 1") == 13.0
+        assert evaluate_expression("２ × 3") == 6.0
+        with pytest.raises(ValueError):
+            evaluate_expression("2²")
 
     def test_invalid_format(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz karakter"):

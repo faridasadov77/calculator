@@ -98,9 +98,33 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "'{name}' değeri sonlu bir gerçek sayı olmalıdır",
         "'{name}' must be a finite real number",
     ),
+    "precision_range": (
+        "Ondalık hassasiyet {minimum} ile {maximum} basamak arasında olmalıdır",
+        "Decimal precision must be between {minimum} and {maximum} digits",
+    ),
+    "unknown_angle_unit": (
+        "Bilinmeyen açı birimi: '{unit}' (radians veya degrees kullanın)",
+        "Unknown angle unit: '{unit}' (use radians or degrees)",
+    ),
+    "function_arity": (
+        "'{name}' fonksiyonu {expected} bağımsız değişken bekler; {actual} verildi",
+        "'{name}' expects {expected} argument(s); got {actual}",
+    ),
+    "reserved_name": (
+        "'{name}' adı sabit, fonksiyon veya ayrılmış ad olduğu için kullanılamaz",
+        "'{name}' is reserved for a constant, function, or built-in name",
+    ),
+    "invalid_assignment": (
+        "Bir ifadede yalnızca tek bir atama işleci kullanılabilir",
+        "Only one assignment operator is allowed in an expression",
+    ),
     "invalid_encoding": (
         "Geçersiz UTF-8 baytı (0x{byte}); girdi UTF-8 olarak kodlanmalıdır",
         "Invalid UTF-8 byte (0x{byte}); input must be encoded as UTF-8",
+    ),
+    "input_error": (
+        "Girdi okunamadı: {message}",
+        "Could not read input: {message}",
     ),
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
 }

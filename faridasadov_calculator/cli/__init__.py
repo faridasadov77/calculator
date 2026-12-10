@@ -272,6 +272,14 @@ def _build_parser(
         else "2..1000 anlamlı basamakta Decimal hesabı kullan",
     )
     parser.add_argument(
+        "--max-operations",
+        type=int,
+        metavar="N",
+        help="maximum arithmetic operators and function calls per expression"
+        if english
+        else "ifade başına aritmetik işlem ve fonksiyon çağrısı üst sınırı",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="write JSON records (JSON Lines in batch/stream mode)"
@@ -475,6 +483,7 @@ def _evaluate_for_display(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
     evaluator = evaluate_expression if raw else evaluate_for_display
@@ -484,6 +493,7 @@ def _evaluate_for_display(
         names=names,
         precision=precision,
         angle_unit=angle_unit,
+        max_operations=max_operations,
     )
 
 
@@ -608,6 +618,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         "--number-style",
         "--language",
         "--precision",
+        "--max-operations",
         "--angle-unit",
         "--",
     }
@@ -621,6 +632,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
             "--number-style",
             "--language",
             "--precision",
+            "--max-operations",
             "--angle-unit",
         } and i + 1 < len(argv):
             normalized.extend(argv[i : i + 2])
@@ -689,6 +701,13 @@ def _main(
         precision = validate_precision(args.precision)
     except CalculatorError as error:
         parser.error(_english_error(error) if lang == "en" else str(error))
+    max_operations = args.max_operations
+    if max_operations is not None and max_operations < 0:
+        parser.error(
+            "--max-operations must be a non-negative integer"
+            if lang == "en"
+            else "--max-operations sıfır veya pozitif bir tamsayı olmalı"
+        )
     angle_unit = AngleUnit(args.angle_unit)
 
     # Single-expression mode: output one value/record and do not print a banner.
@@ -698,7 +717,9 @@ def _main(
         )
         try:
             _validate_single_expression(args.expression)
-            result = session.evaluate(args.expression, raw=args.raw)
+            result = session.evaluate(
+                args.expression, raw=args.raw, max_operations=max_operations
+            )
         except ValueError as error:
             if args.json:
                 print(_json_error(error, lang))
@@ -725,6 +746,7 @@ def _main(
                     json_output=args.json,
                     precision=precision,
                     angle_unit=angle_unit,
+                    max_operations=max_operations,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -737,6 +759,7 @@ def _main(
                     json_output=args.json,
                     precision=precision,
                     angle_unit=angle_unit,
+                    max_operations=max_operations,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -821,7 +844,7 @@ def _main(
                 break
             if not expr.strip():
                 continue
-            result = session.evaluate(expr, raw=args.raw)
+            result = session.evaluate(expr, raw=args.raw, max_operations=max_operations)
             if args.json:
                 print(_json_success(result, assignment=session.last_assignment))
             elif session.last_assignment is not None:
@@ -857,9 +880,11 @@ def run(
 ) -> int:
     """Run the CLI without changing process streams or exiting the interpreter.
 
-    Streams default to the current standard streams. Returns 0 on success, 1 for
-    evaluation or output errors, 2 for argument errors, and 130 on an uncaught
-    interruption. Interactive Ctrl-C ends the session normally.
+    Streams default to the current standard streams. CLI options are supplied
+    through ``argv``; for example, ``run(["--max-operations", "100", "-e",
+    "1 + 2"])`` applies a per-expression operation budget. Returns 0 on success,
+    1 for evaluation or output errors, 2 for argument errors, and 130 on an
+    uncaught interruption. Interactive Ctrl-C ends the session normally.
     """
     try:
         _main(

@@ -25,6 +25,7 @@ def _run_batch(
     json_output: bool = False,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -62,7 +63,7 @@ def _run_batch(
         if not expr.strip():
             continue
         try:
-            result = session.evaluate(expr, raw=raw)
+            result = session.evaluate(expr, raw=raw, max_operations=max_operations)
         except ValueError as error:
             if json_output:
                 _safe_print(_json_error(error, language, line=line_number), file=stdout)
@@ -98,6 +99,7 @@ def _run_batch_file(
     json_output: bool = False,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -119,6 +121,7 @@ def _run_batch_file(
             json_output=json_output,
             precision=precision,
             angle_unit=angle_unit,
+            max_operations=max_operations,
             stdout=stdout,
             stderr=stderr,
         )

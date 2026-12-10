@@ -182,8 +182,10 @@ means implicit multiplication (`e * 5`).
 
 The default is `point`: `.` is the decimal separator and `1.000` means
 one, not one thousand. Select `comma` to use `,` instead, so `1,000`
-means one. Thousands separators are not supported in either style; write
-`1000` for one thousand. The other separator is rejected rather than guessed.
+means one. In comma mode, optional whitespace around the decimal comma is
+allowed, so `2 , 5` is read as `2,5`. Thousands separators are not supported
+in either style; write `1000` for one thousand. The other separator is rejected
+rather than guessed.
 
 The optional `auto` mode accepts either decimal separator, but rejects literals
 that could also be read as a thousands group, such as `1.000`, `1,000`,
@@ -343,9 +345,10 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Known limitations
 
-- Thousands separators are not supported. In comma mode, the decimal comma
-  must sit directly between digits: `2,5` works, but `2 , 5` is rejected.
-  See [Number formats and locale](#number-formats-and-locale) for style selection.
+- Thousands separators are not supported. In comma mode, whitespace around a
+  decimal comma is allowed (`2 , 5` means `2,5`), but grouping such as
+  `1,000,000` is rejected. See [Number formats and locale](#number-formats-and-locale)
+  for style selection.
 - Nonzero numeric literals too small to represent as a float are rejected rather
   than silently converted to zero. Multiplication, division, exponentiation and
   `exp` likewise raise `underflow` when a nonzero result would round all the

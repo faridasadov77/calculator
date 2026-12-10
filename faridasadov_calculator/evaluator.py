@@ -177,12 +177,20 @@ def to_rpn(
     return output
 
 
+def _validate_operation_limit(limit: int | None) -> None:
+    if limit is not None and (
+        isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
+    ):
+        raise ValueError("max_operations must be a non-negative integer or None")
+
+
 def eval_rpn(
     rpn: list[str | float | Decimal],
     *,
     display_roots: bool = False,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Evaluate Reverse Polish Notation with optional Decimal precision and angle units.
 
@@ -191,6 +199,7 @@ def eval_rpn(
     converted to Decimal and all arithmetic uses that many significant digits.
     """
     precision = validate_precision(precision)
+    _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     context = _context_for_precision(precision)
     context_token = _ACTIVE_DECIMAL_CONTEXT.set(context)
@@ -201,6 +210,7 @@ def eval_rpn(
                 display_roots=display_roots,
                 precision=precision,
                 angle_unit=angle_unit,
+                max_operations=max_operations,
             )
     finally:
         _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
@@ -212,10 +222,16 @@ def _eval_rpn(
     display_roots: bool,
     precision: int | None,
     angle_unit: AngleUnit,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     stack: list[float | Decimal] = []
+    operations = 0
 
     for token in rpn:
+        if isinstance(token, str) and token != "(":
+            operations += 1
+            if max_operations is not None and operations > max_operations:
+                raise CalculatorError("resource_limit", limit=max_operations)
         if isinstance(token, Decimal) or (
             isinstance(token, (int, float)) and not isinstance(token, bool)
         ):
@@ -311,6 +327,7 @@ def evaluate_expression(
     names: Mapping[str, float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Evaluate an expression using binary64 floats or optional Decimal precision.
 
@@ -335,11 +352,17 @@ def evaluate_expression(
     default; built-in functions and ``pi``/``e``/``tau`` cannot be shadowed.
     """
     precision = validate_precision(precision)
+    _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     rpn = _parse_expression(expr, style, names=names, precision=precision)
     return cast(
         float | Decimal,
-        _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+        _core().eval_rpn(
+            rpn,
+            precision=precision,
+            angle_unit=angle_unit,
+            max_operations=max_operations,
+        ),
     )
 
 

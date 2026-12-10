@@ -1,0 +1,73 @@
+# API integration examples
+
+Install the package with `python -m pip install faridasadov-expression-calculator`.
+
+## Independent user sessions
+
+Create one `CalculatorSession` per user or request context; do not share a
+session between users unless shared variables are intended.
+
+```python
+from faridasadov_calculator import CalculatorSession
+
+alice = CalculatorSession(precision=40)
+bob = CalculatorSession()
+alice.evaluate("rate = 1/7")
+print(alice.evaluate("rate * 7"))
+print(bob.variables)  # {}
+```
+
+## Structured errors
+
+```python
+from faridasadov_calculator import CalculatorError, evaluate_expression
+
+try:
+    evaluate_expression("1 / 0")
+except CalculatorError as error:
+    response = {
+        "code": error.code,
+        "message": error.localized("en"),
+        "details": error.details,
+        "position": error.position,
+    }
+```
+
+## Numeric precision and resource budgets
+
+Ordinary evaluation uses binary floating point. For high precision, specify
+Decimal precision. When evaluating user-provided expressions, set an operation
+budget to bound the number of arithmetic operators and function calls. This is
+not a wall-clock timeout; isolate untrusted workloads in a process if a hard
+deadline is required.
+
+```python
+from faridasadov_calculator import evaluate_expression
+
+approximate = evaluate_expression("0.1 + 0.2")
+precise = evaluate_expression("1/7", precision=80, max_operations=100)
+```
+
+A budget exhaustion raises `CalculatorError` with code `resource_limit`. The
+existing expression-length bound and function-specific limits remain in force.
+
+## Minimal web endpoint sketch
+
+Validate request size at the HTTP layer as well as passing an operation budget
+to the evaluator. Translate calculator errors to client errors; avoid returning
+internal tracebacks.
+
+```python
+from faridasadov_calculator import CalculatorError, evaluate_expression
+
+
+def calculate(expression: str) -> dict[str, object]:
+    try:
+        return {"result": str(evaluate_expression(expression, max_operations=2_000))}
+    except CalculatorError as error:
+        return {
+            "error": error.code,
+            "message": error.localized("en"),
+            "position": error.position,
+        }
+```

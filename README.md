@@ -386,6 +386,11 @@ and uses the existing bounded Decimal fallback only for extremes.
 
 ## Development
 
+For contributor setup, conventions, and packaging checks, see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). API integration examples are in
+[`docs/api_examples.md`](docs/api_examples.md), and upgrade notes are in
+[`MIGRATION.md`](MIGRATION.md).
+
 ```console
 $ python -m venv .venv
 $ .venv/bin/pip install -e ".[dev]"
@@ -421,6 +426,9 @@ combined statement and branch coverage.
 | `tests/test_edge_paths.py` | Decimal exception mapping, numeric fallbacks, parser guards and CLI JSON/precision paths |
 | `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |
+| `tests/test_resource_limits.py` | operation-budget validation and controlled rejection |
+| `tests/test_performance.py` | non-timing-sensitive large-expression and batch smoke cases |
+| `tests/test_properties.py` | Hypothesis arithmetic identity checks |
 
 ### Embedding the CLI
 

@@ -13,8 +13,8 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Mapping, NoReturn, Sequence, TextIO
 
-from ._version import __version__
-from .core import (
+from .._version import __version__
+from ..core import (
     CONSTANTS,
     FUNCTIONS,
     MAX_EXPRESSION_LENGTH,
@@ -24,8 +24,8 @@ from .core import (
     evaluate_expression,
     evaluate_for_display,
 )
-from .errors import CalculatorError
-from .number import NAN_INF_RE, NumberStyle, coerce_style, validate_precision
+from ..errors import CalculatorError
+from ..number import NAN_INF_RE, NumberStyle, coerce_style, validate_precision
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
@@ -585,112 +585,7 @@ def _read_interactive(prompt: str) -> str:
     return line
 
 
-def _run_batch(
-    source: TextIO,
-    number_style: NumberStyle,
-    language: str = "tr",
-    raw: bool = False,
-    *,
-    json_output: bool = False,
-    precision: int | None = None,
-    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
-) -> bool:
-    """Read expressions from ``source`` one per line and print each result.
-
-    Results go to stdout; a ``ValueError`` on one line is reported to stderr
-    with its 1-based line number (and a caret when available) while processing
-    continues with the next line. Blank lines within the limit are skipped; lines
-    keep leading and trailing whitespace so the expression length limit means
-    the same thing as in ``-e`` and the Python API. A fresh session keeps
-    variables and ``ans`` isolated to this batch; failed lines do not update
-    either. JSON mode writes one structured record per evaluated line to stdout.
-    Returns ``True`` if every evaluated line succeeded, else ``False``.
-    """
-    stdout = sys.stdout if stdout is None else stdout
-    stderr = sys.stderr if stderr is None else stderr
-    had_error = False
-    session = CalculatorSession(
-        number_style, precision=precision, angle_unit=angle_unit
-    )
-    line_number = 0
-    while True:
-        line_number += 1
-        try:
-            expr = _read_bounded_line(source)
-        except CalculatorError as error:
-            if json_output:
-                _safe_print(_json_error(error, language, line=line_number), file=stdout)
-            else:
-                _print_diagnostic(error, language, stderr, line=line_number)
-            had_error = True
-            continue
-        if expr is None:
-            break
-        if not expr.strip():
-            continue
-        try:
-            result = session.evaluate(expr, raw=raw)
-        except ValueError as error:
-            if json_output:
-                _safe_print(_json_error(error, language, line=line_number), file=stdout)
-            else:
-                _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
-            had_error = True
-            continue
-        if json_output:
-            _safe_print(
-                _json_success(
-                    result, assignment=session.last_assignment, line=line_number
-                ),
-                file=stdout,
-            )
-        elif session.last_assignment is not None:
-            _safe_print(
-                f"{session.last_assignment} = {_format_result(result)}", file=stdout
-            )
-        else:
-            _safe_print(
-                f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
-                file=stdout,
-            )
-    return not had_error
-
-
-def _run_batch_file(
-    path: str,
-    number_style: NumberStyle,
-    language: str = "tr",
-    raw: bool = False,
-    *,
-    json_output: bool = False,
-    precision: int | None = None,
-    angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
-) -> bool:
-    """Run batch mode on a UTF-8 file, tolerating a BOM and bad bytes.
-
-    ``utf-8-sig`` strips a leading byte-order mark, which editors on some
-    platforms write by default. Undecodable bytes are replaced with
-    surrogate escapes instead of aborting the whole file: the evaluator
-    rejects the character and the diagnostic carries its line number, so
-    every other line still produces a result. Only an I/O failure (missing
-    file, directory, read error) propagates as ``OSError``.
-    """
-    with open(path, encoding="utf-8-sig", errors="surrogateescape") as source:
-        return _run_batch(
-            source,
-            number_style,
-            language,
-            raw,
-            json_output=json_output,
-            precision=precision,
-            angle_unit=angle_unit,
-            stdout=stdout,
-            stderr=stderr,
-        )
+from .repl import _run_batch, _run_batch_file  # noqa: E402
 
 
 def _expression_args(argv: Sequence[str]) -> list[str]:

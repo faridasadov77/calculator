@@ -34,7 +34,11 @@ dev = [
 ]
 
 [tool.setuptools]
-packages = ["faridasadov_calculator"]
+packages = [
+    "faridasadov_calculator",
+    "faridasadov_calculator.cli",
+    "faridasadov_calculator.functions",
+]
 
 [tool.setuptools.dynamic]
 version = {attr = "faridasadov_calculator._version.__version__"}

@@ -3,6 +3,7 @@
 import contextlib
 import io
 import math
+from decimal import Decimal
 from typing import Callable
 from unittest.mock import patch
 
@@ -131,7 +132,7 @@ def test_display_reports_operations_undefined_at_snapped_roots(
 ) -> None:
     """Displaying sin(pi) as 0 while 1/sin(pi) prints 8.16e15 was incoherent."""
     assert math.isfinite(evaluate_expression(expression))
-    evaluators: list[Callable[[], float]] = [
+    evaluators: list[Callable[[], float | Decimal]] = [
         lambda: evaluate_for_display(expression, NumberStyle.AUTO),
         lambda: evaluate_display(
             expression, NumberStyle.AUTO, evaluate_expression(expression)

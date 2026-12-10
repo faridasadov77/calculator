@@ -46,7 +46,7 @@ def test_extended_expressions(expression: str, expected: float) -> None:
 
 
 @pytest.mark.parametrize(
-    "expression", ["5 3", "pie", "asin(2)", "acos(-2)", "exp(1000)", "5%0", "2sin 3"]
+    "expression", ["5 3", "pie", "asin(2)", "acos(-2)", "5%0", "2sin 3"]
 )
 def test_invalid_extended_expressions(expression: str) -> None:
     with pytest.raises(ValueError):
@@ -267,7 +267,7 @@ def test_error_codes_and_diagnostics() -> None:
         evaluate_expression("1,000,000")
     assert error.value.code == "grouping"
     assert "thousands separators" in error.value.localized("en")
-    for literal, code in [("1e400", "overflow"), ("inf", "infinity")]:
+    for literal, code in [("1e1000000000", "overflow"), ("inf", "infinity")]:
         with pytest.raises(CalculatorError) as error:
             parse_number(literal)
         assert error.value.code == code

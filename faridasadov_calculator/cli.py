@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import unicodedata
+from decimal import Decimal
 from functools import partial
 from typing import Any, Mapping, NoReturn, Sequence, TextIO
 
@@ -406,21 +407,56 @@ def _evaluate_for_display(
     style: NumberStyle,
     raw: bool = False,
     *,
-    names: Mapping[str, float] | None = None,
-) -> float:
+    names: Mapping[str, float | Decimal] | None = None,
+) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
     if raw:
         return evaluate_expression(expr, style, names=names)
     return evaluate_for_display(expr, style, names=names)
 
 
-def _display_result(expr: str, result: float, style: NumberStyle) -> str:
+def _display_result(expr: str, result: float | Decimal, style: NumberStyle) -> str:
     """Format using the shared single-parse display evaluator and raw ``result``."""
     return _format_result(evaluate_display(expr, style, result))
 
 
-def _format_result(result: float) -> str:
+def _format_decimal(result: Decimal) -> str:
+    """Format Decimal with float-repr's fixed/scientific notation thresholds."""
+    if result == 0:
+        return "0"
+    parts = result.as_tuple()
+    digits = list(parts.digits)
+    exponent = int(parts.exponent)
+    while len(digits) > 1 and digits[-1] == 0:
+        digits.pop()
+        exponent += 1
+
+    coefficient = "".join(str(digit) for digit in digits)
+    adjusted = len(coefficient) + exponent - 1
+    sign = "-" if parts.sign else ""
+    if adjusted >= 16 or adjusted <= -5:
+        mantissa = coefficient[0]
+        if len(coefficient) > 1:
+            mantissa += "." + coefficient[1:]
+        exponent_text = f"{adjusted:+d}"
+        exponent_sign = exponent_text[0]
+        exponent_digits = exponent_text[1:].zfill(2)
+        return f"{sign}{mantissa}e{exponent_sign}{exponent_digits}"
+
+    point = len(coefficient) + exponent
+    if point <= 0:
+        body = "0." + "0" * -point + coefficient
+    elif point >= len(coefficient):
+        body = coefficient + "0" * (point - len(coefficient))
+    else:
+        body = coefficient[:point] + "." + coefficient[point:]
+    return sign + body
+
+
+def _format_result(result: float | Decimal) -> str:
     """Format a result for display, showing negative zero as zero."""
+    if isinstance(result, Decimal):
+        return _format_decimal(result)
     if result == 0:
         result = 0.0
     text = repr(result)
@@ -499,7 +535,7 @@ def _run_batch(
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     had_error = False
-    ans: float | None = None
+    ans: float | Decimal | None = None
     line_number = 0
     while True:
         line_number += 1
@@ -724,7 +760,7 @@ def _main(
             raise EOFError
         return line
 
-    ans: float | None = None
+    ans: float | Decimal | None = None
     while True:
         expr: str | None = None
         try:

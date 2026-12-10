@@ -218,24 +218,47 @@ def tokenize(
                 i += 1
         elif "0" <= ch <= "9" or ch == ".":
             j = i
+            mantissa_chars: list[str] = []
             while j < len(expr):
-                if (
-                    "0" <= expr[j] <= "9"
-                    or expr[j] == "."
-                    or (
-                        expr[j] == ","
-                        and j > i
-                        and "0" <= expr[j - 1] <= "9"
-                        and j + 1 < len(expr)
-                        and "0" <= expr[j + 1] <= "9"
-                    )
+                if "0" <= expr[j] <= "9" or expr[j] == ".":
+                    mantissa_chars.append(expr[j])
+                    j += 1
+                elif (
+                    style == NumberStyle.DECIMAL_COMMA
+                    and mantissa_chars
+                    and "0" <= mantissa_chars[-1] <= "9"
                 ):
+                    # In comma mode, whitespace around the decimal comma is
+                    # cosmetic; consume it only when digits bracket the comma.
+                    comma = j
+                    while comma < len(expr) and expr[comma].isspace():
+                        comma += 1
+                    if comma < len(expr) and expr[comma] == ",":
+                        after_comma = comma + 1
+                        while after_comma < len(expr) and expr[after_comma].isspace():
+                            after_comma += 1
+                        if after_comma < len(expr) and "0" <= expr[after_comma] <= "9":
+                            mantissa_chars.append(",")
+                            j = after_comma
+                            continue
+                    break
+                elif (
+                    expr[j] == ","
+                    and j > i
+                    and "0" <= expr[j - 1] <= "9"
+                    and j + 1 < len(expr)
+                    and "0" <= expr[j + 1] <= "9"
+                ):
+                    # In auto/point mode, commas are consumed only when
+                    # directly between digits, preserving their existing errors.
+                    mantissa_chars.append(",")
                     j += 1
                 else:
                     break
-            mantissa_end = j
+            mantissa = "".join(mantissa_chars)
             # Optional exponent (1e5, 2.5E-3). Only consumed when digits follow,
             # so "2 * e" and "2e" keep treating 'e' as Euler's constant.
+            exponent_start = j
             if j < len(expr) and expr[j] in "eE":
                 k = j + 1
                 if k < len(expr) and expr[k] in "+-":
@@ -244,10 +267,7 @@ def tokenize(
                     while k < len(expr) and "0" <= expr[k] <= "9":
                         k += 1
                     j = k
-            num_str = expr[i:j]
-            # The separator checks must see the mantissa the user typed, not
-            # the raw text: "1.000e2" is as ambiguous as "1.000".
-            mantissa = expr[i:mantissa_end]
+            num_str = mantissa + expr[exponent_start:j]
             try:
                 check_literal_style(mantissa, num_str, style)
                 number = parse_number(num_str.replace(",", "."))

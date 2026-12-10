@@ -363,8 +363,14 @@ class TestEvaluateExpression:
         assert evaluate_expression("(2,5 + 1,5) * 2", "auto") == 8.0
         assert evaluate_expression("2,5e-1", "auto") == 0.25
 
-    def test_decimal_comma_must_touch_digits(self) -> None:
-        # A spaced or trailing comma is still an invalid character...
+    def test_decimal_comma_allows_surrounding_whitespace_in_comma_style(self) -> None:
+        assert evaluate_expression("2 , 5", "comma") == 2.5
+        assert evaluate_expression("2, 5", "comma") == 2.5
+        assert evaluate_expression("2 ,5", "comma") == 2.5
+        assert evaluate_expression("2 , 5e-1 + 1", "comma") == 1.25
+
+    def test_decimal_comma_must_touch_digits_in_auto_style(self) -> None:
+        # Auto mode retains its strict separator parsing.
         with pytest.raises(ValueError, match="Geçersiz karakter"):
             evaluate_expression("2 ,5", "auto")
         with pytest.raises(ValueError, match="Geçersiz karakter"):

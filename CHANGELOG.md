@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** The CLI and Python expression APIs now default to decimal point
   instead of `auto`. Use `--number-style comma` or `style="comma"` for decimal
   commas; explicitly select `auto` to retain the previous ambiguity checks.
-  Thousands separators remain unsupported.
+  Thousands separators remain unsupported. Comma mode accepts whitespace around
+  the decimal comma (for example, `2 , 5`).
 
 ### Added
 

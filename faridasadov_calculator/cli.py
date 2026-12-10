@@ -96,6 +96,24 @@ def _redirect_stdout_to_devnull() -> None:
         pass
 
 
+def _flush_stdout_or_exit(status: int) -> None:
+    """Flush stdout before a ``sys.exit()`` status propagates.
+
+    ``main()`` flushes inside its exception handler so a closed downstream
+    pipe surfaces as ``BrokenPipeError`` there instead of an "Exception
+    ignored" traceback (and CPython's flush-failure status 120) during
+    interpreter shutdown. Exits through ``sys.exit()`` skip that flush, so
+    they route through here: if the flush itself fails, the /dev/null
+    redirection silences the shutdown flush and the status keeps the
+    documented contract — a cut-short success (``--help`` into a closed
+    pipe) becomes status 1, like the evaluation paths.
+    """
+    try:
+        sys.stdout.flush()
+    except (OSError, UnicodeEncodeError):
+        _exit_after_output_failure(status or 1)
+
+
 # A bare option-like token after -e/--expression is ambiguous with valid
 # double-unary expressions such as --2 and --pi. Preserve unknown options so
 # argparse can diagnose them, while still attaching values that are clearly
@@ -784,8 +802,9 @@ def main(
 
     Output streams are switched to a backslash-escaping error handler first,
     so the Turkish UI cannot crash under an ASCII locale, and a closed
-    downstream pipe (``calculator -e 1+1 | head -0``) exits with status 1
-    and no traceback.
+    downstream pipe (``calculator -e 1+1 | head -0``, or a batch run with a
+    failed line) exits with status 1 and no traceback — success and
+    ``sys.exit()`` paths alike.
     """
     _configure_streams()
     try:
@@ -793,6 +812,14 @@ def main(
         # Flush here, inside the handler: a closed downstream pipe otherwise
         # surfaces as an "Exception ignored" traceback during shutdown.
         sys.stdout.flush()
+    except SystemExit as error:
+        # argparse's --help/--version and _main's failure paths (failed -e
+        # expression, failed batch line) exit through sys.exit(), which skips
+        # the flush above. Flush here so a closed downstream pipe stays quiet
+        # instead of printing "Exception ignored ... BrokenPipeError" during
+        # interpreter shutdown with CPython's flush-failure status 120.
+        _flush_stdout_or_exit(error.code if isinstance(error.code, int) else 1)
+        raise
     except KeyboardInterrupt:
         # Conventional 128 + SIGINT, and no traceback while reading input.
         _exit_after_output_failure(130)

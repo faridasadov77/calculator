@@ -360,7 +360,7 @@ def _decimal_to_int_exp(value: Decimal) -> tuple[int, int]:
         coeff = coeff * 10 + d
     if sign:
         coeff = -coeff
-    return coeff, exp
+    return coeff, exp  # type: ignore[return-value]
 
 
 def _int_to_decimal(coeff: int, exp: int) -> Decimal:
@@ -404,7 +404,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                 exp_diff = exp_a - exp_b
                 b_abs = abs(coeff_b)
                 if b_abs == 0:
-                    raise CalculatorError("division_zero")
+                    raise CalculatorError("division_zero")  # noqa: TRY301
                 if b_abs == 1:
                     r_abs = 0
                 else:
@@ -413,10 +413,9 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                     a_mod = coeff_a % b_abs
                     p_mod = pow(10, exp_diff, b_abs)
                     r_abs = (a_mod * p_mod) % b_abs
-                if coeff_b > 0:
-                    r_prime = r_abs
-                else:
-                    r_prime = r_abs - b_abs if r_abs != 0 else 0
+                r_prime = (  # noqa: SIM108
+                    r_abs if coeff_b > 0 else r_abs - b_abs if r_abs != 0 else 0
+                )
                 if r_prime == 0:
                     return _check_decimal_result(Decimal(0), nonzero_inputs=False)
                 result = _int_to_decimal(r_prime, exp_b)

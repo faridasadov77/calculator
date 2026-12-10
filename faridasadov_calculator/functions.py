@@ -177,10 +177,20 @@ def _named_value(
             with localcontext(_context_for_precision(precision)):
                 return +value
         return value
-    if precision is not None:
-        if isinstance(value, int):
+    if isinstance(value, int):
+        if precision is not None:
             with localcontext(_context_for_precision(precision)):
-                return +Decimal(value)
+                return +_decimal_from_int(value)
+        try:
+            number = float(value)
+        except OverflowError:
+            return _decimal_from_int(value)
+        if not math.isfinite(number):
+            return _decimal_from_int(value)
+        if abs(number) < _MIN_NORMAL and value != 0:
+            return _decimal_from_int(value)
+        return number
+    if precision is not None:
         number = float(value)
         if not math.isfinite(number):
             raise CalculatorError("invalid_name_value", name=name, position=position)

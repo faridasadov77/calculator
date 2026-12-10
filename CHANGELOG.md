@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Unicode identifiers now use full case folding while keeping composed and
+  decomposed Turkish dotted-I names equivalent. Large integer values supplied
+  through `names=` now use the safe Decimal conversion path when needed.
+- `CalculatorSession.evaluate()` now accepts the same optional
+  `max_operations` budget as stateless evaluation; failed assignments remain
+  transactional when the budget is exceeded.
+- Local `make test` now enforces the CI 95% branch-and-statement coverage gate.
 - Tiny and huge values now use a bounded-precision `Decimal` fallback when
   binary64 floats would underflow to zero, become subnormal, or overflow. Normal
   range operations remain floats, preserving established results such as

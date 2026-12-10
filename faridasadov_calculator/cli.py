@@ -472,7 +472,7 @@ def _evaluate_for_display(
     style: NumberStyle,
     raw: bool = False,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
 ) -> float | Decimal:

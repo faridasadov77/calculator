@@ -8,13 +8,34 @@ Create one `CalculatorSession` per user or request context; do not share a
 session between users unless shared variables are intended.
 
 ```python
-from faridasadov_calculator import CalculatorSession
+from faridasadov_calculator import CalculatorError, CalculatorSession
 
 alice = CalculatorSession(precision=40)
 bob = CalculatorSession()
-alice.evaluate("rate = 1/7")
-print(alice.evaluate("rate * 7"))
+alice.evaluate("rate = 1/7", max_operations=100)
+print(alice.evaluate("rate * 7", max_operations=100))
 print(bob.variables)  # {}
+
+# Failed assignments do not update the variable or previous answer.
+try:
+    alice.evaluate("rate = 1 + 2", max_operations=0)
+except CalculatorError as error:
+    assert error.code == "resource_limit"
+```
+
+## Named numeric values
+
+Named constants accept integers, floats, and finite `Decimal` values. Integer
+inputs are included in the public type annotations; very large integers remain
+supported without forcing Python's integer-to-string conversion limit.
+
+```python
+from faridasadov_calculator import evaluate_expression
+
+TAX_RATE = 20
+subtotal = evaluate_expression(
+    "price * (1 + tax / 100)", names={"price": 125, "tax": TAX_RATE}
+)
 ```
 
 ## Structured errors

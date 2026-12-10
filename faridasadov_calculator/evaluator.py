@@ -67,7 +67,7 @@ def _core() -> Any:
 def to_rpn(
     tokens: list[Token],
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
 ) -> list[str | float | Decimal]:
     """Convert tokens to Reverse Polish Notation using Shunting Yard algorithm.
@@ -324,7 +324,7 @@ def evaluate_expression(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
@@ -370,7 +370,7 @@ def _parse_expression(
     expr: str,
     style: NumberStyle | str,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
 ) -> list[str | float | Decimal]:
     """Build validated RPN once, shared by raw and display evaluation."""
@@ -391,14 +391,21 @@ def _eval_display_rpn(
     *,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Evaluate validated RPN under the CLI exact-root display convention."""
     precision = validate_precision(precision)
+    _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     if raw_result is not None:
         actual = cast(
             float | Decimal,
-            _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+            _core().eval_rpn(
+                rpn,
+                precision=precision,
+                angle_unit=angle_unit,
+                max_operations=max_operations,
+            ),
         )
         if actual != raw_result:
             raise ValueError("result does not match the expression's raw value")
@@ -411,12 +418,22 @@ def _eval_display_rpn(
             if raw_result is not None
             else cast(
                 float | Decimal,
-                _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit),
+                _core().eval_rpn(
+                    rpn,
+                    precision=precision,
+                    angle_unit=angle_unit,
+                    max_operations=max_operations,
+                ),
             )
         )
     if raw_result is None:
         try:
-            _core().eval_rpn(rpn, precision=precision, angle_unit=angle_unit)
+            _core().eval_rpn(
+                rpn,
+                precision=precision,
+                angle_unit=angle_unit,
+                max_operations=max_operations,
+            )
         except ValueError as raw_error:
             try:
                 return cast(
@@ -426,6 +443,7 @@ def _eval_display_rpn(
                         display_roots=True,
                         precision=precision,
                         angle_unit=angle_unit,
+                        max_operations=max_operations,
                     ),
                 )
             except (ValueError, OverflowError):
@@ -437,6 +455,7 @@ def _eval_display_rpn(
             display_roots=True,
             precision=precision,
             angle_unit=angle_unit,
+            max_operations=max_operations,
         ),
     )
 
@@ -446,9 +465,10 @@ def evaluate_display(
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     result: float | Decimal | None = None,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Evaluate with the CLI exact-root convention, parsing the expression once.
 
@@ -456,24 +476,35 @@ def evaluate_display(
     checked against the expression and a mismatch raises ``ValueError``.
     """
     precision = validate_precision(precision)
+    _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     rpn = _parse_expression(expr, style, names=names, precision=precision)
-    return _eval_display_rpn(rpn, result, precision=precision, angle_unit=angle_unit)
+    return _eval_display_rpn(
+        rpn,
+        result,
+        precision=precision,
+        angle_unit=angle_unit,
+        max_operations=max_operations,
+    )
 
 
 def evaluate_for_display(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    names: Mapping[str, float | Decimal] | None = None,
+    names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+    max_operations: int | None = None,
 ) -> float | Decimal:
     """Apply the CLI convention while parsing once and retaining raw errors."""
     precision = validate_precision(precision)
+    _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     rpn = _parse_expression(expr, style, names=names, precision=precision)
-    return _eval_display_rpn(rpn, precision=precision, angle_unit=angle_unit)
+    return _eval_display_rpn(
+        rpn, precision=precision, angle_unit=angle_unit, max_operations=max_operations
+    )
 
 
 class CalculatorSession:
@@ -500,7 +531,7 @@ class CalculatorSession:
         self.last_assignment: str | None = None
 
     @property
-    def variables(self) -> Mapping[str, float | Decimal]:
+    def variables(self) -> Mapping[str, int | float | Decimal]:
         """Read-only view of the session's named values (excluding ``ans``)."""
         return MappingProxyType(self._variables.copy())
 
@@ -515,13 +546,23 @@ class CalculatorSession:
         self._ans = None
         self.last_assignment = None
 
-    def evaluate(self, expression: str, *, raw: bool = False) -> float | Decimal:
+    def evaluate(
+        self,
+        expression: str,
+        *,
+        raw: bool = False,
+        max_operations: int | None = None,
+    ) -> float | Decimal:
         """Evaluate an expression or ``name = expression`` in this session.
 
         By default the CLI exact-root display convention is used. Set ``raw``
         for the same unadjusted numerical semantics as ``evaluate_expression``.
+        ``max_operations`` applies the same per-evaluation resource budget as
+        the stateless API. A failed assignment leaves variables and ``ans``
+        unchanged.
         """
         _check_length(expression)
+        _validate_operation_limit(max_operations)
         self.last_assignment = None
         equals = expression.find("=")
         names = dict(self._variables)
@@ -535,6 +576,7 @@ class CalculatorSession:
                 names=names or None,
                 precision=self.precision,
                 angle_unit=self.angle_unit,
+                max_operations=max_operations,
             )
             self._ans = result
             return result
@@ -550,7 +592,7 @@ class CalculatorSession:
             or any(
                 not (
                     character.isalpha()
-                    or character == "\\u0307"
+                    or character == "\u0307"
                     or "0" <= character <= "9"
                 )
                 for character in target
@@ -563,10 +605,12 @@ class CalculatorSession:
                 names=names or None,
                 precision=self.precision,
                 angle_unit=self.angle_unit,
+                max_operations=max_operations,
             )
         name = _normalize_word(target)
         if name in CONSTANTS or name in FUNCTIONS or name == "ans":
-            raise CalculatorError("reserved_name", name=name, position=0)
+            target_start = expression.find(target)
+            raise CalculatorError("reserved_name", name=name, position=target_start)
         right_start = equals + 1
         right = expression[right_start:]
         if not right.strip():
@@ -578,6 +622,7 @@ class CalculatorSession:
                 names=names or None,
                 precision=self.precision,
                 angle_unit=self.angle_unit,
+                max_operations=max_operations,
             )
         except CalculatorError as error:
             if error.position is None:

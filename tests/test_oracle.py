@@ -16,6 +16,7 @@ the calculator retains the nonzero Decimal result instead.
 import math
 import random
 from decimal import Decimal
+from fractions import Fraction
 
 import pytest
 
@@ -50,6 +51,37 @@ _PYTHON_NUMBERS = NumberStyle.DECIMAL_POINT
 
 def _evaluate(src: str) -> float | Decimal:
     return evaluate_expression(src, _PYTHON_NUMBERS)
+
+
+def _fraction_modulo(a: Decimal, b: Decimal) -> Fraction:
+    """Compute the exact Python-style remainder using rational arithmetic."""
+    dividend = Fraction(a)
+    divisor = Fraction(b)
+    return dividend - (dividend // divisor) * divisor
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        # Exercise the direct exact construction above its 4,300-digit limit.
+        ("123.456", "-7e5000"),
+        # Exercise the large exponent-gap q=-1 path and its sign mirror.
+        ("123.456", "-7e15000"),
+        ("-123.456", "7e15000"),
+        # The same wide-gap branch should return the dividend when q is zero.
+        ("1.25", "1e15000"),
+        # The opposite exponent ordering uses modular exponentiation for q≫1.
+        ("1e15000", "-7"),
+    ],
+)
+def test_decimal_modulo_matches_exact_fraction_oracle(left: str, right: str) -> None:
+    """Decimal modulo stays exact across wide exponent gaps and quotient sizes."""
+    actual = evaluate_expression(f"({left}) % ({right})", _PYTHON_NUMBERS, precision=50)
+    assert isinstance(actual, Decimal)
+    matches_reference = Fraction(actual) == _fraction_modulo(
+        Decimal(left), Decimal(right)
+    )
+    assert matches_reference, f"Decimal modulo diverged for {left} % {right}"
 
 
 def test_matches_python_eval_oracle() -> None:

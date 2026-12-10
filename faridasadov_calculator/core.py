@@ -829,6 +829,20 @@ def _abs(a: float | Decimal) -> float | Decimal:
     return cast(float | Decimal, abs(a))
 
 
+def _factorial(a: float | Decimal) -> float | Decimal:
+    """Return n! for non-negative integer arguments within binary64 range."""
+    if isinstance(a, Decimal):
+        if not a.is_finite():
+            raise CalculatorError("domain")
+    elif not math.isfinite(a):
+        raise CalculatorError("domain")
+    if a < 0 or a != math.floor(a):
+        raise CalculatorError("domain")
+    if a > 170:
+        raise CalculatorError("overflow")
+    return float(math.factorial(int(a)))
+
+
 _FUNCTIONS: dict[str, Callable[[float | Decimal], float | Decimal]] = {
     "sqrt": _sqrt,
     "cbrt": _cbrt,
@@ -839,6 +853,7 @@ _FUNCTIONS: dict[str, Callable[[float | Decimal], float | Decimal]] = {
     "log2": _log2,
     "ln": _ln,
     "abs": _abs,
+    "factorial": _factorial,
     "asin": _asin,
     "acos": _acos,
     "atan": _atan,

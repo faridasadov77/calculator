@@ -344,6 +344,8 @@ class TestNewFunctionsAndNames:
             ("round(2.6)", 3.0),
             ("trunc(-2.9)", -2.0),
             ("trunc(2.9)", 2.0),
+            ("factorial(0)", 1.0),
+            ("factorial(5)", 120.0),
             ("tau / pi", 2.0),
             ("pi2", 2 * math.pi),
         ],

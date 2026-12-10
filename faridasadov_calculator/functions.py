@@ -655,6 +655,30 @@ def _abs(a: float | Decimal) -> float | Decimal:
     return cast(float | Decimal, abs(a))
 
 
+def _decimal_from_int(value: int) -> Decimal:
+    """Convert an int to Decimal without a giant int-to-string conversion.
+
+    The pure-Python decimal implementation builds ``Decimal(value)`` via
+    ``str(value)``, which hits Python's 4,300-digit conversion limit for large
+    factorial results. Chunking keeps every string conversion small and works
+    with both decimal implementations.
+    """
+    sign = 1 if value < 0 else 0
+    value = abs(value)
+    if value == 0:
+        return Decimal(0)
+    chunk_base = 10**9
+    chunks: list[int] = []
+    while value:
+        value, remainder = divmod(value, chunk_base)
+        chunks.append(remainder)
+    digits: list[int] = []
+    digits.extend(int(digit) for digit in str(chunks.pop()))
+    for chunk in reversed(chunks):
+        digits.extend(int(digit) for digit in f"{chunk:09d}")
+    return Decimal((sign, tuple(digits), 0))
+
+
 def _factorial(a: float | Decimal) -> float | Decimal:
     """Return n! up to a practical cap, using Decimal beyond binary64 range."""
     if isinstance(a, Decimal):
@@ -675,7 +699,7 @@ def _factorial(a: float | Decimal) -> float | Decimal:
     exact = math.factorial(integer)
     if isinstance(a, Decimal) or integer > 170:
         with localcontext(_decimal_context()):
-            return +Decimal(exact)
+            return +_decimal_from_int(exact)
     return float(exact)
 
 

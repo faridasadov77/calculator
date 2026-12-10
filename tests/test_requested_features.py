@@ -147,9 +147,31 @@ def test_factorial_uses_decimal_above_binary64_and_has_a_work_limit() -> None:
     assert error.value.code == "overflow"
 
 
+def _assert_factorial_child_succeeds(script: str) -> None:
+    """Run a factorial check in a killable child process.
+
+    A regression can spend minutes inside math.floor(), which an in-process
+    pytest timeout cannot reliably interrupt on every supported platform.
+    """
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(script)],
+            cwd=Path(__file__).resolve().parents[1],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        pytest.fail(f"factorial child process hung: {error}")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
 def test_factorial_huge_decimal_exponents_are_rejected_promptly() -> None:
     """A short huge-exponent literal must not expand into a giant integer."""
-    script = textwrap.dedent(
+    _assert_factorial_child_succeeds(
         """
         from decimal import Decimal
 
@@ -182,22 +204,26 @@ def test_factorial_huge_decimal_exponents_are_rejected_promptly() -> None:
         print("ok")
         """
     )
-    # A regression spends minutes inside math.floor(), which an in-process
-    # pytest timeout cannot reliably interrupt on every supported platform.
-    try:
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            cwd=Path(__file__).resolve().parents[1],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=10,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as error:
-        pytest.fail(f"factorial expanded a huge Decimal: {error}")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "ok"
+
+
+def test_factorial_large_result_works_with_pure_python_decimal() -> None:
+    """Python 3.15 CI builds without _decimal; Decimal(int) hits str's limit."""
+    _assert_factorial_child_succeeds(
+        """
+        import sys
+
+        sys.modules["_decimal"] = None
+        from decimal import Decimal
+
+        assert "_pydecimal" in sys.modules
+        from faridasadov_calculator import evaluate_expression
+
+        result = evaluate_expression("factorial(10000)")
+        assert isinstance(result, Decimal)
+        assert result.adjusted() == 35659
+        print("ok")
+        """
+    )
 
 
 def test_session_variables_assignments_are_isolated_and_transactional() -> None:

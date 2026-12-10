@@ -8,6 +8,7 @@ produces a wrong answer instead of an error.
 """
 
 import math
+from decimal import Decimal
 from typing import Callable, cast
 
 import pytest
@@ -116,7 +117,7 @@ class TestEvalRpnGuards:
             eval_rpn([5.0, 3.0, "^"])
 
     def test_non_string_rpn_token_is_rejected(self) -> None:
-        invalid_rpn = cast(list[str | float], [object()])
+        invalid_rpn = cast(list[str | float | Decimal], [object()])
         with pytest.raises(ValueError, match="Geçersiz ifade"):
             eval_rpn(invalid_rpn)
 

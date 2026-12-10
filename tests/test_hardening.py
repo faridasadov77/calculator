@@ -56,6 +56,93 @@ def test_decimal_cli_format_preserves_significant_digits_without_context_roundin
     assert _format_result(Decimal("-0")) == "0"
 
 
+class TestDecimalFallbackDispatch:
+    def test_numeric_validation_and_named_values(self) -> None:
+        assert core._checked(Decimal("2.5")) == Decimal("2.5")
+        with pytest.raises(CalculatorError, match="çok büyük"):
+            core._checked(Decimal("Infinity"))
+        with pytest.raises(CalculatorError) as error:
+            core._check_decimal_result(Decimal(0), nonzero_inputs=True)
+        assert error.value.code == "underflow"
+        assert core._check_decimal_result(Decimal(0), nonzero_inputs=False) == 0
+
+        assert evaluate_expression("ans", names={"ans": Decimal("1e-400")}) == Decimal(
+            "1e-400"
+        )
+        assert evaluate_expression("ans", names={"ans": 5e-324}) == Decimal("5e-324")
+        assert evaluate_expression("ans", names={"ans": 0}) == 0.0
+        for invalid in (True, "2", Decimal("Infinity"), float("inf"), 10**400):
+            with pytest.raises(CalculatorError) as error:
+                evaluate_expression(
+                    "ans", names=cast(dict[str, float | Decimal], {"ans": invalid})
+                )
+            assert error.value.code == "invalid_name_value"
+
+    def test_float_operations_fall_back_on_extremes(self) -> None:
+        assert core.OPERATORS["*"](1e200, 1e200) == Decimal("1e400")
+        assert core.OPERATORS["*"](5e-324, 1.0) == Decimal("5e-324")
+        assert core.OPERATORS["+"](1e308, 1e308) == Decimal("2e308")
+        assert core.OPERATORS["+"](5e-324, 0.0) == Decimal("5e-324")
+        assert core.OPERATORS["+"](1e308, -1e308) == 0.0
+        assert core.OPERATORS["-"](5e-324, 0.0) == Decimal("5e-324")
+        assert core.OPERATORS["-"](1e308, -1e308) == Decimal("2e308")
+        assert core.OPERATORS["/"](1e308, 1e-308) == Decimal("1e616")
+        assert core.OPERATORS["/"](1e-300, 1e300) == Decimal("1e-600")
+        assert core.OPERATORS["%"](Decimal(-5), Decimal(3)) == Decimal(1)
+        with pytest.raises(CalculatorError) as error:
+            core.OPERATORS["%"](Decimal(5), Decimal(0))
+        assert error.value.code == "division_zero"
+
+    def test_power_decimal_fallback_domains_and_ranges(self) -> None:
+        assert core.OPERATORS["**"](10.0, 400.0) == Decimal("1e400")
+        assert core.OPERATORS["**"](0.5, 2000.0) == Decimal(
+            "8.7098098162172166755761954947788722958591037427054E-603"
+        )
+        with pytest.raises(CalculatorError) as error:
+            core.OPERATORS["**"](Decimal(0), Decimal(-1))
+        assert error.value.code == "zero_power"
+        with pytest.raises(CalculatorError) as error:
+            core.OPERATORS["**"](Decimal(-1), Decimal("0.5"))
+        assert error.value.code == "complex_power"
+        with pytest.raises(CalculatorError) as error:
+            core.OPERATORS["**"](Decimal("1e999999999"), Decimal(2))
+        assert error.value.code == "overflow"
+
+    def test_decimal_function_paths_and_trig_display(self) -> None:
+        tiny = Decimal("1e-400")
+        assert core._FUNCTIONS["sin"](tiny) > 0
+        assert core._FUNCTIONS["cos"](tiny) == Decimal(1)
+        assert core._FUNCTIONS["tan"](tiny) > 0
+        assert core._FUNCTIONS["sin"](Decimal("0.25")) == Decimal(str(math.sin(0.25)))
+        assert core._FUNCTIONS["cos"](Decimal("0.25")) == Decimal(str(math.cos(0.25)))
+        assert core._FUNCTIONS["tan"](Decimal("0.25")) == Decimal(str(math.tan(0.25)))
+        assert core._FUNCTIONS["sqrt"](tiny) == Decimal("1e-200")
+        assert core._FUNCTIONS["cbrt"](Decimal(0)) == 0
+        assert core._FUNCTIONS["cbrt"](Decimal(-8)) == Decimal(-2)
+        assert core._FUNCTIONS["log"](Decimal("1e-400")) == Decimal(-400)
+        assert core._FUNCTIONS["log2"](Decimal(2)) == Decimal(1)
+        assert core._FUNCTIONS["ln"](Decimal(1)) == Decimal(0)
+        assert core._FUNCTIONS["asin"](Decimal("0.5")) == Decimal(str(math.asin(0.5)))
+        assert core._FUNCTIONS["acos"](Decimal("0.5")) == Decimal(str(math.acos(0.5)))
+        assert core._FUNCTIONS["atan"](Decimal("0.5")) == Decimal(str(math.atan(0.5)))
+        assert core._FUNCTIONS["exp"](Decimal(-1000)) > 0
+        assert isinstance(core._FUNCTIONS["exp"](1000.0), Decimal)
+        assert isinstance(core._FUNCTIONS["exp"](-1000.0), Decimal)
+        for name in ("floor", "ceil", "round", "trunc", "abs"):
+            assert isinstance(core._FUNCTIONS[name](Decimal("1.25")), Decimal)
+        decimal_pi = Decimal(str(math.pi))
+        assert core._display_trig("sin", decimal_pi, Decimal("1e-16")) == 0
+        with pytest.raises(CalculatorError) as error:
+            core._display_trig("tan", decimal_pi / 2, Decimal("1e16"))
+        assert error.value.code == "tan_pole"
+        assert core._display_trig("sin", Decimal("0.25"), Decimal("0.2")) == Decimal(
+            "0.2"
+        )
+        with pytest.raises(CalculatorError) as error:
+            core._check_angle(Decimal("1e20"))
+        assert error.value.code == "trig_precision"
+
+
 class TestUnderflowGuards:
     @pytest.mark.parametrize(
         ("expression", "expected"),

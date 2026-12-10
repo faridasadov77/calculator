@@ -162,6 +162,21 @@ The default keeps binary64 behavior for ordinary values and uses Decimal only
 for values outside binary64's normal range. Decimal precision is significant
 precision, not a fixed-point currency/rounding policy.
 
+Use `--max-operations N` to cap the arithmetic operators and function calls in
+each expression. It is available with `-e`, file or stdin batch input, JSON
+stdin, and interactive input; the default is unlimited. A literal can be
+allowed with a zero budget, while any operation or function call exceeds it:
+
+```console
+$ calculator --language en --max-operations 2 -e "1 + 2 * 3"
+Result: 7
+```
+
+Exhausting the budget reports a `resource_limit` error. This is an operation
+count, not a wall-clock timeout; use a process-level timeout or isolation when
+a hard deadline is required. Embedded callers can pass the same option through
+`run(argv)`, for example `run(["--max-operations", "100", "-e", "1 + 2"])`.
+
 Add `--json` for machine-readable output. Each evaluated input is one JSON
 object; batch and stream errors are JSON records on stdout too, so stdout stays
 valid JSON Lines and evaluation failures still return status 1. With no `-e` or
@@ -440,7 +455,7 @@ combined statement and branch coverage.
 | `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
 | `tests/test_statistics_combinatorics.py` | statistics and combinatorics functions, Decimal results and domain errors |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |
-| `tests/test_resource_limits.py` | operation-budget validation and controlled rejection |
+| `tests/test_resource_limits.py` | API and CLI operation-budget validation and controlled rejection |
 | `tests/test_performance.py` | non-timing-sensitive large-expression and batch smoke cases |
 | `tests/test_properties.py` | Hypothesis arithmetic identity checks |
 
@@ -452,7 +467,9 @@ provide input; it does not reconfigure or replace the process standard streams.
 Argument errors return 2, evaluation errors return 1, and interruption while
 reading batch input returns 130 (interactive Ctrl-C ends the session normally).
 The executable entry point `main()` retains its process-level pipe handling.
-Use `calculator --version` to print the installed version.
+Pass `--max-operations N` in `argv` to apply the per-expression budget while
+embedding the CLI; it works in single-expression, batch, stdin and interactive
+modes. Use `calculator --version` to print the installed version.
 
 `evaluate_display` accepts a legacy `result` argument, but now validates it
 against the raw evaluation and raises `ValueError` if it is stale.
@@ -503,8 +520,10 @@ interactive modes.
 
 The character cap is an input-size bound, not a CPU-time budget: an expression
 within the cap can still contain many expensive high-precision function calls.
-Applications evaluating untrusted expressions should also enforce a
-process-level timeout or resource limit.
+Set `--max-operations N` in the CLI or `max_operations=N` in the Python API to
+bound arithmetic operators and function calls per expression. This is not a
+wall-clock timeout; applications evaluating untrusted expressions should also
+enforce a process-level timeout or resource limit.
 
 Python API exceptions retain Turkish `str(error)` messages for compatibility;
 use `error.localized("en")` for English, or inspect stable `error.code`,

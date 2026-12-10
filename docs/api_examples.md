@@ -71,6 +71,18 @@ precise = evaluate_expression("1/7", precision=80, max_operations=100)
 
 A budget exhaustion raises `CalculatorError` with code `resource_limit`. The
 existing expression-length bound and function-specific limits remain in force.
+The CLI provides the same per-expression budget as `--max-operations N` in
+single-expression, file/stdin batch, JSON stdin, and interactive modes. The
+embedded `run()` accepts it through its normal `argv` argument:
+
+```python
+from faridasadov_calculator import run
+
+status = run(["--language", "en", "--max-operations", "100", "-e", "1 + 2"])
+```
+
+Like the API budget, this counts operations rather than elapsed time; use
+process isolation or a timeout when a hard deadline is needed.
 
 ## Minimal web endpoint sketch
 

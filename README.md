@@ -346,10 +346,6 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Known limitations
 
-- Thousands separators are not supported. In comma mode, whitespace around a
-  decimal comma is allowed (`2 , 5` means `2,5`), but grouping such as
-  `1,000,000` is rejected. See [Number formats and locale](#number-formats-and-locale)
-  for style selection.
 - Nonzero numeric literals too small to represent as a float are rejected rather
   than silently converted to zero. Multiplication, division, exponentiation and
   `exp` likewise raise `underflow` when a nonzero result would round all the

@@ -92,3 +92,18 @@ def calculate(expression: str) -> dict[str, object]:
             "position": error.position,
         }
 ```
+
+## Statistics and combinatorics
+
+`mean`, `median`, `stdev` and `variance` take two or more values and compute
+sample statistics (`stdev` and `variance` divide by n − 1). `ncr(n, r)` and
+`npr(n, r)` take exactly two non-negative integers; results beyond binary64
+are returned as `Decimal`, like `factorial`.
+
+```python
+from faridasadov_calculator import evaluate_expression
+
+score = evaluate_expression("mean(72, 84, 90)")  # 82.0
+spread = evaluate_expression("stdev(72, 84, 90)")  # 9.16515138991168
+hands = evaluate_expression("ncr(52, 5)")  # 2598960.0
+```

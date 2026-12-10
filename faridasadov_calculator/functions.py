@@ -124,6 +124,9 @@ _INVERSE_TRIG_NAMES = frozenset(("asin", "acos", "atan", "atan2"))
 
 
 _MIN_NORMAL = sys.float_info.min
+# Largest Python int that still converts to a finite binary64 float. Results
+# beyond it are returned as Decimal instead of overflowing to inf.
+_MAX_FLOAT_INT: int = int(sys.float_info.max)
 
 
 def _is_normal_float(value: float) -> bool:
@@ -773,6 +776,103 @@ def _hypot(*values: float | Decimal) -> float | Decimal:
     return math.hypot(*values)
 
 
+def _coerce_sample(values: tuple[float | Decimal, ...]) -> list[float | Decimal]:
+    """Normalize statistic arguments so one numeric type drives the result."""
+    if any(isinstance(value, Decimal) for value in values):
+        return [_to_decimal(value) for value in values]
+    return [float(value) for value in values]
+
+
+def _count_value(count: int, sample: list[float | Decimal]) -> float | Decimal:
+    """Build a divisor whose numeric type matches the sample."""
+    if sample and isinstance(sample[0], Decimal):
+        return Decimal(count)
+    return float(count)
+
+
+def _mean_of(sample: list[float | Decimal]) -> float | Decimal:
+    """Arithmetic mean of an already-coerced, non-empty sample."""
+    total: float | Decimal = sample[0]
+    for value in sample[1:]:
+        total = _add(total, value)
+    return _divide(total, _count_value(len(sample), sample))
+
+
+def _mean(*values: float | Decimal) -> float | Decimal:
+    """Arithmetic mean of two or more values."""
+    return _mean_of(_coerce_sample(values))
+
+
+def _median(*values: float | Decimal) -> float | Decimal:
+    """Middle value; for an even count, the mean of the two middle values."""
+    sample = sorted(_coerce_sample(values))
+    middle = len(sample) // 2
+    if len(sample) % 2:
+        return sample[middle]
+    return _divide(_add(sample[middle - 1], sample[middle]), _count_value(2, sample))
+
+
+def _variance(*values: float | Decimal) -> float | Decimal:
+    """Sample variance with the n-1 denominator (the square of ``stdev``)."""
+    sample = _coerce_sample(values)
+    average = _mean_of(sample)
+    total: float | Decimal = Decimal(0) if isinstance(sample[0], Decimal) else 0.0
+    for value in sample:
+        deviation = _sub(value, average)
+        total = _add(total, _multiply(deviation, deviation))
+    return _divide(total, _count_value(len(sample) - 1, sample))
+
+
+def _stdev(*values: float | Decimal) -> float | Decimal:
+    """Sample standard deviation: the square root of the sample variance."""
+    return _sqrt(_variance(*values))
+
+
+def _combination(
+    n: float | Decimal, r: float | Decimal, *, ordered: bool
+) -> float | Decimal:
+    """Binomial coefficient (``ordered=False``) or permutation count.
+
+    ``r > n`` returns zero, the standard extended convention. Negative or
+    non-integer arguments are outside the domain, and ``n`` beyond
+    ``MAX_FACTORIAL`` is rejected as overflow before any big-integer work.
+    """
+    decimal_inputs = isinstance(n, Decimal) or isinstance(r, Decimal)
+    for value in (n, r):
+        if isinstance(value, Decimal):
+            if (
+                not value.is_finite()
+                or value != value.to_integral_value()
+                or (value.is_signed() and not value.is_zero())
+            ):
+                raise CalculatorError("domain")
+        elif not math.isfinite(value) or value != math.floor(value) or value < 0:
+            raise CalculatorError("domain")
+    if r > n:
+        return Decimal(0) if decimal_inputs else 0.0
+    if n > MAX_FACTORIAL:
+        raise CalculatorError("overflow")
+    integer_n, integer_r = int(n), int(r)
+    if ordered:
+        result = math.perm(integer_n, integer_r)
+    else:
+        result = math.comb(integer_n, integer_r)
+    if not decimal_inputs and result <= _MAX_FLOAT_INT:
+        return float(result)
+    with localcontext(_decimal_context()):
+        return +_decimal_from_int(result)
+
+
+def _ncr(n: float | Decimal, r: float | Decimal) -> float | Decimal:
+    """Number of r-combinations of n items: ``n! / (r! * (n - r)!)``."""
+    return _combination(n, r, ordered=False)
+
+
+def _npr(n: float | Decimal, r: float | Decimal) -> float | Decimal:
+    """Number of r-permutations of n items: ``n! / (n - r)!``."""
+    return _combination(n, r, ordered=True)
+
+
 _FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
     "sqrt": _sqrt,
     "cbrt": _cbrt,
@@ -796,6 +896,12 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
     "max": _max,
     "atan2": _atan2,
     "hypot": _hypot,
+    "mean": _mean,
+    "median": _median,
+    "stdev": _stdev,
+    "variance": _variance,
+    "ncr": _ncr,
+    "npr": _npr,
 }
 _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     name: (1, 1) for name in _FUNCTIONS
@@ -807,6 +913,12 @@ _FUNCTION_ARITIES.update(
         "max": (2, None),
         "atan2": (2, 2),
         "hypot": (2, None),
+        "mean": (2, None),
+        "median": (2, None),
+        "stdev": (2, None),
+        "variance": (2, None),
+        "ncr": (2, 2),
+        "npr": (2, 2),
     }
 )
 FUNCTIONS: Mapping[str, Callable[..., float | Decimal]] = MappingProxyType(_FUNCTIONS)

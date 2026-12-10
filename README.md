@@ -191,8 +191,10 @@ Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
-| Functions: `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `ln`, `exp`, `abs`, `floor`, `ceil`, `round`, `trunc`, `factorial`, `min`, `max`, `hypot` | `sqrt(25) + log(100)` | `7` |
+| Functions: `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `ln`, `exp`, `abs`, `floor`, `ceil`, `round`, `trunc`, `factorial`, `min`, `max`, `hypot`, `mean`, `median`, `stdev`, `variance`, `ncr`, `npr` | `sqrt(25) + log(100)` | `7` |
 | Multi-argument functions | `min(5, 2, -1) + log(8, 2)` | `2` |
+| Statistics: `mean`, `median`, `stdev`, `variance` | `mean(2, 4, 9) + median(1, 2, 3, 4)` | `7.5` |
+| Combinatorics: `ncr`, `npr` | `ncr(5, 2) + npr(4, 2)` | `22` |
 | Real cube root and base-2 log: `cbrt`, `log2` | `cbrt(-8) + log2(8)` | `1` |
 | Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
 | Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
@@ -209,6 +211,16 @@ styles; in `auto`, put whitespace after a numeric comma separator when both
 sides are digits (for example, `max(1, 2)`) so it cannot be mistaken for a
 decimal literal. Use semicolons as function argument separators with
 `--number-style comma`, where commas remain decimal separators.
+
+Statistics functions take two or more arguments. `mean` is the arithmetic
+mean, and `median` is the middle value (or the mean of the two middle
+values for an even count). `stdev` and `variance` are the sample standard
+deviation and sample variance, dividing by n − 1 rather than n, so two
+identical values give zero. `ncr(n, r)` and `npr(n, r)` take exactly two
+non-negative integer arguments and count combinations and permutations;
+`r > n` is zero, while fractional or negative arguments and `n` above
+10,000 report `domain` or `overflow` errors like `factorial`. Identifiers
+ignore case, so `nCr(5, 2)` and `ncr(5, 2)` are the same call.
 
 Trigonometric functions use radians by default, including inverse functions;
 `--angle-unit degrees` or `angle_unit="degrees"` switches both directions to
@@ -425,6 +437,7 @@ combined statement and branch coverage.
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
 | `tests/test_edge_paths.py` | Decimal exception mapping, numeric fallbacks, parser guards and CLI JSON/precision paths |
 | `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
+| `tests/test_statistics_combinatorics.py` | statistics and combinatorics functions, Decimal results and domain errors |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |
 | `tests/test_resource_limits.py` | operation-budget validation and controlled rejection |
 | `tests/test_performance.py` | non-timing-sensitive large-expression and batch smoke cases |
@@ -457,7 +470,10 @@ currency-specific rounding rule.
 `factorial(n)` accepts non-negative integer `n` through 10,000. Results above
 170 are returned as Decimal rather than overflowing binary64, using the active
 Decimal precision (50 digits in the default fallback, or the requested
-`precision`).
+`precision`). `ncr(n, r)` and `npr(n, r)` compute exact integer counts and
+follow the same rule: results that fit binary64 are floats, while Decimal
+operands or results beyond binary64's range are returned as Decimal at the
+active precision.
 
 In the default float mode, direct `sin`, `cos` and `tan` reject magnitudes at or
 above `2**54`, where a float ULP is at least pi radians. Smaller but very large

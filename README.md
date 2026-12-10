@@ -138,7 +138,7 @@ single-expression, or batch mode (including help with
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
-| Functions: `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log` (base 10), `ln`, `exp`, `abs`, `floor`, `ceil` | `sqrt(25) + log(100)` | `7` |
+| Functions: `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `log` (base 10), `ln`, `exp`, `abs`, `floor`, `ceil`, `factorial` | `sqrt(25) + log(100)` | `7` |
 | Real cube root and base-2 log: `cbrt`, `log2` | `cbrt(-8) + log2(8)` | `1` |
 | Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
 | Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
@@ -347,9 +347,10 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 - This is not a general-purpose arbitrary-precision or financial calculator;
   its Decimal fallback is limited to values outside binary64's normal range
-  and uses a fixed precision. Factorial, multi-argument functions, assignment/memory,
+  and uses a fixed precision. Multi-argument functions, assignment/memory,
   degree modes, Unicode operator aliases and JSON output are not currently
-  supported. Use a suitable dedicated tool if these capabilities are required.
+  supported. Factorial is available as `factorial(n)` for non-negative integer
+  `n` up to 170; larger results exceed the supported floating-point range. Use a suitable dedicated tool if these capabilities are required.
 - Arithmetic uses IEEE-754 binary64 floats for ordinary values and falls back to
   `Decimal` for values outside the float range; this is not a general-purpose
   arbitrary-precision or financial mode. Normal-range cancellation and rounding

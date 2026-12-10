@@ -436,6 +436,7 @@ combined statement and branch coverage.
 | `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
 | `tests/test_edge_paths.py` | Decimal exception mapping, numeric fallbacks, parser guards and CLI JSON/precision paths |
+| `tests/test_coverage_edges.py` | wide-gap modulo references and defensive numerical fallback paths |
 | `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
 | `tests/test_statistics_combinatorics.py` | statistics and combinatorics functions, Decimal results and domain errors |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |

@@ -11,6 +11,7 @@ from decimal import (
     ROUND_HALF_EVEN,
     Context,
     Decimal,
+    Inexact,
     InvalidOperation,
     localcontext,
 )
@@ -30,6 +31,7 @@ from ..number import (
 
 MAX_EXACT_TRIG_MULTIPLE = 1_000_000
 MAX_FACTORIAL = 10_000
+_MODULO_DIRECT_THRESHOLD = 10_000
 
 _ACTIVE_DECIMAL_CONTEXT: ContextVar[Context] = ContextVar(
     "calculator_decimal_context", default=DECIMAL_CONTEXT
@@ -363,14 +365,39 @@ def _decimal_to_int_exp(value: Decimal) -> tuple[int, int]:
     return coeff, exp  # type: ignore[return-value]
 
 
+def _int_to_decimal_digits(value: int) -> tuple[int, ...]:
+    """Return an integer's decimal digits without a large int-to-string cast."""
+    value = abs(value)
+    if value == 0:
+        return (0,)
+
+    # Python limits int-to-string conversions to 4,300 digits by default.
+    # Divide into small chunks so exact Decimal construction also works for
+    # the wide-exponent modulo results, which can exceed that limit.
+    chunk_base = 10**9
+    chunks: list[int] = []
+    while value:
+        value, remainder = divmod(value, chunk_base)
+        chunks.append(remainder)
+
+    digits = [int(digit) for digit in str(chunks.pop())]
+    for chunk in reversed(chunks):
+        digits.extend(int(digit) for digit in f"{chunk:09d}")
+    return tuple(digits)
+
+
+def _decimal_digit_count(value: int) -> int:
+    """Count decimal digits without Python's large-int string conversion cap."""
+    return len(_int_to_decimal_digits(value))
+
+
 def _int_to_decimal(coeff: int, exp: int) -> Decimal:
     """Build Decimal(coeff * 10**exp) exactly, without context rounding."""
     if coeff == 0:
         return Decimal(0)
     sign = 0 if coeff >= 0 else 1
     # Use tuple constructor which is exact and ignores context precision.
-    digits = tuple(int(ch) for ch in str(abs(coeff)))
-    return Decimal((sign, digits, exp))
+    return Decimal((sign, _int_to_decimal_digits(coeff), exp))
 
 
 def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
@@ -424,8 +451,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                 # exp_b > exp_a, E = exp_a
                 exp_diff = exp_b - exp_a
                 # For modest gaps build the integer directly.
-                DIRECT_THRESHOLD = 10000
-                if exp_diff <= DIRECT_THRESHOLD:
+                if exp_diff <= _MODULO_DIRECT_THRESHOLD:
                     pow10 = 10**exp_diff
                     b_prime = coeff_b * pow10
                     r_prime = coeff_a % b_prime
@@ -438,8 +464,10 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                 # 0 or -1.
                 # Compare magnitudes without building the huge int.
                 # digits_B = digits(coeff_b) + exp_diff
-                digits_a = len(str(abs(coeff_a))) if coeff_a else 1
-                digits_b = len(str(abs(coeff_b))) + exp_diff if coeff_b else exp_diff
+                digits_a = _decimal_digit_count(coeff_a)
+                digits_b = (
+                    _decimal_digit_count(coeff_b) + exp_diff if coeff_b else exp_diff
+                )
                 # If |A| < |B| we are in the 0 / -1 quotient case.
                 if digits_a < digits_b:
                     if (coeff_a >= 0) == (coeff_b >= 0):
@@ -453,11 +481,9 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                         if exp_diff <= 20000:
                             pow10 = 10**exp_diff
                             b_prime = coeff_b * pow10
+                            # |a| < |b| here, so this q=-1 remainder cannot
+                            # cancel to zero.
                             r_prime = coeff_a + b_prime
-                            if r_prime == 0:
-                                return _check_decimal_result(
-                                    Decimal(0), nonzero_inputs=False
-                                )
                             result = _int_to_decimal(r_prime, exp_a)
                             return _check_decimal_result(result, nonzero_inputs=False)
                     except MemoryError:
@@ -466,16 +492,19 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                     ctx = _decimal_context()
                     # exact sum needs digits_b digits
                     need = digits_b + 5
-                    # cap to a sane limit; beyond that the exact remainder
-                    # would itself be thousands of digits and is not exercised
-                    # by the test suite.
+                    # cap temporary work; if the cap rounds the exact sum,
+                    # report an error rather than returning an inexact remainder.
                     if need > MAX_DECIMAL_PRECISION * 20:
                         need = MAX_DECIMAL_PRECISION * 20
-                    with localcontext(Context(prec=need, Emax=ctx.Emax, Emin=ctx.Emin)):
+                    with localcontext(
+                        Context(prec=need, Emax=ctx.Emax, Emin=ctx.Emin)
+                    ) as widened_context:
                         result = dec_a + dec_b
+                        if widened_context.flags[Inexact]:
+                            raise CalculatorError("overflow")  # noqa: TRY301
                     return _check_decimal_result(result, nonzero_inputs=False)
                 # Fallback: gap large but |A| >= |B| is impossible for
-                # exp_diff > DIRECT_THRESHOLD, but handle by widening.
+                # exp_diff > _MODULO_DIRECT_THRESHOLD, but handle by widening.
                 pow10 = 10**exp_diff
                 b_prime = coeff_b * pow10
                 r_prime = coeff_a % b_prime
@@ -500,7 +529,9 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             if adj_a >= adj_b:
                 q_digits = adj_a - adj_b + 2
                 # coefficient ratio can add one more digit
-                q_digits += len(str(abs(coeff_b))) if "coeff_b" in locals() else 2
+                q_digits += (
+                    _decimal_digit_count(coeff_b) if "coeff_b" in locals() else 2
+                )
                 need = max(ctx.prec, q_digits + 10)
                 # Cap to avoid absurd allocation; MAX_DECIMAL_PRECISION is 1000
                 # and the Decimal range itself is far larger, but a quotient
@@ -708,19 +739,7 @@ def _decimal_from_int(value: int) -> Decimal:
     with both decimal implementations.
     """
     sign = 1 if value < 0 else 0
-    value = abs(value)
-    if value == 0:
-        return Decimal(0)
-    chunk_base = 10**9
-    chunks: list[int] = []
-    while value:
-        value, remainder = divmod(value, chunk_base)
-        chunks.append(remainder)
-    digits: list[int] = []
-    digits.extend(int(digit) for digit in str(chunks.pop()))
-    for chunk in reversed(chunks):
-        digits.extend(int(digit) for digit in f"{chunk:09d}")
-    return Decimal((sign, tuple(digits), 0))
+    return Decimal((sign, _int_to_decimal_digits(value), 0))
 
 
 def _factorial(a: float | Decimal) -> float | Decimal:

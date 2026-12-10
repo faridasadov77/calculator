@@ -408,8 +408,7 @@ def _validate_tokens(tokens: list[Token]) -> None:
             raise CalculatorError("invalid_expression", position=token.position)
         previous_type = tokens[i - 1].type
         if previous_type == TokenType.ARGSEP:
-            if token.type not in argument_start:
-                raise CalculatorError("missing_operand", position=token.position)
+            # The separator pass above already validated the following token.
             continue
         if previous_type in operand_end and token.type in operand_start:
             raise CalculatorError("missing_operator", position=token.position)

@@ -315,8 +315,10 @@ def _eval_rpn(
     # Match parse_number() and display formatting: signed zero is normalized
     # at the public evaluation boundary so equivalent zero inputs agree.
     result = stack[0]
-    if result == 0:
-        return Decimal("0") if isinstance(result, Decimal) else 0.0
+    if isinstance(result, Decimal) and result.is_zero():
+        return Decimal("0")
+    if isinstance(result, float) and result == 0:
+        return 0.0
     return result
 
 

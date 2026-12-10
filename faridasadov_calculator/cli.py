@@ -494,7 +494,7 @@ def _display_result(expr: str, result: float | Decimal, style: NumberStyle) -> s
 
 def _format_decimal(result: Decimal) -> str:
     """Format Decimal with float-repr's fixed/scientific notation thresholds."""
-    if result == 0:
+    if result.is_zero():
         return "0"
     parts = result.as_tuple()
     digits = list(parts.digits)

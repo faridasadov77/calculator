@@ -221,6 +221,9 @@ def test_factorial_large_result_works_with_pure_python_decimal() -> None:
         result = evaluate_expression("factorial(10000)")
         assert isinstance(result, Decimal)
         assert result.adjusted() == 35659
+        named_default = evaluate_expression("x", names={"x": 10**5000})
+        assert isinstance(named_default, Decimal)
+        assert named_default.adjusted() == 5000
         named = evaluate_expression("x", names={"x": 10**5000}, precision=50)
         assert isinstance(named, Decimal)
         assert named.adjusted() == 5000

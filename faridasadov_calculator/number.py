@@ -26,13 +26,13 @@ _AMBIGUOUS_GROUPING_RE = re.compile(r"[1-9][0-9]{0,2}[.,][0-9]{3}")
 class NumberStyle(str, Enum):
     """How numeric literals in an expression are read.
 
-    ``AUTO`` (the default) accepts both ``.`` and ``,`` as the decimal
+    ``AUTO`` accepts both ``.`` and ``,`` as the decimal
     separator and rejects literals whose meaning depends on the locale, such
     as ``1,000``: with a decimal comma it is ``1``, with a thousands
     separator it is ``1000``. Silently picking one of the two readings is the
     failure mode this style exists to prevent.
 
-    ``DECIMAL_POINT`` accepts only ``.`` as the decimal separator and rejects
+    ``DECIMAL_POINT`` (the default) accepts only ``.`` as the decimal separator and rejects
     commas. ``DECIMAL_COMMA`` accepts only ``,`` and rejects dots. Thousands
     separators are not supported in either style.
 

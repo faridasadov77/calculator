@@ -117,9 +117,9 @@ Output streams use a backslash-escaping error handler, so a narrow locale
 `calculator -e '1+1' | head -0`, and Ctrl-C while waiting for batch input,
 exit quietly with a non-zero status and no traceback.
 
-Numbers use `.` or `,` as the decimal separator; see
+Numbers use `.` as the default decimal separator; choose `comma` for `,`. See
 [Number formats and locale](#number-formats-and-locale) for `--number-style`
-and for why ambiguous literals are rejected. `calculator --help` lists the
+and the optional strict `auto` mode. `calculator --help` lists the
 options. The CLI selects its default language from `LANGUAGE`, `LC_ALL`,
 `LC_MESSAGES`, then `LANG`: English locales select English, Turkish locales
 select Turkish, and unsupported or unset locales fall back to Turkish. Use
@@ -143,7 +143,7 @@ single-expression, or batch mode (including help with
 | Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
 | Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
 | Scientific notation | `2.5e-3` | `0.0025` |
-| Decimal comma between digits | `2,5 + 1` | `3.5` |
+| Decimal point | `2.5 + 1` | `3.5` |
 | Flexible spacing | `(5+3)*2` | `16` |
 
 Functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
@@ -180,28 +180,21 @@ means implicit multiplication (`e * 5`).
 
 ## Number formats and locale
 
-There are no thousands separators. Both `.` and `,` are decimal separators,
-so a literal such as `1,000` or `1.000` has two plausible readings: `1.000`
-(decimal) or `1000` (one thousands group). The calculator refuses to guess.
-By default (`--number-style auto`) such a literal is **rejected** with an
-error naming both readings, instead of silently returning one of them:
+The default is `point`: `.` is the decimal separator and `1.000` means
+one, not one thousand. Select `comma` to use `,` instead, so `1,000`
+means one. Thousands separators are not supported in either style; write
+`1000` for one thousand. The other separator is rejected rather than guessed.
 
-```console
-İşlem girin (örn: 5 + 3): 1,000 + 1
-Hata: Belirsiz sayı: '1,000' — binlik ayırıcı olarak 1000, ondalık ayırıcı olarak 1.000 demek. ...
-```
-
-The check is applied to the parsed numeric literal, so it also covers
-scientific notation: `1.000e2` is rejected too, rather than quietly
-evaluating to `100`. A literal is ambiguous when its mantissa is one to three
-nonzero-leading digits, a separator, and exactly three digits. That includes
-the perfectly ordinary decimal `12.345`, which is why an explicit style is
-the way to state the locale:
+The optional `auto` mode accepts either decimal separator, but rejects literals
+that could also be read as a thousands group, such as `1.000`, `1,000`,
+`12.345`, and `1.000e2`. This is the previous default; select `auto` explicitly
+to retain that behavior. In `auto`, the ambiguity check applies to mantissas
+with one to three nonzero-leading digits, a separator, and exactly three digits.
 
 | `--number-style` | `.` | `,` | `1,000` | `1.000` | `1.000e2` | `12.345` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `auto` (default) | decimal | decimal | error: ambiguous | error: ambiguous | error: ambiguous | error: ambiguous |
-| `point` | decimal | rejected | error | `1` | `100` | `12.345` |
+| `auto` | decimal | decimal | error: ambiguous | error: ambiguous | error: ambiguous | error: ambiguous |
+| `point` (default) | decimal | rejected | error | `1` | `100` | `12.345` |
 | `comma` | rejected | decimal | `1` | error | error | error |
 
 In a fixed style, the other separator is always rejected, even when the
@@ -223,9 +216,9 @@ Sonuç: 3.142
 ```
 
 The precedence is the embedding `main(style=...)` argument, then the explicit
-`--number-style` option, then the environment variable, then `auto`. An invalid
+`--number-style` option, then the environment variable, then `point`. An invalid
 variable is an error unless overridden. The environment variable affects only
-the CLI; the Python API still defaults to `auto` and accepts an explicit style.
+the CLI; the Python API also defaults to `point` and accepts an explicit style.
 
 Literals outside the group-of-three pattern, such as `0.125`, `0,125`,
 `0.000`, `2,5`, `1234.5`, and `0,5000`, are accepted in `auto`. In a fixed
@@ -236,8 +229,9 @@ The Python API takes the same choice:
 ```python
 from faridasadov_calculator import NumberStyle, evaluate_expression
 
-evaluate_expression("2,5 + 1")  # 3.5
-evaluate_expression("1.000")  # raises AmbiguousNumberError (a ValueError)
+evaluate_expression("2.5 + 1")  # 3.5
+evaluate_expression("1.000")  # 1.0
+evaluate_expression("1.000", "auto")  # raises AmbiguousNumberError (a ValueError)
 evaluate_expression("12.345", NumberStyle.DECIMAL_POINT)  # 12.345
 evaluate_expression("1,000", NumberStyle.DECIMAL_COMMA)  # 1.0
 ```
@@ -263,7 +257,7 @@ the user, so the CLI loop catches a single exception family:
   operations undefined at an exact snapped root, such as `1 / sin(pi)`
 - a missing operator between two numeric literals (for example `2 3`)
 - ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
-  (`AmbiguousNumberError`, unless a number style fixes the locale)
+  (`AmbiguousNumberError` in `auto` mode)
 - thousands separators (`1,000,000`), which are never supported
 - unknown functions or constants and malformed expressions
 
@@ -328,6 +322,7 @@ and formatting check on Python 3.10 through 3.15.
 | `tests/test_improvements.py` | raw CLI modes, shared parsing and expression limits |
 | `tests/test_features.py` | extended syntax, functions, localization and display |
 | `tests/test_english.py` | English CLI surface and every error translation |
+| `tests/test_number_style_defaults.py` | default decimal point and explicit number styles |
 | `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
 | `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
@@ -348,13 +343,9 @@ against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Known limitations
 
-- The decimal comma must sit directly between digits: `2,5` works, but
-  `2 , 5` is rejected. There are no thousand separators, and literals whose
-  value depends on the decimal separator (`1,000`, `1.000`, `1.000e2`,
-  `12.345`) are rejected in `auto` instead of being interpreted silently. Select a
-  locale with `--number-style point|comma` (or the `style` argument of
-  `evaluate_expression`) when your input uses a fixed decimal separator; see
-  [Number formats and locale](#number-formats-and-locale).
+- Thousands separators are not supported. In comma mode, the decimal comma
+  must sit directly between digits: `2,5` works, but `2 , 5` is rejected.
+  See [Number formats and locale](#number-formats-and-locale) for style selection.
 - Nonzero numeric literals too small to represent as a float are rejected rather
   than silently converted to zero. Multiplication, division, exponentiation and
   `exp` likewise raise `underflow` when a nonzero result would round all the

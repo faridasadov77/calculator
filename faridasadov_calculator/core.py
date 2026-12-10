@@ -152,15 +152,15 @@ def _normalize_word(raw: str) -> str:
 
 def tokenize(
     expr: str,
-    style: NumberStyle | str = NumberStyle.AUTO,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
     names: Mapping[str, float] | None = None,
 ) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).
 
     ``style`` selects how numeric literals are read; see ``NumberStyle``. The
-    default rejects literals such as ``1,000`` whose value depends on the
-    assumed decimal separator, instead of silently returning one reading.
+    default uses a decimal point; choose ``comma`` for a decimal comma or
+    ``auto`` to reject potentially ambiguous literals.
     ``names`` optionally supplies extra constants keyed by lowercase canonical
     name (such as ``{"ans": ...}``); identifiers in ``expr`` match those keys
     case-insensitively. Built-in functions and ``pi``/``e``/``tau`` cannot be
@@ -745,7 +745,7 @@ def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
 
 def evaluate_expression(
     expr: str,
-    style: NumberStyle | str = NumberStyle.AUTO,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
     names: Mapping[str, float] | None = None,
 ) -> float:
@@ -765,15 +765,14 @@ def evaluate_expression(
       parentheses (e.g., sqrt(25)).
     - Constants: pi, e, tau
     - Scientific notation: 1e5, 2.5E-3
-    - Decimal comma between digits: 2,5 is the same number as 2.5
+    - Decimal comma between digits in comma or auto mode
     - Exponentiation binds tighter than unary minus, so -2 ** 2 == -4 (like Python)
 
     ``style`` selects how numeric literals are read; see ``NumberStyle``. The
-    default rejects literals such as ``1,000`` or ``1.000e2`` whose value
-    depends on the assumed decimal separator, rather than returning one of
-    the two possible answers without saying so. Pass ``NumberStyle.DECIMAL_POINT``
-    or ``NumberStyle.DECIMAL_COMMA`` to fix the locale explicitly; the other
-    separator is rejected, regardless of the number of fractional digits.
+    default is ``NumberStyle.DECIMAL_POINT``. Pass ``NumberStyle.DECIMAL_COMMA``
+    to use a decimal comma, or ``NumberStyle.AUTO`` to accept either separator
+    while rejecting potentially ambiguous literals such as ``1.000e2``.
+    Thousands separators are not supported.
 
     ``names`` optionally binds extra finite real constants for this call,
     keyed by lowercase canonical name (for example ``names={"ans": previous}``;
@@ -832,7 +831,7 @@ def _eval_display_rpn(rpn: list[str | float], raw_result: float | None = None) -
 
 def evaluate_display(
     expr: str,
-    style: NumberStyle | str = NumberStyle.AUTO,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     result: float | None = None,
     *,
     names: Mapping[str, float] | None = None,
@@ -847,7 +846,7 @@ def evaluate_display(
 
 def evaluate_for_display(
     expr: str,
-    style: NumberStyle | str = NumberStyle.AUTO,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
     names: Mapping[str, float] | None = None,
 ) -> float:

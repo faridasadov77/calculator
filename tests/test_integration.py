@@ -39,7 +39,7 @@ def test_tokenize_to_rpn_to_result(
 
 
 def test_tokenizer_normalizes_aliases_and_preserves_unary_minus() -> None:
-    assert tokenize(" -SİN(PI) + 2,5e-2 ^ 3 ") == [
+    assert tokenize(" -SİN(PI) + 2,5e-2 ^ 3 ", "comma") == [
         Token(TokenType.UNARY_MINUS, "-"),
         Token(TokenType.FUNCTION, "sin"),
         Token(TokenType.LPAREN, "("),

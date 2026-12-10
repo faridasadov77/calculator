@@ -158,7 +158,7 @@ def test_inverse_trig_domain_errors_do_not_leak_math_messages(
 
 def test_english_error_ambiguous_number() -> None:
     with pytest.raises(ValueError) as excinfo:
-        evaluate_expression("1,000")
+        evaluate_expression("1,000", "auto")
     assert _english_error(excinfo.value) == (
         "Ambiguous number: '1,000' — 1000 with a thousands separator, "
         "1.000 with a decimal separator. Choose the decimal separator explicitly "

@@ -31,6 +31,7 @@ from ..number import (
 
 MAX_EXACT_TRIG_MULTIPLE = 1_000_000
 MAX_FACTORIAL = 10_000
+_MODULO_DIRECT_THRESHOLD = 10_000
 
 _ACTIVE_DECIMAL_CONTEXT: ContextVar[Context] = ContextVar(
     "calculator_decimal_context", default=DECIMAL_CONTEXT
@@ -450,8 +451,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                 # exp_b > exp_a, E = exp_a
                 exp_diff = exp_b - exp_a
                 # For modest gaps build the integer directly.
-                DIRECT_THRESHOLD = 10000
-                if exp_diff <= DIRECT_THRESHOLD:
+                if exp_diff <= _MODULO_DIRECT_THRESHOLD:
                     pow10 = 10**exp_diff
                     b_prime = coeff_b * pow10
                     r_prime = coeff_a % b_prime
@@ -504,7 +504,7 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
                             raise CalculatorError("overflow")  # noqa: TRY301
                     return _check_decimal_result(result, nonzero_inputs=False)
                 # Fallback: gap large but |A| >= |B| is impossible for
-                # exp_diff > DIRECT_THRESHOLD, but handle by widening.
+                # exp_diff > _MODULO_DIRECT_THRESHOLD, but handle by widening.
                 pow10 = 10**exp_diff
                 b_prime = coeff_b * pow10
                 r_prime = coeff_a % b_prime

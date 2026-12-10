@@ -53,10 +53,24 @@ def _evaluate(src: str) -> float | Decimal:
     return evaluate_expression(src, _PYTHON_NUMBERS)
 
 
+def _fraction_from_decimal(value: Decimal) -> Fraction:
+    """Convert a Decimal tuple to a Fraction without int/string shortcuts."""
+    sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    coefficient = 0
+    for digit in digits:
+        coefficient = coefficient * 10 + digit
+    if sign:
+        coefficient = -coefficient
+    if exponent >= 0:
+        return Fraction(coefficient * 10**exponent)
+    return Fraction(coefficient, 10 ** (-exponent))
+
+
 def _fraction_modulo(a: Decimal, b: Decimal) -> Fraction:
     """Compute the exact Python-style remainder using rational arithmetic."""
-    dividend = Fraction(a)
-    divisor = Fraction(b)
+    dividend = _fraction_from_decimal(a)
+    divisor = _fraction_from_decimal(b)
     return dividend - (dividend // divisor) * divisor
 
 
@@ -78,7 +92,7 @@ def test_decimal_modulo_matches_exact_fraction_oracle(left: str, right: str) -> 
     """Decimal modulo stays exact across wide exponent gaps and quotient sizes."""
     actual = evaluate_expression(f"({left}) % ({right})", _PYTHON_NUMBERS, precision=50)
     assert isinstance(actual, Decimal)
-    matches_reference = Fraction(actual) == _fraction_modulo(
+    matches_reference = _fraction_from_decimal(actual) == _fraction_modulo(
         Decimal(left), Decimal(right)
     )
     assert matches_reference, f"Decimal modulo diverged for {left} % {right}"

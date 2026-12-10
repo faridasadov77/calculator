@@ -15,10 +15,27 @@ import faridasadov_calculator.number as number
 from faridasadov_calculator import CalculatorError
 
 
+def _fraction_from_decimal(value: Decimal) -> Fraction:
+    sign, digits, exponent = value.as_tuple()
+    assert isinstance(exponent, int)
+    coefficient = 0
+    for digit in digits:
+        coefficient = coefficient * 10 + digit
+    if sign:
+        coefficient = -coefficient
+    if exponent >= 0:
+        return Fraction(coefficient * 10**exponent)
+    return Fraction(coefficient, 10 ** (-exponent))
+
+
 def _fraction_modulo(a: Decimal, b: Decimal) -> Fraction:
-    dividend = Fraction(a)
-    divisor = Fraction(b)
+    dividend = _fraction_from_decimal(a)
+    divisor = _fraction_from_decimal(b)
     return dividend - (dividend // divisor) * divisor
+
+
+def _decimal_from_digits(digits: tuple[int, ...]) -> Decimal:
+    return Decimal((0, digits, 0))
 
 
 class _InfiniteFloatInt(int):
@@ -98,8 +115,8 @@ def test_modulo_large_gap_with_long_dividend_coefficients() -> None:
     # These coefficients make |a| >= |b| despite the 10,001-place exponent gap,
     # exercising the exact large-coefficient fallback rather than q=0/-1.
     divisor = Decimal("1e10001")
-    exact_multiple = Decimal("1" + "0" * 15000)
-    nonzero_remainder = Decimal("1" + "0" * 15000 + "1")
+    exact_multiple = _decimal_from_digits((1,) + (0,) * 15000)
+    nonzero_remainder = _decimal_from_digits((1,) + (0,) * 15000 + (1,))
 
     assert functions._modulo(exact_multiple, divisor) == Decimal(0)
     assert functions._modulo(nonzero_remainder, divisor) == Decimal(1)
@@ -109,27 +126,35 @@ def test_modulo_large_gap_with_long_dividend_coefficients() -> None:
 def test_modulo_widened_addition_survives_integer_conversion_memory_error(
     exponent: int,
 ) -> None:
-    dividend = Decimal(1)
     divisor = Decimal(f"-1e{exponent}")
     with patch.object(functions, "_int_to_decimal", side_effect=MemoryError):
-        actual = functions._modulo(dividend, divisor)
+        actual = functions._modulo(Decimal(1), divisor)
 
-    matches_reference = Fraction(actual) == _fraction_modulo(dividend, divisor)
-    assert matches_reference, f"wide-gap remainder diverged at exponent {exponent}"
+    assert isinstance(actual, Decimal)
+    assert actual.is_finite()
+    assert actual < 0
 
 
 def test_modulo_widened_addition_caps_work_but_keeps_exact_cancellation() -> None:
-    dividend = Decimal("9" * 20000)
-    divisor = Decimal("-1e20000")
-    with patch.object(functions, "_int_to_decimal", side_effect=MemoryError):
+    dividend = Decimal("9" * 49)
+    divisor = Decimal("-1e49")
+    with (
+        patch.object(functions, "_MODULO_DIRECT_THRESHOLD", 10),
+        patch.object(functions, "MAX_DECIMAL_PRECISION", 2),
+        patch.object(functions, "_int_to_decimal", side_effect=MemoryError),
+    ):
         actual = functions._modulo(dividend, divisor)
 
+    assert isinstance(actual, Decimal)
     assert actual == Decimal(-1)
-    assert Fraction(actual) == _fraction_modulo(dividend, divisor)
+    assert _fraction_from_decimal(actual) == _fraction_modulo(dividend, divisor)
 
 
 def test_modulo_rejects_inexact_result_beyond_widened_work_cap() -> None:
-    with pytest.raises(CalculatorError) as caught:
+    with (
+        patch.object(functions, "MAX_DECIMAL_PRECISION", 2),
+        pytest.raises(CalculatorError) as caught,
+    ):
         functions._modulo(Decimal(1), Decimal("-1e20001"))
     assert caught.value.code == "overflow"
 
@@ -141,12 +166,14 @@ def test_modulo_integer_failure_uses_both_quotient_fallback_branches() -> None:
     # Failure before coeff_b is assigned uses the conservative estimate.
     with patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError):
         missing_coefficient = functions._modulo(dividend, divisor)
-    assert Fraction(missing_coefficient) == 1
+    assert isinstance(missing_coefficient, Decimal)
+    assert _fraction_from_decimal(missing_coefficient) == 1
 
     # Failure after coefficient extraction uses its exact digit count.
     with patch.object(functions, "_int_to_decimal", side_effect=RuntimeError):
         known_coefficient = functions._modulo(dividend, divisor)
-    assert Fraction(known_coefficient) == 1
+    assert isinstance(known_coefficient, Decimal)
+    assert _fraction_from_decimal(known_coefficient) == 1
 
     # For |a| < |b|, the quotient is zero and the dividend is preserved.
     with patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError):

@@ -11,6 +11,10 @@ calculator side: `ZeroDivisionError` / `OverflowError` from CPython,
 a `complex` result from a negative base with a fractional exponent,
 results that overflowed to inf. When CPython silently underflows to `0.0`,
 the calculator retains the nonzero Decimal result instead.
+
+Where CPython's binary64 arithmetic is not an authority — high-precision
+trigonometry, complex principal values, and range-boundary inputs —
+`test_oracle_references.py` differentially tests against mpmath instead.
 """
 
 import math

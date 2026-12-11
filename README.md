@@ -546,6 +546,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_strict_syntax.py` | syntax validation and error messages |
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |
+| `tests/test_oracle_references.py` | differential tests against mpmath for high-precision trig, complex values and range boundaries |
 | `tests/test_integration.py` | parsing pipeline and the real command-line process |
 | `tests/test_readme.py` | the README's tables and documented claims, executed |
 | `tests/test_improvements.py` | raw CLI modes, shared parsing and expression limits |

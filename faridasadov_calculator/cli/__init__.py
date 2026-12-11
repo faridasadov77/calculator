@@ -14,6 +14,7 @@ from functools import partial
 from typing import Any, Mapping, NoReturn, Sequence, TextIO
 
 from .._version import __version__
+from ..complex_numbers import evaluate_complex
 from ..core import (
     CONSTANTS,
     FUNCTIONS,
@@ -25,7 +26,15 @@ from ..core import (
     evaluate_for_display,
 )
 from ..errors import CalculatorError
-from ..number import NAN_INF_RE, NumberStyle, coerce_style, validate_precision
+from ..number import (
+    DECIMAL_CONTEXT,
+    NAN_INF_RE,
+    NumberStyle,
+    coerce_style,
+    validate_precision,
+)
+from ..symbolic import simplify_polynomial
+from ..units import convert_units
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
@@ -236,6 +245,9 @@ def _build_parser(
     english = language == "en"
     parser = _LanguageParser(
         prog="calculator",
+        usage="%(prog)s [OPTIONS] [-e EXPRESSION | FILE]"
+        if english
+        else "%(prog)s [SEÇENEKLER] [-e İFADE | DOSYA]",
         description="Expression calculator."
         if english
         else "Türkçe arayüzlü ifade hesap makinesi.",
@@ -334,6 +346,36 @@ def _build_parser(
         help="evaluate one expression and exit"
         if english
         else "değerlendirilecek tek bir ifade; sonucu yazdırıp çıkılır",
+    )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--complex",
+        action="store_true",
+        help="use complex numbers with -e"
+        if english
+        else "-e ile karmaşık sayıları kullan",
+    )
+    modes.add_argument(
+        "--simplify",
+        action="store_true",
+        help="expand and simplify a polynomial with -e"
+        if english
+        else "-e ile x polinomunu aç ve sadeleştir",
+    )
+    modes.add_argument(
+        "--differentiate",
+        action="store_true",
+        help="differentiate a polynomial in x with -e"
+        if english
+        else "-e ile x polinomunun türevini al",
+    )
+    modes.add_argument(
+        "--convert",
+        nargs=2,
+        metavar=("FROM", "TO"),
+        help="convert the value of -e between units"
+        if english
+        else "-e değerini belirtilen birimler arasında çevir",
     )
     parser.add_argument(
         "file",
@@ -620,6 +662,10 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         "--precision",
         "--max-operations",
         "--angle-unit",
+        "--complex",
+        "--simplify",
+        "--differentiate",
+        "--convert",
         "--",
     }
     i = 0
@@ -710,6 +756,23 @@ def _main(
         )
     angle_unit = AngleUnit(args.angle_unit)
 
+    symbolic = args.simplify or args.differentiate
+    advanced = args.complex or symbolic or args.convert is not None
+    if advanced and args.expression is None:
+        parser.error(
+            "--complex, --simplify, --differentiate and --convert require -e"
+            if lang == "en"
+            else "--complex, --simplify, --differentiate ve --convert için -e gerekir"
+        )
+    if (args.complex or symbolic) and (
+        precision is not None or angle_unit != AngleUnit.RADIANS
+    ):
+        parser.error(
+            "complex and symbolic modes do not support --precision or degrees"
+            if lang == "en"
+            else "karmaşık ve sembolik kipler --precision veya dereceyi desteklemez"
+        )
+
     # Single-expression mode: output one value/record and do not print a banner.
     if args.expression is not None:
         session = CalculatorSession(
@@ -717,21 +780,74 @@ def _main(
         )
         try:
             _validate_single_expression(args.expression)
-            result = session.evaluate(
-                args.expression, raw=args.raw, max_operations=max_operations
-            )
+            result: float | Decimal | complex | str
+            if args.complex:
+                result = evaluate_complex(
+                    args.expression, number_style, max_operations=max_operations
+                )
+            elif symbolic:
+                result = simplify_polynomial(
+                    args.expression,
+                    number_style,
+                    derivative=args.differentiate,
+                    max_operations=max_operations,
+                )
+            elif args.convert is not None:
+                value = _evaluate_for_display(
+                    args.expression,
+                    number_style,
+                    raw=args.raw,
+                    precision=max(DECIMAL_CONTEXT.prec, precision or 0),
+                    angle_unit=angle_unit,
+                    max_operations=max_operations,
+                )
+                result = convert_units(value, *args.convert, precision=precision)
+            else:
+                result = session.evaluate(
+                    args.expression, raw=args.raw, max_operations=max_operations
+                )
         except ValueError as error:
             if args.json:
                 print(_json_error(error, lang))
             else:
                 _print_diagnostic(error, lang, stderr, expr=args.expression)
             sys.exit(1)
-        if args.json:
+        label = "Result" if lang == "en" else "Sonuç"
+        if isinstance(result, complex):
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "result": {"real": result.real, "imag": result.imag},
+                            "number_type": "complex",
+                        },
+                        separators=(",", ":"),
+                    )
+                )
+            else:
+                real, imag = (
+                    _format_result(result.real),
+                    _format_result(abs(result.imag)),
+                )
+                sign = "-" if result.imag < 0 else "+"
+                print(f"{label}: {real}{sign}{imag}i")
+        elif isinstance(result, str):
+            if args.json:
+                print(
+                    json.dumps(
+                        {"ok": True, "result": result, "number_type": "symbolic"},
+                        separators=(",", ":"),
+                    )
+                )
+            else:
+                print(f"{label}: {result}")
+        elif args.json:
             print(_json_success(result, assignment=session.last_assignment))
         elif session.last_assignment is not None:
             print(f"{session.last_assignment} = {_format_result(result)}")
         else:
-            print(f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}")
+            print(f"{label}: {_format_result(result)}")
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -780,7 +896,7 @@ def _main(
         if lang == "en":
             print("Calculator")
             print(
-                "Operators: +, -, *, /, %, ** or ^ (power); Unicode aliases and implicit multiplication supported"
+                "Operators: +, -, *, /, % (remainder or postfix percent), ** or ^ (power); Unicode aliases and implicit multiplication supported"
             )
             print(f"Functions: {_FUNCTION_LIST}")
             print(f"Constants: {_CONSTANT_LIST}")
@@ -792,7 +908,9 @@ def _main(
             print("Enter 'q' or 'quit' to exit")
         else:
             print("Hesap Makinesi")
-            print("İşlemler: +, -, *, /, %, ** veya ^ (üs alma)")
+            print(
+                "İşlemler: +, -, *, /, % (kalan veya sonda yüzde), ** veya ^ (üs alma)"
+            )
             print(f"Fonksiyonlar: {_FUNCTION_LIST}")
             print(f"Sabitler: {_CONSTANT_LIST}")
             print("Parantez desteklenir: (5 + 3) * 2")

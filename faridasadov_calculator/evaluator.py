@@ -1,5 +1,6 @@
 """Expression parsing, evaluation, and the stateful calculator session."""
 
+from dataclasses import dataclass
 from decimal import (
     Decimal,
     InvalidOperation,
@@ -30,7 +31,9 @@ from .functions import (
     _coerce_angle_unit,
     _constant_value,
     _context_for_precision,
+    _divide,
     _function_token,
+    _multiply,
     _named_value,
     _number_token_value,
 )
@@ -78,6 +81,16 @@ def to_rpn(
     ``precision`` selects Decimal constants and operands; argument separators
     are converted into function arities in the resulting RPN.
     """
+    return _to_rpn(tokens, names=names, precision=precision)
+
+
+def _to_rpn(
+    tokens: list[Token],
+    *,
+    names: Mapping[str, int | float | Decimal] | None,
+    precision: int | None,
+    symbols: frozenset[str] = frozenset(),
+) -> list[str | float | Decimal]:
     precision = validate_precision(precision)
     output: list[str | float | Decimal] = []
     operators: list[str] = []
@@ -88,7 +101,9 @@ def to_rpn(
             output.append(_number_token_value(token.value, token.position, precision))
         elif token.type == TokenType.CONSTANT:
             name = str(token.value)
-            if name in CONSTANTS:
+            if name in symbols:
+                output.append(name)
+            elif name in CONSTANTS:
                 output.append(_constant_value(name, precision))
             elif names is not None and name in names:
                 output.append(
@@ -143,6 +158,8 @@ def to_rpn(
                     "function_parenthesis", name=func, position=token.position
                 )
             operators.append(func)
+        elif token.type == TokenType.PERCENT:
+            output.append("percent")
         elif token.type == TokenType.OPERATOR:
             # '**' is right-associative: pop only strictly higher precedence.
             # Other operators are left-associative: also pop equal precedence.
@@ -216,6 +233,17 @@ def eval_rpn(
         _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
 
 
+@dataclass(frozen=True, slots=True)
+class _Percentage:
+    """Keep the relative-percent marker until consumed by a binary operation."""
+
+    value: float | Decimal
+
+
+def _unpack(value: float | Decimal | _Percentage) -> float | Decimal:
+    return value.value if isinstance(value, _Percentage) else value
+
+
 def _eval_rpn(
     rpn: list[str | float | Decimal],
     *,
@@ -224,7 +252,7 @@ def _eval_rpn(
     angle_unit: AngleUnit,
     max_operations: int | None = None,
 ) -> float | Decimal:
-    stack: list[float | Decimal] = []
+    stack: list[float | Decimal | _Percentage] = []
     operations = 0
 
     for token in rpn:
@@ -238,10 +266,17 @@ def _eval_rpn(
             stack.append(_number_token_value(token, None, precision))
         elif not isinstance(token, str):
             raise CalculatorError("invalid_expression")  # noqa: TRY004
-        elif token in ("u-", "u+"):
+        elif token in ("u-", "u+", "percent"):
             if not stack:
                 raise CalculatorError("invalid_expression")
-            a = stack.pop()
+            operand = stack.pop()
+            a = _unpack(operand)
+            if token == "percent":
+                try:
+                    stack.append(_Percentage(_divide(a, 100.0)))
+                except DecimalUnderflow:
+                    raise CalculatorError("underflow") from None
+                continue
             unary_value = (
                 a.copy_negate()
                 if token == "u-" and isinstance(a, Decimal)
@@ -249,7 +284,10 @@ def _eval_rpn(
                 if token == "u-"
                 else a
             )
-            stack.append(_checked(unary_value))
+            checked = _checked(unary_value)
+            stack.append(
+                _Percentage(checked) if isinstance(operand, _Percentage) else checked
+            )
         elif token in FUNCTIONS or "#" in token:
             if token in FUNCTIONS:
                 name, arity = token, 1
@@ -266,7 +304,7 @@ def _eval_rpn(
             _check_function_arity(name, arity, None)
             if len(stack) < arity:
                 raise CalculatorError("invalid_expression")
-            arguments = stack[-arity:]
+            arguments = [_unpack(value) for value in stack[-arity:]]
             del stack[-arity:]
             try:
                 stack.append(
@@ -294,9 +332,12 @@ def _eval_rpn(
         elif token in OPERATORS:
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
-            b = stack.pop()
-            a = stack.pop()
+            right = stack.pop()
+            a = _unpack(stack.pop())
+            b = _unpack(right)
             try:
+                if token in ("+", "-") and isinstance(right, _Percentage):
+                    b = _multiply(a, b)
                 stack.append(OPERATORS[token](a, b))
             except DecimalOverflow:
                 raise CalculatorError("overflow") from None
@@ -314,7 +355,7 @@ def _eval_rpn(
 
     # Match parse_number() and display formatting: signed zero is normalized
     # at the public evaluation boundary so equivalent zero inputs agree.
-    result = stack[0]
+    result = _unpack(stack[0])
     if isinstance(result, Decimal) and result.is_zero():
         return Decimal("0")
     if isinstance(result, float) and result == 0:
@@ -340,7 +381,10 @@ def evaluate_expression(
     ``hypot`` (two or more), ``atan2(y, x)``, ``log(value, base)``, the
     statistics functions ``mean``, ``median``, ``stdev`` and ``variance``
     (two or more), and the combinatorics functions ``ncr(n, r)`` and
-    ``npr(n, r)`` (exactly two). Arguments are comma-separated except in
+    ``npr(n, r)`` (exactly two), ``gcd``/``lcm`` (two or more integers), and
+    ``sum``/``product`` (one or more numbers). Binary ``%`` is remainder;
+    postfix ``%`` is a percentage, relative to the left operand for ``+``
+    and ``-``. Arguments are comma-separated except in
     decimal-comma style, where a semicolon separates function arguments.
     Direct trigonometric functions use radians by default;
     ``angle_unit="degrees"`` selects degrees.
@@ -377,6 +421,7 @@ def _parse_expression(
     *,
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
+    symbols: frozenset[str] = frozenset(),
 ) -> list[str | float | Decimal]:
     """Build validated RPN once, shared by raw and display evaluation."""
     _check_length(expr)
@@ -387,7 +432,7 @@ def _parse_expression(
         _core().tokenize(expr, style, names=names, precision=precision)
     )
     _validate_tokens(tokens)
-    return to_rpn(tokens, names=names, precision=precision)
+    return _to_rpn(tokens, names=names, precision=precision, symbols=symbols)
 
 
 def _eval_display_rpn(

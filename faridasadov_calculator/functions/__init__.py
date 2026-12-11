@@ -854,6 +854,61 @@ from .stats import (  # noqa: E402, I001
     _variance as _variance,
 )
 
+
+def _sum(*values: float | Decimal) -> float | Decimal:
+    total = values[0]
+    for value in values[1:]:
+        total = _add(total, value)
+    return total
+
+
+def _product(*values: float | Decimal) -> float | Decimal:
+    total = values[0]
+    for value in values[1:]:
+        total = _multiply(total, value)
+    return total
+
+
+_INTEGER_AGGREGATE_LIMIT = 10**1000
+
+
+def _integer_aggregate(
+    values: tuple[float | Decimal, ...], *, lcm: bool
+) -> float | Decimal:
+    # Reject huge compact Decimal exponents before materializing integers.
+    integers: list[int] = []
+    for value in values:
+        if isinstance(value, Decimal):
+            if not value.is_finite() or value != value.to_integral_value():
+                raise CalculatorError("domain")
+            if value.adjusted() >= 1000:
+                raise CalculatorError("overflow")
+        elif not math.isfinite(value) or value != math.floor(value):
+            raise CalculatorError("domain")
+        integers.append(int(value))
+    result = 1 if lcm else 0
+    combine = math.lcm if lcm else math.gcd
+    if not lcm or 0 not in integers:
+        for value in integers:
+            result = combine(result, value)
+            if result >= _INTEGER_AGGREGATE_LIMIT:
+                raise CalculatorError("overflow")
+    else:
+        result = 0
+    if any(isinstance(value, Decimal) for value in values) or result > 2**53:
+        with localcontext(_decimal_context()):
+            return +_decimal_from_int(result)
+    return float(result)
+
+
+def _gcd(*values: float | Decimal) -> float | Decimal:
+    return _integer_aggregate(values, lcm=False)
+
+
+def _lcm(*values: float | Decimal) -> float | Decimal:
+    return _integer_aggregate(values, lcm=True)
+
+
 _FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
     "sqrt": _sqrt,
     "cbrt": _cbrt,
@@ -883,6 +938,10 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
     "variance": _variance,
     "ncr": _ncr,
     "npr": _npr,
+    "gcd": _gcd,
+    "lcm": _lcm,
+    "sum": _sum,
+    "product": _product,
 }
 _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     name: (1, 1) for name in _FUNCTIONS
@@ -900,6 +959,10 @@ _FUNCTION_ARITIES.update(
         "variance": (2, None),
         "ncr": (2, 2),
         "npr": (2, 2),
+        "gcd": (2, None),
+        "lcm": (2, None),
+        "sum": (1, None),
+        "product": (1, None),
     }
 )
 FUNCTIONS: Mapping[str, Callable[..., float | Decimal]] = MappingProxyType(_FUNCTIONS)

@@ -130,6 +130,26 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Girdi okunamadı: {message}",
         "Could not read input: {message}",
     ),
+    "complex_unsupported": (
+        "Karmaşık sayı kipinde '{name}' desteklenmiyor",
+        "'{name}' is not supported in complex mode",
+    ),
+    "symbolic_unsupported": (
+        "Yalnızca x değişkenli polinom işlemleri desteklenir",
+        "Only polynomial operations in x are supported",
+    ),
+    "symbolic_limit": (
+        "Polinomun derecesi veya katsayı büyüklüğü sınırı aşıldı",
+        "Polynomial degree or coefficient size limit exceeded",
+    ),
+    "unknown_unit": (
+        "Bilinmeyen birim: '{unit}'",
+        "Unknown unit: '{unit}'",
+    ),
+    "incompatible_units": (
+        "Uyumsuz birimler: '{source}' ve '{target}'",
+        "Incompatible units: '{source}' and '{target}'",
+    ),
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
 }
 

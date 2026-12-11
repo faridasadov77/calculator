@@ -2,6 +2,7 @@
 
 from ._version import __version__
 from .cli import main, parse_style, run
+from .complex_numbers import evaluate_complex
 from .core import (
     CONSTANTS,
     FUNCTIONS,
@@ -21,6 +22,8 @@ from .core import (
 )
 from .errors import AmbiguousNumberError, CalculatorError
 from .number import MAX_DECIMAL_PRECISION, NumberStyle, parse_number
+from .symbolic import simplify_polynomial
+from .units import convert_units
 
 __all__ = [
     "AngleUnit",
@@ -37,7 +40,9 @@ __all__ = [
     "Token",
     "TokenType",
     "__version__",
+    "convert_units",
     "eval_rpn",
+    "evaluate_complex",
     "evaluate_display",
     "evaluate_expression",
     "evaluate_for_display",
@@ -46,5 +51,6 @@ __all__ = [
     "parse_style",
     "run",
     "to_rpn",
+    "simplify_polynomial",
     "tokenize",
 ]

@@ -33,6 +33,7 @@ class TokenType(str, Enum):
     FUNCTION = "FUNCTION"
     CONSTANT = "CONSTANT"
     ARGSEP = "ARGSEP"
+    PERCENT = "PERCENT"
 
 
 @dataclass
@@ -87,6 +88,14 @@ def _relocate(
     if isinstance(error, AmbiguousNumberError):
         return AmbiguousNumberError(error.code, position=position, **details)
     return CalculatorError(error.code, position=position, **details)
+
+
+def _is_postfix_percent(source: str, index: int) -> bool:
+    # A possible remainder RHS (including a unary sign) keeps its old meaning.
+    index += 1
+    while index < len(source) and source[index].isspace():
+        index += 1
+    return index == len(source) or source[index] in "),;*/^×·÷"
 
 
 def tokenize(
@@ -162,6 +171,8 @@ def tokenize(
                         bool(tokens and tokens[-1].type == TokenType.FUNCTION)
                     )
                     tokens.append(Token(TokenType.LPAREN, ch, position=i))
+                elif ch == "%" and _is_postfix_percent(source, i):
+                    tokens.append(Token(TokenType.PERCENT, ch, position=i))
                 elif ch == ")":
                     if function_call_parens:
                         function_call_parens.pop()
@@ -315,7 +326,12 @@ def _validate_tokens(tokens: list[Token]) -> None:
                 "function_parenthesis", name=token.value, position=token.position
             )
 
-    operand_end = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
+    operand_end = {
+        TokenType.NUMBER,
+        TokenType.CONSTANT,
+        TokenType.RPAREN,
+        TokenType.PERCENT,
+    }
     operand_start = {
         TokenType.NUMBER,
         TokenType.CONSTANT,
@@ -385,8 +401,9 @@ def _validate_tokens(tokens: list[Token]) -> None:
             TokenType.UNARY_PLUS,
             TokenType.FUNCTION,
         },
-        TokenType.OPERATOR: {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN},
-        TokenType.RPAREN: {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN},
+        TokenType.OPERATOR: operand_end,
+        TokenType.RPAREN: operand_end,
+        TokenType.PERCENT: operand_end - {TokenType.PERCENT},
     }
     valid_first = {
         TokenType.NUMBER,
@@ -428,15 +445,14 @@ def _validate_tokens(tokens: list[Token]) -> None:
                 raise CalculatorError("missing_operand", position=position)
             raise CalculatorError("invalid_expression", position=token.position)
 
-    valid_last = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
-    if tokens[-1].type not in valid_last:
+    if tokens[-1].type not in operand_end:
         raise CalculatorError("missing_operand", position=tokens[-1].position)
 
 
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
     """Insert multiplication between adjacent operands, except two numbers."""
     result: list[Token] = []
-    ends = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN}
+    ends = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN, TokenType.PERCENT}
     starts = {
         TokenType.NUMBER,
         TokenType.CONSTANT,

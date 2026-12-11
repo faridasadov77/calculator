@@ -191,7 +191,7 @@ $ printf 'x = 2\nx * 3\n' | calculator --language en --json -
 ```
 
 JSON results are emitted as JSON numbers without converting Decimal results to
-binary64; `number_type` identifies `"float"` versus `"decimal"`. For exact
+binary64; `number_type` identifies `"float"` versus `"decimal"` for real results. For exact
 Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 
 ## Supported syntax
@@ -205,11 +205,14 @@ Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 | `^` as an alias for `**` | `2 ^ 3` | `8` |
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
+| Percentage (increase by 10%) | `200 + 10%` | `220` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
 | Functions: `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `ln`, `exp`, `abs`, `floor`, `ceil`, `round`, `trunc`, `factorial`, `min`, `max`, `hypot`, `mean`, `median`, `stdev`, `variance`, `ncr`, `npr` | `sqrt(25) + log(100)` | `7` |
 | Multi-argument functions | `min(5, 2, -1) + log(8, 2)` | `2` |
 | Statistics: `mean`, `median`, `stdev`, `variance` | `mean(2, 4, 9) + median(1, 2, 3, 4)` | `7.5` |
 | Combinatorics: `ncr`, `npr` | `ncr(5, 2) + npr(4, 2)` | `22` |
+| Integer aggregates: `gcd`, `lcm` | `gcd(12, 18) + lcm(4, 6)` | `18` |
+| Numeric aggregates: `sum`, `product` | `sum(1, 2, 3) + product(2, 3, 4)` | `30` |
 | Real cube root and base-2 log: `cbrt`, `log2` | `cbrt(-8) + log2(8)` | `1` |
 | Integer rounding: `round` (half-to-even), `trunc` (toward zero) | `round(2.5) + trunc(2.9)` | `4` |
 | Constants: `pi`, `e`, `tau` | `sin(pi / 2)` | `1` |
@@ -236,6 +239,11 @@ non-negative integer arguments and count combinations and permutations;
 `r > n` is zero, while fractional or negative arguments and `n` above
 10,000 report `domain` or `overflow` errors like `factorial`. Identifiers
 ignore case, so `nCr(5, 2)` and `ncr(5, 2)` are the same call.
+`sum` and `product` take one or more numbers. `gcd` and `lcm` take two or
+more integers, accept negative inputs, and return nonnegative results.
+`gcd(0, 0)` and `lcm` with a zero argument return zero for supported inputs. Integer operands
+and results are limited to 1,000 digits; use sufficient `--precision` (or
+Python `precision`) when binary64 cannot represent your integers exactly.
 
 Trigonometric functions use radians by default, including inverse functions;
 `--angle-unit degrees` or `angle_unit="degrees"` switches both directions to
@@ -245,8 +253,22 @@ pi radians (`|x| >= 2**54`), where even the quadrant is unknowable
 (`trig_precision`). Decimal precision mode performs guarded high-precision
 range reduction instead, and also rejects inputs whose size would exceed its
 configured guard-digit budget. `cbrt` takes the real cube root, so `cbrt(-8)` is
-`-2`. `%` follows Python's remainder semantics, including the sign of the
-divisor, and rejects zero divisors.
+`-2`.
+
+### Percent and remainder
+
+In real expressions, postfix `%` divides by 100: `10%` is `0.1` and
+`200 * 10%` is `20`. When a postfix percentage is the right operand of `+`
+or `-`, it adjusts the left operand by that percentage: `200 + 10%` is `220`
+and `200 - 10%` is `180`. This also works when the right operand is parenthesized,
+as in `200 + (-10%)`. Results stored in variables or `ans` are plain numbers,
+not percentages.
+
+With a right operand, `%` remains Python-style remainder, including the sign
+of the divisor. A following `+` or `-` counts as the sign of a remainder operand
+regardless of spacing: `5 % -3` is `-1`. To continue a percentage calculation
+with `+` or `-`, close a parenthesis first: `(200 + 10%) + 5` is `225`, and
+`(10%) + 5` is `5.1`. Postfix `%` binds more tightly than power and unary signs.
 
 Implicit multiplication has the same precedence and associativity as `*`:
 `2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
@@ -265,7 +287,6 @@ digits in this grammar.
 
 ### Common pitfalls
 
-- `%` is remainder, not percent: write `100 * 0.10`, not `100 + 10%`.
 - Implicit multiplication has the same precedence as `*`, so `1 / 2pi` is
   `(1 / 2) * pi`; write `1 / (2pi)` for the reciprocal of `2pi`.
 - `**` follows Python's real-float power rules, so `(-8) ** (1 / 3)` is
@@ -273,6 +294,56 @@ digits in this grammar.
   real cube root.
 - `calculator -e` and batch mode write diagnostics to standard error; redirect
   `2>` (not `>`) when capturing errors.
+
+## Complex numbers, symbolic algebra, and units
+
+These standalone CLI modes take `-e` and do not change the default real or
+Decimal evaluator. For an expression that looks like an option, use the
+attached form, for example `calculator --complex -e=-i`.
+
+```bash
+calculator --complex -e '(1+2i)^2'            # -3+4i
+calculator --simplify -e '(x-1)^2'           # x^2 - 2*x + 1
+calculator --differentiate -e '(x+1)^3'      # 3*x^2 + 6*x + 3
+calculator --convert km m -e '1.5 + 0.5'     # 2000
+calculator --convert F C -e '32'             # 0
+```
+
+```python
+from decimal import Decimal
+from faridasadov_calculator import convert_units, evaluate_complex, simplify_polynomial
+
+assert evaluate_complex("sqrt(-4) + 3i") == 5j
+assert simplify_polynomial("x/3 + x/3") == "2/3*x"
+assert simplify_polynomial("x^2", derivative=True) == "2*x"
+assert convert_units(1, "in", "cm") == Decimal("2.54")
+```
+
+- **Complex:** `i`, real constants, arithmetic (`+ - * / ^`), and `sqrt`,
+  `exp`, `ln`, unary `log`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, and
+  `abs`. Uses binary64 components, principal branches, and radians; it
+  does not support real-only functions, percentages, or modulo. With `--json`,
+  `result` has numeric `real` and `imag` fields and `number_type` is `"complex"`.
+- **Symbolic:** expand and collect powers of `x` or take the first derivative.
+  Coefficients are exact rationals; only division by nonzero constants and
+  nonnegative integer powers are supported. This is polynomial algebra, not
+  a general equation solver. Inputs are limited to 512 characters, degree 32,
+  and bounded literals and intermediate coefficients. JSON emits a string
+  result with `number_type` set to `"symbolic"`.
+- **Units:** the result is a `Decimal` (50 significant digits by default;
+  override with `--precision` or `precision=`). The CLI evaluates the input
+  expression at no less than 50 digits before converting. Convert between units of the
+  same dimension. Temperature units represent readings, not differences.
+  Unit symbols are case-sensitive:
+
+  | Dimension | Supported units |
+  | --- | --- |
+  | Length | `mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi` |
+  | Mass | `mg`, `g`, `kg`, `oz`, `lb` |
+  | Time | `ms`, `s`, `min`, `h`, `day` |
+  | Volume | `mL` (`ml`), `L` (`l`), `m3` (`m³`), `gal_us` |
+  | Speed | `m/s`, `km/h`, `mph` |
+  | Temperature | `K`, `C` (`°C`), `F` (`°F`) |
 
 ## Number formats and locale
 
@@ -437,6 +508,7 @@ combined statement and branch coverage.
 | File | Covers |
 | --- | --- |
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
+| `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_strict_syntax.py` | syntax validation and error messages |
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |

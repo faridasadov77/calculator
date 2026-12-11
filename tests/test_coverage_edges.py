@@ -1,7 +1,7 @@
 """Focused tests for numerical fallback and defensive paths in the math core."""
 
 from contextlib import contextmanager
-from decimal import Context, Decimal, localcontext
+from decimal import Context, Decimal, Underflow, localcontext
 from fractions import Fraction
 from typing import Iterator
 from unittest.mock import patch
@@ -13,6 +13,7 @@ import faridasadov_calculator.functions as functions
 import faridasadov_calculator.functions.trig as trig
 import faridasadov_calculator.number as number
 from faridasadov_calculator import CalculatorError
+from faridasadov_calculator.units import convert_units
 
 
 def _fraction_from_decimal(value: Decimal) -> Fraction:
@@ -258,3 +259,55 @@ def test_number_parser_nan_guard_is_explicit() -> None:
     ):
         number.parse_number("1.25")
     assert caught.value.code == "nan"
+
+
+def test_percent_operator_maps_decimal_underflow_to_calculator_error() -> None:
+    # The percent operator divides by 100 and must translate a Decimal
+    # underflow signal into the public "underflow" error code.
+    with (
+        patch(
+            "faridasadov_calculator.evaluator._divide",
+            side_effect=Underflow,
+        ),
+        pytest.raises(CalculatorError) as caught,
+    ):
+        core.eval_rpn([50.0, "percent"])
+    assert caught.value.code == "underflow"
+
+
+class _UnderflowingDecimal(Decimal):
+    """Decimal whose fused multiply-add reports an underflow signal."""
+
+    def fma(
+        self,
+        other: Decimal | int,
+        third: Decimal | int,
+        context: Context | None = None,
+    ) -> Decimal:
+        raise Underflow
+
+
+def test_unit_conversion_maps_decimal_underflow_to_calculator_error() -> None:
+    # Unit conversion computes its affine result with fma(); an underflow
+    # signal there must surface as the public "underflow" error code.
+    with pytest.raises(CalculatorError) as caught:
+        convert_units(_UnderflowingDecimal("1"), "m", "km")
+    assert caught.value.code == "underflow"
+
+
+def test_cbrt_prefers_the_platform_implementation_when_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python 3.10 has no math.cbrt, so this branch only runs naturally on
+    # 3.11+. Injecting a callable keeps it covered on every interpreter.
+    monkeypatch.setattr(functions, "_MATH_CBRT", lambda value: value + 1.0)
+    assert functions._cbrt(8.0) == 9.0
+
+
+def test_decimal_parser_wraps_decimal_invalid_operation() -> None:
+    # A malformed literal never reaches _parse_decimal through the public
+    # parser, but the C and pure-Python Decimal implementations both signal
+    # InvalidOperation; it must surface as a CalculatorError.
+    with pytest.raises(CalculatorError) as caught:
+        number._parse_decimal("not-a-number")
+    assert caught.value.code == "overflow"

@@ -19,7 +19,7 @@ If `make` is unavailable, run the same checks individually, including the CI
 coverage gate:
 
 ```sh
-python -m pytest --cov=faridasadov_calculator --cov-branch --cov-report=term-missing --cov-fail-under=95
+python -m pytest --cov=faridasadov_calculator --cov-branch --cov-report=term-missing --cov-fail-under=100
 python -m ruff check .
 python -m mypy
 python -m ruff format --check .

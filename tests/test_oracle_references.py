@@ -32,7 +32,7 @@ arithmetic against CPython's own operators).
 import math
 import random
 import sys
-from decimal import Decimal, localcontext
+from decimal import Decimal
 from typing import Any, Callable, TypeAlias
 
 import mpmath as mp
@@ -175,46 +175,34 @@ def test_decimal_atan2_matches_mpmath(y: str, x: str) -> None:
     _assert_decimal_close(actual, expected)
 
 
-def _assert_degree_tan_pole_boundary(degrees: str) -> None:
-    """Pin both sides of the degree-mode tangent-pole boundary.
-
-    ±90° convert to ±π/2 with no rounding (halving the rounded pi is
-    exact), so they snap to tan_pole. 270° and −270° are odd quarter-turns
-    mathematically as well, but the value·π/180 conversion rounds one ulp
-    away from the exact half-turn, so no snap fires and the Taylor path
-    returns a huge finite residue instead. That residue is validated
-    against mpmath applied to the calculator's own converted angle
-    (documented order: multiply by pi, then divide by 180, at precision).
-    """
-    if abs(float(degrees)) == 90:
+@pytest.mark.parametrize("name", ["sin", "cos", "tan"])
+@pytest.mark.parametrize(
+    "degrees",
+    [
+        "30",
+        "45",
+        "60",
+        "90",
+        "180",
+        "270",
+        "360",
+        "12.5",
+        "-270",
+        "400",
+        "89.99999999999999999999",
+        "90.00000000000000000001",
+    ],
+)
+def test_decimal_degree_trig_matches_mpmath(name: str, degrees: str) -> None:
+    """Degree-mode conversion and trig match mpmath (radians via true pi)."""
+    if name == "tan" and abs(Decimal(degrees) % 180) == 90:
+        # A pole is a property of the original degree value, not of a
+        # rounded intermediate in radians. Nearby angles must stay finite.
         with pytest.raises(CalculatorError) as exc:
             evaluate_expression(
                 f"tan({degrees})", angle_unit="degrees", precision=_PRECISION
             )
         assert exc.value.code == "tan_pole"
-        return
-    residue = evaluate_expression(
-        f"tan({degrees})", angle_unit="degrees", precision=_PRECISION
-    )
-    assert isinstance(residue, Decimal) and math.isfinite(residue)
-    assert abs(residue) > Decimal("1e49")  # near-pole magnitude, not small
-    pi_literal = evaluate_expression("pi", precision=_PRECISION)
-    assert isinstance(pi_literal, Decimal)
-    with localcontext(DECIMAL_CONTEXT):
-        angle = Decimal(degrees) * pi_literal / Decimal(180)
-    with mp.workdps(160):
-        expected = Decimal(mp.nstr(mp.tan(mp.mpf(str(angle))), 60))
-    assert abs(residue - expected) <= Decimal("1e-9") * abs(expected)
-
-
-@pytest.mark.parametrize("name", ["sin", "cos", "tan"])
-@pytest.mark.parametrize(
-    "degrees", ["30", "45", "60", "90", "180", "270", "360", "12.5", "-270", "400"]
-)
-def test_decimal_degree_trig_matches_mpmath(name: str, degrees: str) -> None:
-    """Degree-mode conversion and trig match mpmath (radians via true pi)."""
-    if name == "tan" and float(degrees) % 180 == 90:
-        _assert_degree_tan_pole_boundary(degrees)
         return
     actual = evaluate_expression(
         f"{name}({degrees})", angle_unit="degrees", precision=_PRECISION
@@ -328,6 +316,7 @@ def test_random_decimal_inverse_trig_matches_mpmath() -> None:
         ("exp(1e6)", mp.exp),
         ("sqrt(2)", mp.sqrt),
         ("sqrt(1e60)", mp.sqrt),
+        ("cbrt(2)", mp.cbrt),
         # Real cube root: mpmath's root() would return the principal
         # complex value for negative input, so take it via sign·|x|^(1/3).
         ("cbrt(-27)", lambda value: mp.sign(value) * (abs(value) ** (mp.mpf(1) / 3))),

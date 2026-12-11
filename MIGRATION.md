@@ -26,5 +26,3 @@ files, stdin and interactive input. It applies separately to each expression;
 embedded callers pass it through `run(argv)`, just like any other CLI option.
 The flag is not a wall-clock timeout, so isolate workloads that need a hard
 deadline.
-
-For release-specific changes, see [CHANGELOG.md](CHANGELOG.md).

@@ -35,6 +35,7 @@ python -m ruff format --check .
   malformed-input cases where relevant.
 - For new mathematical functions, update function registration, arity/domain
   behavior, documentation, and tests together.
-- Update README/API examples and `CHANGELOG.md` for user-visible changes.
+- Update README/API examples and user-facing documentation for user-visible
+  changes.
 - Run `make check` and verify packaging changes with a wheel build before
   requesting review.

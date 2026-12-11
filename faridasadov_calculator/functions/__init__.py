@@ -168,6 +168,25 @@ def _check_decimal_result(value: Decimal, *, nonzero_inputs: bool) -> Decimal:
     return value
 
 
+def _decimal_operand(
+    value: Decimal, precision: int | None, position: int | None
+) -> Decimal:
+    """Round a finite operand before evaluation, keeping its source position."""
+    if value.is_zero():
+        return Decimal(0)
+    if precision is None:
+        return value
+    # Rounding can carry a valid Emax mantissa into the next decade. This
+    # happens while building the RPN, before the operator exception handlers.
+    try:
+        rounded = _context_for_precision(precision).plus(value)
+    except DecimalOverflow:
+        raise CalculatorError("overflow", position=position) from None
+    if rounded.is_zero():
+        raise CalculatorError("underflow", position=position)
+    return rounded
+
+
 def _named_value(
     name: str,
     value: object,
@@ -181,12 +200,7 @@ def _named_value(
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise CalculatorError("invalid_name_value", name=name, position=position)
-        if value.is_zero():
-            return Decimal("0")
-        if precision is not None:
-            with localcontext(_context_for_precision(precision)):
-                return +value
-        return value
+        return _decimal_operand(value, precision, position)
     if isinstance(value, int):
         if precision is not None:
             with localcontext(_context_for_precision(precision)):
@@ -602,19 +616,35 @@ def _cbrt(a: float | Decimal) -> float | Decimal:
     """Real cube root, defined for negative arguments too: cbrt(-8) == -2."""
     if isinstance(a, Decimal):
         if a.is_zero():
-            return Decimal("0")
-        with localcontext(_decimal_context()):
-            third = Decimal(1) / Decimal(3)
-            root = abs(a) ** third
-        return root.copy_negate() if a < 0 else root
+            return Decimal(0)
+        # Newton's iteration from a power-of-ten upper bound decreases until
+        # rounding stops it. The estimate and its square stay in range even
+        # at Emin/Emax; no rounded 1/3 exponent or giant integer is needed.
+        magnitude = a.copy_abs()
+        context = _decimal_context()
+        with localcontext(context) as work:
+            work.prec += 12
+            estimate = Decimal(1).scaleb(a.adjusted() // 3 + 1)
+            while True:
+                candidate = (2 * estimate + magnitude / (estimate * estimate)) / 3
+                if candidate >= estimate:
+                    break
+                estimate = candidate
+            work.prec = context.prec
+            return -estimate if a.is_signed() else +estimate
+
     if _MATH_CBRT is not None:
-        return _MATH_CBRT(a)
-    if a == 0.0:
+        root = _MATH_CBRT(a)
+    elif a == 0.0:
         return 0.0
-    magnitude = abs(a)
-    root = magnitude ** (1.0 / 3.0)
-    root = (2.0 * root + magnitude / (root * root)) / 3.0
-    return math.copysign(root, a)
+    else:
+        absolute = abs(a)
+        root = absolute ** (1.0 / 3.0)
+        root = math.copysign((2.0 * root + absolute / (root * root)) / 3.0, a)
+    # Some libm implementations miss integer cube roots by one ulp. Only
+    # correct an exact cube, not an arbitrary float close to one.
+    integer = round(root)
+    return float(integer) if integer**3 == a else root
 
 
 def _log(a: float | Decimal) -> float | Decimal:
@@ -846,7 +876,6 @@ def _npr(n: float | Decimal, r: float | Decimal) -> float | Decimal:
 
 from .stats import (  # noqa: E402, I001
     _coerce_sample as _coerce_sample,
-    _count_value as _count_value,
     _mean as _mean,
     _mean_of as _mean_of,
     _median as _median,
@@ -994,12 +1023,7 @@ def _number_token_value(
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise CalculatorError("invalid_expression", position=position)
-        if value.is_zero():
-            return Decimal("0")
-        if precision is not None:
-            with localcontext(_context_for_precision(precision)):
-                return +value
-        return value
+        return _decimal_operand(value, precision, position)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise CalculatorError("invalid_expression", position=position)  # noqa: TRY004
     if precision is not None:
@@ -1053,11 +1077,10 @@ def _apply_function(
     """Call one validated function with its parsed arguments and angle policy."""
     if name in _TRIG_NAMES:
         argument = arguments[0]
-        if angle_unit == AngleUnit.DEGREES:
-            argument = _degrees_to_radians(argument)
-        result = FUNCTIONS[name](argument)
+        degrees = angle_unit == AngleUnit.DEGREES
+        result = FUNCTIONS[name](argument, degrees=degrees)
         if display_roots:
-            result = _display_trig(name, argument, result)
+            result = _display_trig(name, argument, result, degrees=degrees)
     elif name == "log" and len(arguments) == 2:
         result = _log_base(arguments[0], arguments[1])
     else:

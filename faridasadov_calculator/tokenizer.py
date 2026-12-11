@@ -11,7 +11,7 @@ from .functions import CONSTANTS, FUNCTIONS
 from .number import (
     NAN_INF_RE,
     NumberStyle,
-    _normalize_decimal_digits,
+    _normalize_number_text,
     check_literal_style,
     coerce_style,
     parse_number,
@@ -50,7 +50,7 @@ class Token:
     position: int | None = field(default=None, compare=False)
 
 
-_OPERATOR_ALIASES = {"−": "-", "–": "-", "×": "*", "·": "*", "÷": "/"}
+_OPERATOR_ALIASES = {"×": "*", "·": "*", "÷": "/"}
 
 
 def _check_length(expr: str) -> None:
@@ -66,6 +66,17 @@ def _check_length(expr: str) -> None:
         raise TypeError("expression must be a string")
     if len(expr) > MAX_EXPRESSION_LENGTH:
         raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
+
+
+def _identifier_end(source: str, start: int) -> int:
+    """Scan the characters allowed after a variable's initial letter."""
+    end = start
+    while end < len(source):
+        ch = source[end]
+        if not (ch.isalpha() or ch == "\u0307" or "0" <= ch <= "9"):
+            break
+        end += 1
+    return end
 
 
 def _normalize_word(raw: str) -> str:
@@ -115,14 +126,15 @@ def tokenize(
     case-insensitively. Built-in functions and ``pi``/``e``/``tau`` cannot be
     shadowed. Set ``precision`` to 2..1000 for Decimal literals. The input is
     never stripped, so ``Token.position`` indexes ``expr`` directly. Unicode
-    decimal digits are normalized without changing that position.
+    decimal digits and minus signs are normalized without changing that position.
     """
     _check_length(expr)
     style = coerce_style(style)
     precision = validate_precision(precision)
-    source = _normalize_decimal_digits(expr)
+    source = _normalize_number_text(expr)
     tokens: list[Token] = []
     function_call_parens: list[bool] = []
+    checked_name_end = 0
     i = 0
 
     while i < len(source):
@@ -278,14 +290,19 @@ def tokenize(
             j = i
             while j < len(source) and (source[j].isalpha() or source[j] == "\u0307"):
                 j += 1
-            # Trailing ASCII digits belong to the word only when they complete
-            # a registered function name such as log2; otherwise 'pi2' and
-            # 'ans2' keep their implicit-multiplication meaning (pi * 2) and
-            # 'log10' still diagnoses log without '('.
+            # An explicitly bound mixed name (x2y) wins over x * 2 * y.
+            # Probe each alphanumeric run only once: repeatedly searching
+            # the suffixes of an unbound x2x2... would take quadratic time.
             if j < len(source) and "0" <= source[j] <= "9":
                 k = j
                 while k < len(source) and "0" <= source[k] <= "9":
                     k += 1
+                if names and i >= checked_name_end:
+                    checked_name_end = _identifier_end(source, k)
+                    if _normalize_word(source[i:checked_name_end]) in names:
+                        k = checked_name_end
+                # Otherwise keep suffixes like log2 and count2, and the
+                # implicit multiplication in pi2 and ans2.
                 candidate = _normalize_word(source[i:k])
                 if candidate in FUNCTIONS or (names is not None and candidate in names):
                     j = k

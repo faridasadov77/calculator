@@ -91,10 +91,12 @@ so the 100,000-character limit counts the same text as `-e` and the Python API.
 Oversized lines, including blank ones, are rejected and discarded in bounded chunks.
 
 Batch and interactive sessions support case-insensitive variable assignment
-(`name = expression`). Variables and `ans` live only for that process/session;
-`ans` refers to the previous successful result, including an assignment, and
-failed expressions leave both variables and `ans` unchanged. Built-ins and
-`ans` cannot be overwritten. Single-expression mode uses a temporary session.
+(`name = expression`). Names start with a letter and may include ASCII digits
+after it, even between letters (`x2y`). Variables and `ans` live only for that
+process/session. `ans` refers to the previous successful result, including an
+assignment, and failed expressions leave both variables and `ans` unchanged.
+Built-ins and `ans` cannot be overwritten. Single-expression mode uses a
+temporary session.
 
 ```console
 $ printf 'rate = 0.2\n100 * rate\nans + rate\n' | calculator --language en -
@@ -234,7 +236,9 @@ Statistics functions take two or more arguments. `mean` is the arithmetic
 mean, and `median` is the middle value (or the mean of the two middle
 values for an even count). `stdev` and `variance` are the sample standard
 deviation and sample variance, dividing by n − 1 rather than n, so two
-identical values give zero. `ncr(n, r)` and `npr(n, r)` take exactly two
+identical values give zero. Decimal statistics keep extra precision internally
+and round the requested result, not the intermediate mean or variance.
+`ncr(n, r)` and `npr(n, r)` take exactly two
 non-negative integer arguments and count combinations and permutations;
 `r > n` is zero, while fractional or negative arguments and `n` above
 10,000 report `domain` or `overflow` errors like `factorial`. Identifiers
@@ -274,11 +278,13 @@ Implicit multiplication has the same precedence and associativity as `*`:
 `2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
 Two adjacent number tokens such as `5 3` are still rejected; consecutive
 letters are one identifier, so write `pi e` or `pi * e`, not `pie`.
-Trailing digits join an identifier only when they complete a registered
-function name: `log2(8)` is `3`, while `pi2` still means `pi * 2` and `log10(1)`
-still reports that `log` requires `(`.
+A registered function or explicitly bound name takes priority over implicit
+multiplication: `log2(8)` is `3`, and after `x2y = 17`, `x2y` is `17` even if
+`x` and `y` have values. Write `x * 2 * y` for the product. Otherwise `pi2`
+still means `pi * 2` and `log10(1)` still reports that `log` requires `(`.
 Scientific notation takes priority: `2e3` means 2000 and `2e-3` means
-`0.002`, while `2e` means `2 * e`; inserting whitespace changes the parse, so
+`0.002` (as do `2e−3` and `2e–3` with Unicode minus aliases), while `2e`
+means `2 * e`. Inserting whitespace changes the parse, so
 `2e - 3` means `2 * e - 3`. A bare constant followed by digits, such as `e5`,
 means implicit multiplication (`e * 5`). Numeric literals also accept Unicode
 decimal digits (Unicode category `Nd`, such as `١٢` or `１２`) and normalize
@@ -418,8 +424,9 @@ the user, so the CLI loop catches a single exception family:
 - division by zero
 - `sqrt` of a negative number, `log`/`ln` of a value `<= 0`
 - negative base with a fractional exponent (`(-8) ** 0.5`)
-- values beyond the supported Decimal exponent range (`1e1000000000` or
-  `1e-1000000000`), NaN and infinity
+- NaN, infinity and values beyond the supported Decimal exponent range
+  (`1e1000000000` or `1e-1000000000`), including overflow when rounding a
+  literal to the requested precision
 - in default binary64 mode, `sin`/`cos`/`tan` arguments too large for meaningful angle precision (for example, `sin(1e20)`); Decimal precision mode has a bounded guard-digit range
 - in CLI display mode, `tan` at odd multiples of `pi/2` (`tan_pole`) and
   operations undefined at an exact snapped root, such as `1 / sin(pi)`
@@ -564,6 +571,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_resource_limits.py` | API and CLI operation-budget validation and controlled rejection |
 | `tests/test_performance.py` | non-timing-sensitive large-expression and batch smoke cases |
 | `tests/test_properties.py` | Hypothesis arithmetic identity checks |
+| `tests/test_math_regressions.py` | Exact roots, degree landmarks, statistical stability, identifier and number parsing, and operand overflow |
 | `tests/test_mutation_gaps.py` | behaviours that only mutation testing showed were unasserted (error detail values, boundary comparisons, `_parse_decimal` guards) |
 
 ### Embedding the CLI
@@ -590,7 +598,9 @@ rounding and cancellation remain visible: `0.1 + 0.2 - 0.3` is about
 a 50-significant-digit Decimal fallback. For Decimal arithmetic throughout an
 expression, select `precision=...` in Python or `--precision ...` in the CLI;
 this supports up to 1000 significant digits, not unlimited precision or a
-currency-specific rounding rule.
+currency-specific rounding rule. Decimal `cbrt` uses guarded Newton iteration
+so exact cubes remain usable in integer-sensitive expressions such as
+`floor(cbrt(64))` and `factorial(cbrt(64))`.
 
 `factorial(n)` accepts non-negative integer `n` through 10,000. Results above
 170 are returned as Decimal rather than overflowing binary64, using the active
@@ -605,13 +615,17 @@ above `2**54`, where a float ULP is at least pi radians. Smaller but very large
 angles can still lose precision during binary64 argument reduction. Decimal
 precision mode uses guarded reduction with its high-precision pi constant and
 rejects arguments only when the requested precision and argument magnitude
-exceed the available guard-digit budget.
+exceed the available guard-digit budget. In degree mode, Decimal reduces angles
+in degrees before converting the residual to radians. Exact quarter turns
+therefore have exact sine and cosine values, and `tan(90)` and `tan(270)`
+report `tan_pole` at every supported Decimal precision.
 
 The Python expression API returns raw numerical results. CLI display mode
 snaps direct `sin`/`tan` roots at float multiples of pi and `cos` roots at odd
-multiples of pi/2 to zero, and reports `tan_pole` at odd half-turns (through
-one million multiples). The rule is applied inside larger expressions too, so
-`1 / sin(pi)` is a division-by-zero error in display mode. Use `--raw` in any
+multiples of pi/2 to zero, and reports `tan_pole` at odd quarter turns (through
+one million multiples). In degree mode the display check uses the original
+angle, not its rounded radian conversion. The rule also applies inside larger
+expressions: `1 / sin(pi)` is a division-by-zero error in display mode. Use `--raw` in any
 CLI mode for the Python API's unadjusted default-float semantics. Decimal
 precision mode evaluates its pi multiples directly and does not depend on this
 float display adjustment. CLI floats use their shortest round-tripping decimal

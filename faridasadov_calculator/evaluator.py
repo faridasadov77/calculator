@@ -42,6 +42,7 @@ from .tokenizer import (
     Token,
     TokenType,
     _check_length,
+    _identifier_end,
     _normalize_word,
     _relocate,
     _validate_tokens,
@@ -639,14 +640,7 @@ class CalculatorSession:
         if (
             not target
             or not target[0].isalpha()
-            or any(
-                not (
-                    character.isalpha()
-                    or character == "\u0307"
-                    or "0" <= character <= "9"
-                )
-                for character in target
-            )
+            or _identifier_end(target, 1) != len(target)
         ):
             # Let the expression parser point at the actual invalid '=' token.
             return evaluator(

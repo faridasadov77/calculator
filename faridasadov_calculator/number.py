@@ -46,11 +46,13 @@ def _normalize_decimal_digits(value: str) -> str:
     )
 
 
-# The only numeric literal grammar the calculator accepts: an optional sign,
-# ASCII digits with at most one dot, and an optional exponent. float() on its
-# own additionally takes underscores ("1_000") and non-ASCII digits ("١٢"),
-# which the expression tokenizer rejects — parse_number() must not let them
-# slip in through the back door.
+def _normalize_number_text(value: str) -> str:
+    """Normalize signs before scanning exponents, keeping offsets one-to-one."""
+    return _normalize_decimal_digits(value).replace("−", "-").replace("–", "-")
+
+
+# After normalization, accept a sign, ASCII digits with at most one dot,
+# and an optional exponent. In particular, reject float()'s underscores.
 _ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 # Spellings that float() additionally accepts for NaN/infinity. Used both by
 # parse_number (to give dedicated messages instead of the generic format
@@ -115,8 +117,8 @@ def parse_number(s: str, *, precision: int | None = None) -> float | Decimal:
 
     The grammar accepts a leading sign, Unicode decimal digits (including the
     usual ASCII digits), at most one dot, an optional exponent, and surrounding
-    whitespace. Unicode digits are normalized one-for-one to ASCII, so source
-    offsets remain stable. Underscores, superscript digits and other numeric
+    whitespace. Unicode digits and minus aliases (including in the exponent)
+    map one-for-one to ASCII. Underscores, superscript digits and other numeric
     symbols are rejected. The expression tokenizer represents unary signs as
     separate tokens; a sign is mainly useful to standalone callers.
 
@@ -132,7 +134,7 @@ def parse_number(s: str, *, precision: int | None = None) -> float | Decimal:
     s = s.strip()
     if not s:
         raise CalculatorError("empty_number")
-    normalized = _normalize_decimal_digits(s)
+    normalized = _normalize_number_text(s)
 
     if _ASCII_NUMBER_RE.fullmatch(normalized):
         if precision is not None:

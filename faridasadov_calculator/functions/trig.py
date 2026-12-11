@@ -15,6 +15,20 @@ from . import (
 )
 
 
+def _same_decimal_digits(left: Decimal, right: Decimal) -> bool:
+    """True when two Decimals have identical sign-stripped digit tuples.
+
+    Plain value equality at context precision is too weak for the exact
+    multiple test: for a huge short-digit angle (e.g. 2e54) the rounded
+    product ``full_turns * pi`` lands back on the angle and compares equal
+    even though the angle is not a multiple of pi, snapping sin/cos to an
+    exact 0 or ±1 with an O(1) error. Genuine multiples are produced by
+    this same full-precision multiplication, so their digit tuples match
+    exactly, while a coincidental decimal keeps its own shorter tuple.
+    """
+    return left.copy_abs().as_tuple() == right.copy_abs().as_tuple()
+
+
 def _decimal_trig_pair(angle: Decimal) -> tuple[Decimal, Decimal]:
     """Return Decimal sine/cosine using guarded range reduction and Taylor sums."""
     context = _decimal_context()
@@ -31,9 +45,30 @@ def _decimal_trig_pair(angle: Decimal) -> tuple[Decimal, Decimal]:
         public_half_pi = public_pi / 2
         full_turns = (angle / public_pi).to_integral_value()
         half_turns = (angle / public_half_pi).to_integral_value()
-        exact_full_turn = angle == full_turns * public_pi
+        # At context precision a huge angle loses the quotient's fraction,
+        # so the rounded turn count can land on a different integer than
+        # the exact one and the digit-tuple test below would pass by
+        # coincidence (sin(2e54) used to return exactly 0). Recompute both
+        # counts at enough digits to resolve them and require agreement;
+        # genuine multiples of the rounded pi agree at every magnitude.
+        resolved_precision = max(precision, angle.adjusted() + 8)
+        if resolved_precision > precision:
+            resolved_context = Context(
+                prec=resolved_precision, Emax=context.Emax, Emin=context.Emin
+            )
+            with localcontext(resolved_context):
+                resolved_full = (angle / public_pi).to_integral_value()
+                resolved_half = (angle / public_half_pi).to_integral_value()
+            turns_agree = full_turns == resolved_full and half_turns == resolved_half
+        else:
+            turns_agree = True
+        exact_full_turn = turns_agree and _same_decimal_digits(
+            angle, full_turns * public_pi
+        )
         exact_half_turn = (
-            int(half_turns) % 2 == 1 and angle == half_turns * public_half_pi
+            turns_agree
+            and int(half_turns) % 2 == 1
+            and _same_decimal_digits(angle, half_turns * public_half_pi)
         )
         if exact_full_turn or exact_half_turn:
             quadrant = (
@@ -194,18 +229,37 @@ def _display_trig(
             dec_pi = +_decimal_pi(_decimal_context().prec)
             dec_half_pi = dec_pi / Decimal(2)
             dec_half_turns = int((argument / dec_half_pi).to_integral_value())
+            dec_unit = dec_half_pi if name == "cos" else dec_pi
+            dec_multiple = int((argument / dec_unit).to_integral_value())
+            # Huge arguments lose the quotient's fraction at context
+            # precision; only trust a snap when the turn counts still
+            # resolve to the same integers with enough digits.
+            precision = _decimal_context().prec
+            resolved_precision = max(precision, argument.adjusted() + 8)
+            if resolved_precision > precision:
+                resolved_context = Context(
+                    prec=resolved_precision,
+                    Emax=_decimal_context().Emax,
+                    Emin=_decimal_context().Emin,
+                )
+                with localcontext(resolved_context):
+                    turns_agree = dec_half_turns == int(
+                        (argument / dec_half_pi).to_integral_value()
+                    ) and dec_multiple == int((argument / dec_unit).to_integral_value())
+            else:
+                turns_agree = True
             if (
                 name == "tan"
                 and abs(dec_half_turns) <= MAX_EXACT_TRIG_MULTIPLE
                 and dec_half_turns % 2 == 1
-                and argument == dec_half_turns * dec_half_pi
+                and turns_agree
+                and _same_decimal_digits(argument, dec_half_turns * dec_half_pi)
             ):
                 raise CalculatorError("tan_pole")
-            dec_unit = dec_half_pi if name == "cos" else dec_pi
-            dec_multiple = int((argument / dec_unit).to_integral_value())
             if (
                 abs(dec_multiple) <= MAX_EXACT_TRIG_MULTIPLE
-                and argument == dec_multiple * dec_unit
+                and turns_agree
+                and _same_decimal_digits(argument, dec_multiple * dec_unit)
                 and (name != "cos" or dec_multiple % 2)
             ):
                 return Decimal("0")

@@ -493,14 +493,14 @@ For contributor setup, conventions, and packaging checks, see
 $ python -m venv .venv
 $ .venv/bin/pip install -e ".[dev]"
 
-$ .venv/bin/python -m pytest --cov=faridasadov_calculator --cov-branch --cov-report=term-missing --cov-fail-under=95
+$ .venv/bin/python -m pytest --cov=faridasadov_calculator --cov-branch --cov-report=term-missing --cov-fail-under=100
 $ .venv/bin/python -m mypy
 $ .venv/bin/python -m ruff check .
 $ .venv/bin/python -m ruff format --check .
 ```
 
 Tool configuration lives in `pyproject.toml`. CI runs the tests, type check, lint,
-and formatting check on Python 3.10 through 3.15, and requires at least 95%
+and formatting check on Python 3.10 through 3.15, and requires 100%
 combined statement and branch coverage.
 
 ### Test layout
@@ -523,7 +523,7 @@ combined statement and branch coverage.
 | `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |
 | `tests/test_edge_paths.py` | Decimal exception mapping, numeric fallbacks, parser guards and CLI JSON/precision paths |
-| `tests/test_coverage_edges.py` | wide-gap modulo references and defensive numerical fallback paths |
+| `tests/test_coverage_edges.py` | wide-gap modulo references, defensive numerical fallback paths and Decimal underflow error mapping |
 | `tests/test_requested_features.py` | multi-argument functions, sessions, Decimal precision, degrees, Unicode, JSON |
 | `tests/test_statistics_combinatorics.py` | statistics and combinatorics functions, Decimal results and domain errors |
 | `tests/test_cli_robustness.py` | option-shaped expressions, narrow encodings, broken pipes, wide-character carets, simulated Windows-only failure paths |

@@ -31,6 +31,8 @@ dev = [
     "pytest>=7.4",
     "pytest-cov>=4.1",
     "ruff>=0.5",
+    # Optional mutation-testing gate; see `make mutation`.
+    "mutmut>=3.3",
 ]
 
 [tool.setuptools]
@@ -50,6 +52,8 @@ faridasadov_calculator = ["py.typed"]
 # Ruff's default formatter/source width.
 line-length = 88
 target-version = "py310"
+# mutmut copies the project into mutants/ with its generated trampolines.
+extend-exclude = ["mutants"]
 
 [tool.ruff.lint]
 # Keep the checked rule set explicit instead of relying on Ruff's changing defaults:
@@ -70,6 +74,15 @@ ignore = ["TRY003"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+
+# Mutation testing gate. Run `make mutation` (mutmut) to check that the tests
+# fail when the implementation changes, which line coverage alone cannot prove.
+[tool.mutmut]
+source_paths = ["faridasadov_calculator", "calculator.py"]
+# The tests read these from the repository root; mutmut runs tests inside
+# mutants/, so they have to be copied next to the mutated source.
+also_copy = ["README.md"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
 
 [tool.mypy]
 strict = true

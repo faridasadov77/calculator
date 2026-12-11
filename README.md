@@ -503,6 +503,39 @@ Tool configuration lives in `pyproject.toml`. CI runs the tests, type check, lin
 and formatting check on Python 3.10 through 3.15, and requires 100%
 combined statement and branch coverage.
 
+### Mutation testing
+
+Coverage proves a line *ran*; it does not prove a test would *fail* if that
+line changed. Mutation testing answers the second question: [mutmut](https://github.com/boxed/mutmut)
+rewrites the source in many small ways (flipped comparisons, replaced
+returns, dropped arguments) and checks that the suite turns red for each one.
+A mutant that survives marks behaviour no test actually pins down.
+
+```console
+$ python -m pip install mutmut
+$ make mutation PYTHON=.venv/bin/python
+$ make mutation-results PYTHON=.venv/bin/python
+```
+
+The first run generates roughly 5,900 mutants and takes a while: each mutant
+costs one pytest invocation (limited to the tests that cover the function),
+so expect a couple of hours on a single core. Results are cached in
+`mutants/` (git-ignored) and later runs only re-check what changed. Because
+the target is expensive, it is opt-in and is not part of `make check` or CI.
+
+The gate is deliberately set at the level the suite reached: **77.2% killed
+(4,563 of 5,914)** with 1,309 survivors, 35 timeouts and 7 segfaults at the
+time of the last full run (the first run, before the added tests, killed
+4,516). Most survivors are equivalent mutants or defensive paths: translated
+help text, `argparse` `metavar`/`usage` strings, integer-safety fallbacks for
+pathological exponents that arithmetic cannot reach, and sign-preserving
+branches that the formula happens to compute the same way. Survivors are
+concentrated in `cli/` (559) and `functions/` (448); the parser-heavy modules
+(`evaluator/` 140, `tokenizer/` 81, `number/` 35) hold far fewer, and
+`symbolic/` 20, `units/` 10, `complex_numbers/` 9 and `errors/` 7 are small
+remainders. Behaviour that *did* matter and was unpinned is covered in
+`tests/test_mutation_gaps.py`.
+
 ### Test layout
 
 | File | Covers |
@@ -530,6 +563,7 @@ combined statement and branch coverage.
 | `tests/test_resource_limits.py` | API and CLI operation-budget validation and controlled rejection |
 | `tests/test_performance.py` | non-timing-sensitive large-expression and batch smoke cases |
 | `tests/test_properties.py` | Hypothesis arithmetic identity checks |
+| `tests/test_mutation_gaps.py` | behaviours that only mutation testing showed were unasserted (error detail values, boundary comparisons, `_parse_decimal` guards) |
 
 ### Embedding the CLI
 

@@ -293,3 +293,21 @@ def test_unit_conversion_maps_decimal_underflow_to_calculator_error() -> None:
     with pytest.raises(CalculatorError) as caught:
         convert_units(_UnderflowingDecimal("1"), "m", "km")
     assert caught.value.code == "underflow"
+
+
+def test_cbrt_prefers_the_platform_implementation_when_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Python 3.10 has no math.cbrt, so this branch only runs naturally on
+    # 3.11+. Injecting a callable keeps it covered on every interpreter.
+    monkeypatch.setattr(functions, "_MATH_CBRT", lambda value: value + 1.0)
+    assert functions._cbrt(8.0) == 9.0
+
+
+def test_decimal_parser_wraps_decimal_invalid_operation() -> None:
+    # A malformed literal never reaches _parse_decimal through the public
+    # parser, but the C and pure-Python Decimal implementations both signal
+    # InvalidOperation; it must surface as a CalculatorError.
+    with pytest.raises(CalculatorError) as caught:
+        number._parse_decimal("not-a-number")
+    assert caught.value.code == "overflow"

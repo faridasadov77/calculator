@@ -1,5 +1,6 @@
 """Expression parsing, evaluation, and the stateful calculator session."""
 
+import math
 from dataclasses import dataclass
 from decimal import (
     Decimal,
@@ -50,14 +51,20 @@ from .tokenizer import (
 )
 
 _PRECEDENCE = {
-    "+": 1,
-    "-": 1,
-    "*": 2,
-    "/": 2,
-    "%": 2,
-    "u-": 3,
-    "u+": 3,
-    "**": 4,
+    "|": 1,
+    "&": 2,
+    "<<": 3,
+    ">>": 3,
+    "+": 4,
+    "-": 4,
+    "*": 5,
+    "/": 5,
+    "//": 5,
+    "%": 5,
+    "u-": 6,
+    "u+": 6,
+    "bnot": 6,
+    "**": 7,
 }
 
 
@@ -116,7 +123,10 @@ def _to_rpn(
                     "unknown_constant", name=token.value, position=token.position
                 )
         elif token.type in (TokenType.UNARY_MINUS, TokenType.UNARY_PLUS):
-            operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
+            if str(token.value) == "bnot":
+                operators.append("bnot")
+            else:
+                operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
         elif token.type == TokenType.LPAREN:
             is_function_call = i > 0 and tokens[i - 1].type == TokenType.FUNCTION
             function_argument_counts.append(0 if is_function_call else None)
@@ -209,12 +219,13 @@ def eval_rpn(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Evaluate Reverse Polish Notation with optional Decimal precision and angle units.
 
     ``int`` and ``Decimal`` operands are accepted alongside ``float``
     (``bool`` is not). When ``precision`` is supplied, numeric operands are
     converted to Decimal and all arithmetic uses that many significant digits.
+    Display functions return strings.
     """
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
@@ -241,7 +252,7 @@ class _Percentage:
     value: float | Decimal
 
 
-def _unpack(value: float | Decimal | _Percentage) -> float | Decimal:
+def _unpack(value: float | Decimal | str | _Percentage) -> float | Decimal | str:
     return value.value if isinstance(value, _Percentage) else value
 
 
@@ -252,8 +263,8 @@ def _eval_rpn(
     precision: int | None,
     angle_unit: AngleUnit,
     max_operations: int | None = None,
-) -> float | Decimal:
-    stack: list[float | Decimal | _Percentage] = []
+) -> float | Decimal | str:
+    stack: list[float | Decimal | str | _Percentage] = []
     operations = 0
 
     for token in rpn:
@@ -267,7 +278,7 @@ def _eval_rpn(
             stack.append(_number_token_value(token, None, precision))
         elif not isinstance(token, str):
             raise CalculatorError("invalid_expression")  # noqa: TRY004
-        elif token in ("u-", "u+", "percent"):
+        elif token in ("u-", "u+", "bnot", "percent"):
             if not stack:
                 raise CalculatorError("invalid_expression")
             operand = stack.pop()
@@ -277,6 +288,13 @@ def _eval_rpn(
                     stack.append(_Percentage(_divide(a, 100.0)))
                 except DecimalUnderflow:
                     raise CalculatorError("underflow") from None
+                continue
+            if token == "bnot":
+                unary_value = _core()._bitwise_not(a)
+                checked = _checked(unary_value)
+                stack.append(
+                    _Percentage(checked) if isinstance(operand, _Percentage) else checked
+                )
                 continue
             unary_value = (
                 a.copy_negate()
@@ -334,8 +352,11 @@ def _eval_rpn(
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
             right = stack.pop()
-            a = _unpack(stack.pop())
+            left_raw = stack.pop()
+            a = _unpack(left_raw)
             b = _unpack(right)
+            if isinstance(a, str) or isinstance(b, str):
+                raise CalculatorError("integer_expected")
             try:
                 if token in ("+", "-") and isinstance(right, _Percentage):
                     b = _multiply(a, b)
@@ -357,6 +378,8 @@ def _eval_rpn(
     # Match parse_number() and display formatting: signed zero is normalized
     # at the public evaluation boundary so equivalent zero inputs agree.
     result = _unpack(stack[0])
+    if isinstance(result, str):
+        return result
     if isinstance(result, Decimal) and result.is_zero():
         return Decimal("0")
     if isinstance(result, float) and result == 0:
@@ -372,7 +395,7 @@ def evaluate_expression(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Evaluate an expression using binary64 floats or optional Decimal precision.
 
     Numeric syntax includes arithmetic, right-associative ``**``/``^``,
@@ -406,7 +429,7 @@ def evaluate_expression(
     angle_unit = _coerce_angle_unit(angle_unit)
     rpn = _parse_expression(expr, style, names=names, precision=precision)
     return cast(
-        float | Decimal,
+        float | Decimal | str,
         _core().eval_rpn(
             rpn,
             precision=precision,
@@ -438,19 +461,19 @@ def _parse_expression(
 
 def _eval_display_rpn(
     rpn: list[str | float | Decimal],
-    raw_result: float | Decimal | None = None,
+    raw_result: float | Decimal | str | None = None,
     *,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Evaluate validated RPN under the CLI exact-root display convention."""
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     if raw_result is not None:
         actual = cast(
-            float | Decimal,
+            float | Decimal | str,
             _core().eval_rpn(
                 rpn,
                 precision=precision,
@@ -458,7 +481,7 @@ def _eval_display_rpn(
                 max_operations=max_operations,
             ),
         )
-        if actual != raw_result:
+        if not isinstance(actual, str) and not isinstance(raw_result, str) and actual != raw_result:
             raise ValueError("result does not match the expression's raw value")
     if not any(
         isinstance(token, str) and token.split("#", 1)[0] in _TRIG_NAMES
@@ -468,7 +491,7 @@ def _eval_display_rpn(
             actual
             if raw_result is not None
             else cast(
-                float | Decimal,
+                float | Decimal | str,
                 _core().eval_rpn(
                     rpn,
                     precision=precision,
@@ -488,7 +511,7 @@ def _eval_display_rpn(
         except ValueError as raw_error:
             try:
                 return cast(
-                    float | Decimal,
+                    float | Decimal | str,
                     _core().eval_rpn(
                         rpn,
                         display_roots=True,
@@ -500,7 +523,7 @@ def _eval_display_rpn(
             except (ValueError, OverflowError):
                 raise raw_error from None
     return cast(
-        float | Decimal,
+        float | Decimal | str,
         _core().eval_rpn(
             rpn,
             display_roots=True,
@@ -514,13 +537,13 @@ def _eval_display_rpn(
 def evaluate_display(
     expr: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
-    result: float | Decimal | None = None,
+    result: float | Decimal | str | None = None,
     *,
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Evaluate with the CLI exact-root convention, parsing the expression once.
 
     ``result`` is an optional raw result retained for compatibility. It is
@@ -547,7 +570,7 @@ def evaluate_for_display(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Apply the CLI convention while parsing once and retaining raw errors."""
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
@@ -565,6 +588,10 @@ class CalculatorSession:
     Assignments are transactional: a failing right-hand side leaves both the
     variable and ``ans`` unchanged. Sessions are independent and never create
     process-global calculator state.
+
+    ``bit_width`` (default 32) controls the bit width used by display functions
+    like ``to_binary`` and ``to_hex``. When a result exceeds the configured
+    bit width, ``bit_overflow`` is set to True as a visual warning.
     """
 
     def __init__(
@@ -573,13 +600,28 @@ class CalculatorSession:
         *,
         precision: int | None = None,
         angle_unit: AngleUnit | str = AngleUnit.RADIANS,
+        bit_width: int = 32,
     ) -> None:
         self.style = coerce_style(style)
         self.precision = validate_precision(precision)
         self.angle_unit = _coerce_angle_unit(angle_unit)
         self._variables: dict[str, float | Decimal] = {}
-        self._ans: float | Decimal | None = None
+        self._ans: float | Decimal | str | None = None
         self.last_assignment: str | None = None
+        self._bit_width: int = 32
+        self.bit_overflow: bool = False
+        self.set_bit_width(bit_width)
+
+    @property
+    def bit_width(self) -> int:
+        """Current bit width for display and overflow checking."""
+        return self._bit_width
+
+    def set_bit_width(self, width: int) -> None:
+        """Set the bit width (1-64) for display functions and overflow warnings."""
+        if not isinstance(width, int) or isinstance(width, bool) or not (1 <= width <= 64):
+            raise CalculatorError("bit_width_range", minimum=1, maximum=64)
+        self._bit_width = width
 
     @property
     def variables(self) -> Mapping[str, int | float | Decimal]:
@@ -587,7 +629,7 @@ class CalculatorSession:
         return MappingProxyType(self._variables.copy())
 
     @property
-    def ans(self) -> float | Decimal | None:
+    def ans(self) -> float | Decimal | str | None:
         """Most recent successful expression or assignment result, if any."""
         return self._ans
 
@@ -596,6 +638,7 @@ class CalculatorSession:
         self._variables.clear()
         self._ans = None
         self.last_assignment = None
+        self.bit_overflow = False
 
     def evaluate(
         self,
@@ -603,18 +646,19 @@ class CalculatorSession:
         *,
         raw: bool = False,
         max_operations: int | None = None,
-    ) -> float | Decimal:
+    ) -> float | Decimal | str:
         """Evaluate an expression or ``name = expression`` in this session.
 
         By default the CLI exact-root display convention is used. Set ``raw``
         for the same unadjusted numerical semantics as ``evaluate_expression``.
         ``max_operations`` applies the same per-evaluation resource budget as
         the stateless API. A failed assignment leaves variables and ``ans``
-        unchanged.
+        unchanged. Display functions like ``to_binary`` return strings.
         """
         _check_length(expression)
         _validate_operation_limit(max_operations)
         self.last_assignment = None
+        self.bit_overflow = False
         equals = expression.find("=")
         names = dict(self._variables)
         if self._ans is not None:
@@ -630,6 +674,7 @@ class CalculatorSession:
                 max_operations=max_operations,
             )
             self._ans = result
+            self._check_bit_overflow(result)
             return result
 
         if expression.find("=", equals + 1) >= 0:
@@ -672,7 +717,30 @@ class CalculatorSession:
             if error.position is None:
                 raise
             raise _relocate(error, error.position + right_start) from None
-        self._variables[name] = result
+        self._variables[name] = result  # type: ignore[assignment]
         self._ans = result
         self.last_assignment = name
+        self._check_bit_overflow(result)
         return result
+
+    def _check_bit_overflow(self, result: float | Decimal | str) -> None:
+        """Set bit_overflow flag if a numeric result exceeds the bit width."""
+        if isinstance(result, str):
+            return
+        try:
+            if isinstance(result, Decimal):
+                if result.is_finite():
+                    n = int(result)
+                else:
+                    return
+            else:
+                if math.isnan(result) or math.isinf(result):
+                    return
+                n = int(result)
+        except (ValueError, OverflowError):
+            return
+        # Signed range: -(2^(width-1)) to 2^(width-1) - 1
+        max_positive = (1 << (self._bit_width - 1)) - 1
+        min_negative = -(1 << (self._bit_width - 1))
+        if n > max_positive or n < min_negative:
+            self.bit_overflow = True

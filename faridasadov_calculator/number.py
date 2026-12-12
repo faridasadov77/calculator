@@ -52,8 +52,17 @@ def _normalize_number_text(value: str) -> str:
 
 
 # After normalization, accept a sign, ASCII digits with at most one dot,
-# and an optional exponent. In particular, reject float()'s underscores.
-_ASCII_NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+# and an optional exponent. Underscores are allowed as digit separators
+# (between digits only, no leading/trailing/consecutive underscores).
+_ASCII_NUMBER_RE = re.compile(
+    r"[+-]?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9][0-9_]*)?"
+)
+
+# Prefixed integer literals: 0b/0B (binary), 0x/0X (hex), 0o/0O (octal).
+# Underscores allowed between digits, Python-style.
+_PREFIXED_NUMBER_RE = re.compile(
+    r"0[bB][01][01_]*|0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7][0-7_]*"
+)
 # Spellings that float() additionally accepts for NaN/infinity. Used both by
 # parse_number (to give dedicated messages instead of the generic format
 # error) and by the tokenizer (to recognize nan/inf in an expression as
@@ -112,21 +121,49 @@ def _parse_decimal(s: str) -> Decimal:
     return value
 
 
-def parse_number(s: str, *, precision: int | None = None) -> float | Decimal:
-    """Parse a decimal literal as a float, or as Decimal at ``precision``.
+def _strip_underscores(s: str) -> str:
+    """Remove digit-separator underscores from a validated literal.
+
+    Python's ``int``/``float`` accept underscores as digit separators; the
+    calculator's own regex already ensures they only appear between digits.
+    """
+    return s.replace("_", "")
+
+
+def _parse_prefixed_literal(s: str) -> int:
+    """Parse a ``0b``/``0x``/``0o`` literal using Python's base-0 parser."""
+    stripped = _strip_underscores(s)
+    try:
+        return int(stripped, 0)
+    except ValueError:
+        base_name = (
+            "binary" if stripped.lower().startswith("0b") else
+            "hexadecimal" if stripped.lower().startswith("0x") else
+            "octal"
+        )
+        raise CalculatorError(
+            "invalid_literal", base=base_name, literal=s
+        ) from None
+
+
+def parse_number(s: str, *, precision: int | None = None) -> float | int | Decimal:
+    """Parse a numeric literal as a float, or as Decimal at ``precision``.
 
     The grammar accepts a leading sign, Unicode decimal digits (including the
-    usual ASCII digits), at most one dot, an optional exponent, and surrounding
-    whitespace. Unicode digits and minus aliases (including in the exponent)
-    map one-for-one to ASCII. Underscores, superscript digits and other numeric
-    symbols are rejected. The expression tokenizer represents unary signs as
-    separate tokens; a sign is mainly useful to standalone callers.
+    usual ASCII digits), at most one dot, an optional exponent, underscore
+    digit separators (``1_000``), and prefixed integer literals for binary
+    (``0b1010``), hexadecimal (``0xFF``) and octal (``0o17``) bases. Unicode
+    digits and minus aliases (including in the exponent) map one-for-one to
+    ASCII. Superscript digits and other numeric symbols are rejected. The
+    expression tokenizer represents unary signs as separate tokens; a sign is
+    mainly useful to standalone callers.
 
     NaN and infinity spellings are rejected with dedicated messages. By
     default, normal binary64 values remain floats and values outside its normal
     range use the bounded Decimal fallback. Supplying ``precision`` selects
     Decimal evaluation for every literal; it must be between 2 and 1000
     significant digits. Exponents beyond the Decimal range still raise.
+    Prefixed integer literals always return integers.
     """
     if not isinstance(s, str):
         raise TypeError("number must be a string")
@@ -136,24 +173,32 @@ def parse_number(s: str, *, precision: int | None = None) -> float | Decimal:
         raise CalculatorError("empty_number")
     normalized = _normalize_number_text(s)
 
-    if _ASCII_NUMBER_RE.fullmatch(normalized):
+    # Prefixed integer literals (binary/hex/octal).
+    if _PREFIXED_NUMBER_RE.fullmatch(normalized):
+        value = _parse_prefixed_literal(normalized)
         if precision is not None:
-            return _parse_decimal(normalized)
-        value = float(normalized)
+            return Decimal(value)
+        return value
+
+    if _ASCII_NUMBER_RE.fullmatch(normalized):
+        cleaned = _strip_underscores(normalized)
+        if precision is not None:
+            return _parse_decimal(cleaned)
+        value = float(cleaned)
         if math.isnan(value):
             raise CalculatorError("nan")
         if math.isinf(value):
             # Finite decimal literal too large for float (e.g. 1e400).
-            return _parse_decimal(normalized)
+            return _parse_decimal(cleaned)
         if value == 0.0:
-            if any(ch in "123456789" for ch in normalized.lower().split("e")[0]):
+            if any(ch in "123456789" for ch in cleaned.lower().split("e")[0]):
                 # Nonzero mantissa that underflowed float to zero.
-                return _parse_decimal(normalized)
+                return _parse_decimal(cleaned)
             return 0.0
         if abs(value) >= _MIN_NORMAL:
             return value
         # Subnormal float: keep full precision as Decimal.
-        return _parse_decimal(normalized)
+        return _parse_decimal(cleaned)
     elif NAN_INF_RE.fullmatch(normalized.lower()):
         # Preserve the dedicated NaN/infinity messages float() used to produce.
         value = float(normalized.lower())

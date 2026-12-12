@@ -106,7 +106,7 @@ def _is_postfix_percent(source: str, index: int) -> bool:
     index += 1
     while index < len(source) and source[index].isspace():
         index += 1
-    return index == len(source) or source[index] in "),;*/^×·÷"
+    return index == len(source) or source[index] in "),;*/^×·÷&|<>"
 
 
 def tokenize(
@@ -157,7 +157,23 @@ def tokenize(
             # '^' is the exponent key on most calculator keypads: alias for '**'.
             tokens.append(Token(TokenType.OPERATOR, "**", position=i))
             i += 1
-        elif ch in "+-*/%()" or ch in _OPERATOR_ALIASES:
+        elif ch == "/" and i + 1 < len(source) and source[i + 1] == "/":
+            # Integer division //
+            tokens.append(Token(TokenType.OPERATOR, "//", position=i))
+            i += 2
+        elif ch == "<" and i + 1 < len(source) and source[i + 1] == "<":
+            # Left bit shift <<
+            tokens.append(Token(TokenType.OPERATOR, "<<", position=i))
+            i += 2
+        elif ch == ">" and i + 1 < len(source) and source[i + 1] == ">":
+            # Right bit shift >>
+            tokens.append(Token(TokenType.OPERATOR, ">>", position=i))
+            i += 2
+        elif ch == "~":
+            # Bitwise NOT unary prefix.
+            tokens.append(Token(TokenType.UNARY_MINUS, "bnot", position=i))
+            i += 1
+        elif ch in "+-*/%&|()" or ch in _OPERATOR_ALIASES:
             operator_char = _OPERATOR_ALIASES.get(ch, ch)
             # Unary signs are accepted at the start, after another operator,
             # after an opening parenthesis, or after a function argument comma.
@@ -218,12 +234,46 @@ def tokenize(
             tokens.append(Token(TokenType.ARGSEP, ch, position=i))
             i += 1
         elif "0" <= ch <= "9" or ch == ".":
+            # Check for prefixed integer literal: 0b (binary), 0x (hex), 0o (octal).
+            if (
+                ch == "0"
+                and i + 2 < len(source)
+                and source[i + 1] in "bBxXoO"
+            ):
+                prefix_char = source[i + 1].lower()
+                if prefix_char == "b":
+                    allowed = "01"
+                elif prefix_char == "x":
+                    allowed = "0123456789abcdefABCDEF"
+                else:
+                    allowed = "01234567"
+                if source[i + 2] in allowed:
+                    j = i + 2
+                    while j < len(source) and (source[j] in allowed or source[j] == "_"):
+                        j += 1
+                    literal = source[i:j]
+                    try:
+                        number = parse_number(literal, precision=precision)
+                    except CalculatorError as error:
+                        raise _relocate(error, i, literal=literal) from None
+                    tokens.append(Token(TokenType.NUMBER, number, position=i))
+                    i = j
+                    continue
             j = i
             mantissa_chars: list[str] = []
             while j < len(source):
                 if "0" <= source[j] <= "9" or source[j] == ".":
                     mantissa_chars.append(source[j])
                     j += 1
+                elif source[j] == "_" and mantissa_chars and (
+                    "0" <= mantissa_chars[-1] <= "9" or mantissa_chars[-1] == "."
+                ):
+                    # Underscore digit separator: only between digits.
+                    if j + 1 < len(source) and "0" <= source[j + 1] <= "9":
+                        mantissa_chars.append("_")
+                        j += 1
+                    else:
+                        break
                 elif (
                     style == NumberStyle.DECIMAL_COMMA
                     and mantissa_chars
@@ -275,7 +325,9 @@ def tokenize(
                 if k < len(source) and source[k] in "+-":
                     k += 1
                 if k < len(source) and "0" <= source[k] <= "9":
-                    while k < len(source) and "0" <= source[k] <= "9":
+                    while k < len(source) and (
+                        "0" <= source[k] <= "9" or source[k] == "_"
+                    ):
                         k += 1
                     j = k
             num_str = mantissa + source[exponent_start:j]
@@ -295,6 +347,17 @@ def tokenize(
             j = i
             while j < len(source) and (source[j].isalpha() or source[j] == "\u0307"):
                 j += 1
+            # Check for known function names with underscores (e.g. trailing_zeros,
+            # to_binary). Extend the identifier if the longer form is a known function.
+            if j < len(source) and source[j] == "_":
+                k = j
+                while k < len(source) and (
+                    source[k].isalnum() or source[k] in "_\u0307"
+                ):
+                    k += 1
+                extended = _normalize_word(source[i:k])
+                if extended in FUNCTIONS or extended in function_names:
+                    j = k
             # The symbolic grammar also accepts indexed names such as x_1 and
             # Greek names. Keep this opt-in so ordinary calculator parsing does
             # not change its established identifier/implicit-product rules.

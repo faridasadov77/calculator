@@ -569,20 +569,89 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             return _check_decimal_result(result, nonzero_inputs=False)
 
 
+def _to_int(value: float | Decimal) -> int:
+    """Convert a numeric value to int for bitwise operations.
+
+    Floats that are exactly integers (5.0 -> 5) are accepted. Values with
+    fractional parts, infinities, or NaN are rejected.
+    """
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CalculatorError("integer_expected")
+        try:
+            return int(value)
+        except (ValueError, InvalidOperation):
+            raise CalculatorError("integer_expected") from None
+    if math.isnan(value) or math.isinf(value):
+        raise CalculatorError("integer_expected")
+    int_val = int(value)
+    if float(int_val) != value:
+        raise CalculatorError("integer_expected")
+    return int_val
+
+
+def _bitwise_and(a: float | Decimal, b: float | Decimal) -> float:
+    return float(_to_int(a) & _to_int(b))
+
+
+def _bitwise_or(a: float | Decimal, b: float | Decimal) -> float:
+    return float(_to_int(a) | _to_int(b))
+
+
+def _left_shift(a: float | Decimal, b: float | Decimal) -> float:
+    shift = _to_int(b)
+    if shift < 0:
+        raise CalculatorError("domain")
+    return float(_to_int(a) << shift)
+
+
+def _right_shift(a: float | Decimal, b: float | Decimal) -> float:
+    shift = _to_int(b)
+    if shift < 0:
+        raise CalculatorError("domain")
+    return float(_to_int(a) >> shift)
+
+
+def _int_division(a: float | Decimal, b: float | Decimal) -> float | Decimal:
+    """Integer (floor) division, matching Python's // semantics."""
+    if isinstance(a, Decimal) or isinstance(b, Decimal):
+        dec_a = a if isinstance(a, Decimal) else Decimal(str(a))
+        dec_b = b if isinstance(b, Decimal) else Decimal(str(b))
+        if dec_b == 0:
+            raise CalculatorError("division_zero")
+        try:
+            return (dec_a / dec_b).to_integral_value(rounding=ROUND_FLOOR)
+        except (DecimalOverflow, InvalidOperation):
+            raise CalculatorError("overflow") from None
+    if b == 0:
+        raise CalculatorError("division_zero")
+    return float(int(a) // int(b))
+
+
+def _bitwise_not(a: float | Decimal) -> float:
+    """Bitwise NOT (two's complement): ~x = -(x + 1)."""
+    return float(~_to_int(a))
+
+
 # Operator dispatch table. Every result passes through _checked (or
 # _check_power) so overflow to inf and NaN surface as ValueError, the
 # single exception family the CLI loop catches. The public mappings are
 # read-only views so callers cannot accidentally alter process-wide behavior.
-_OPERATORS: dict[str, Callable[[float | Decimal, float | Decimal], float | Decimal]] = {
+_OPERATORS: dict[str, Callable[..., float | Decimal]] = {
     "+": _add,
     "-": _sub,
     "*": _multiply,
     "/": _divide,
     "%": _modulo,
     "**": _check_power,
+    "&": _bitwise_and,
+    "|": _bitwise_or,
+    "<<": _left_shift,
+    ">>": _right_shift,
+    "//": _int_division,
 }
 OPERATORS: Mapping[
-    str, Callable[[float | Decimal, float | Decimal], float | Decimal]
+    str, Callable[..., float | Decimal]
 ] = MappingProxyType(_OPERATORS)
 # Python 3.11 added math.cbrt; keep Python 3.10 on the same real-valued cube
 # root with one Newton refinement step (intermediate x*x stays in float range
@@ -938,7 +1007,77 @@ def _lcm(*values: float | Decimal) -> float | Decimal:
     return _integer_aggregate(values, lcm=True)
 
 
-_FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
+def _popcount(value: float | Decimal) -> float:
+    """Count the number of 1-bits in the binary representation."""
+    return float(bin(_to_int(value)).count("1"))
+
+
+def _trailing_zeros(value: float | Decimal) -> float:
+    """Count the number of trailing zero bits."""
+    n = _to_int(value)
+    if n == 0:
+        return 0.0
+    count = 0
+    while (n & 1) == 0:
+        count += 1
+        n >>= 1
+    return float(count)
+
+
+def _xor(a: float | Decimal, b: float | Decimal) -> float:
+    """Bitwise XOR of two integers."""
+    return float(_to_int(a) ^ _to_int(b))
+
+
+def _to_signed(value: float | Decimal, width: float | Decimal) -> float:
+    """Interpret value as a signed integer with the given bit width."""
+    n = _to_int(value)
+    w = _to_int(width)
+    if w < 1:
+        raise CalculatorError("domain")
+    mask = (1 << w) - 1
+    n = n & mask
+    if n >= (1 << (w - 1)):
+        n -= (1 << w)
+    return float(n)
+
+
+def _twos_complement(value: float | Decimal, width: float | Decimal) -> float:
+    """Return the two's complement of value within the given bit width."""
+    n = _to_int(value)
+    w = _to_int(width)
+    if w < 1:
+        raise CalculatorError("domain")
+    mask = (1 << w) - 1
+    return float((-n) & mask)
+
+
+def _to_binary(value: float | Decimal) -> str:
+    """Return the binary representation as a string."""
+    return bin(_to_int(value))
+
+
+def _to_hex(value: float | Decimal) -> str:
+    """Return the hexadecimal representation as a string."""
+    return hex(_to_int(value))
+
+
+def _to_octal(value: float | Decimal) -> str:
+    """Return the octal representation as a string."""
+    return oct(_to_int(value))
+
+
+def _bytes_to_hex(value: float | Decimal) -> str:
+    """Return byte data as a hexadecimal string."""
+    n = _to_int(value)
+    if n < 0:
+        raise CalculatorError("domain")
+    # Calculate the number of bytes needed
+    byte_count = max(1, (n.bit_length() + 7) // 8)
+    return n.to_bytes(byte_count, byteorder="big").hex()
+
+
+_FUNCTIONS: dict[str, Callable[..., float | Decimal | str]] = {
     "sqrt": _sqrt,
     "cbrt": _cbrt,
     "sin": _sin,
@@ -971,6 +1110,15 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal]] = {
     "lcm": _lcm,
     "sum": _sum,
     "product": _product,
+    "popcount": _popcount,
+    "trailing_zeros": _trailing_zeros,
+    "xor": _xor,
+    "to_signed": _to_signed,
+    "twos_complement": _twos_complement,
+    "to_binary": _to_binary,
+    "to_hex": _to_hex,
+    "to_octal": _to_octal,
+    "bytes_to_hex": _bytes_to_hex,
 }
 _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     name: (1, 1) for name in _FUNCTIONS
@@ -992,9 +1140,12 @@ _FUNCTION_ARITIES.update(
         "lcm": (2, None),
         "sum": (1, None),
         "product": (1, None),
+        "xor": (2, 2),
+        "to_signed": (2, 2),
+        "twos_complement": (2, 2),
     }
 )
-FUNCTIONS: Mapping[str, Callable[..., float | Decimal]] = MappingProxyType(_FUNCTIONS)
+FUNCTIONS: Mapping[str, Callable[..., float | Decimal | str]] = MappingProxyType(_FUNCTIONS)
 
 
 # The helpers below never return: they exist so a function can be used as an
@@ -1067,14 +1218,21 @@ def _function_token(name: str, arity: int) -> str:
     return name if arity == 1 else f"{name}#{arity}"
 
 
+_DISPLAY_FUNCTIONS = frozenset({
+    "to_binary", "to_hex", "to_octal", "bytes_to_hex",
+})
+
+
 def _apply_function(
     name: str,
     arguments: list[float | Decimal],
     *,
     angle_unit: AngleUnit,
     display_roots: bool,
-) -> float | Decimal:
+) -> float | Decimal | str:
     """Call one validated function with its parsed arguments and angle policy."""
+    if name in _DISPLAY_FUNCTIONS:
+        return FUNCTIONS[name](*arguments)
     if name in _TRIG_NAMES:
         argument = arguments[0]
         degrees = angle_unit == AngleUnit.DEGREES

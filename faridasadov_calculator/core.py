@@ -326,6 +326,54 @@ from .functions import (
 from .functions import (
     _variance as _variance,
 )
+from .functions import (
+    _bitwise_and as _bitwise_and,
+)
+from .functions import (
+    _bitwise_or as _bitwise_or,
+)
+from .functions import (
+    _bitwise_not as _bitwise_not,
+)
+from .functions import (
+    _left_shift as _left_shift,
+)
+from .functions import (
+    _right_shift as _right_shift,
+)
+from .functions import (
+    _int_division as _int_division,
+)
+from .functions import (
+    _popcount as _popcount,
+)
+from .functions import (
+    _trailing_zeros as _trailing_zeros,
+)
+from .functions import (
+    _xor as _xor,
+)
+from .functions import (
+    _to_signed as _to_signed,
+)
+from .functions import (
+    _twos_complement as _twos_complement,
+)
+from .functions import (
+    _to_binary as _to_binary,
+)
+from .functions import (
+    _to_hex as _to_hex,
+)
+from .functions import (
+    _to_octal as _to_octal,
+)
+from .functions import (
+    _bytes_to_hex as _bytes_to_hex,
+)
+from .functions import (
+    _to_int as _to_int,
+)
 from .number import (
     DECIMAL_CONTEXT as DECIMAL_CONTEXT,
 )

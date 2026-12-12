@@ -1,0 +1,345 @@
+"""Tests for binary/hex/octal literals, bitwise operators, and display functions."""
+
+from __future__ import annotations
+
+import pytest
+
+from faridasadov_calculator import (
+    CalculatorError,
+    CalculatorSession,
+    evaluate_expression,
+    parse_number,
+    to_rpn,
+    tokenize,
+)
+
+
+class TestPrefixedNumberLiterals:
+    """Binary, hexadecimal, and octal number input."""
+
+    def test_binary_literals(self) -> None:
+        assert evaluate_expression("0b0") == 0.0
+        assert evaluate_expression("0b1") == 1.0
+        assert evaluate_expression("0b1010") == 10.0
+        assert evaluate_expression("0b11111111") == 255.0
+        assert evaluate_expression("0B1010") == 10.0  # uppercase prefix
+
+    def test_hexadecimal_literals(self) -> None:
+        assert evaluate_expression("0x0") == 0.0
+        assert evaluate_expression("0xFF") == 255.0
+        assert evaluate_expression("0xDEAD") == 57005.0
+        assert evaluate_expression("0XFF") == 255.0  # uppercase prefix
+        assert evaluate_expression("0xabcdef") == 0xABCDEF
+
+    def test_octal_literals(self) -> None:
+        assert evaluate_expression("0o0") == 0.0
+        assert evaluate_expression("0o17") == 15.0
+        assert evaluate_expression("0o77") == 63.0
+        assert evaluate_expression("0O17") == 15.0  # uppercase prefix
+
+    def test_binary_with_underscores(self) -> None:
+        assert evaluate_expression("0b1_1111_1111") == 511.0
+        assert evaluate_expression("0b1111_0000") == 240.0
+
+    def test_hex_with_underscores(self) -> None:
+        assert evaluate_expression("0xFF_FF") == 65535.0
+        assert evaluate_expression("0xDEAD_BEEF") == 0xDEADBEEF
+
+    def test_octal_with_underscores(self) -> None:
+        assert evaluate_expression("0o7_7") == 63.0
+
+    def test_parse_number_prefixed(self) -> None:
+        assert parse_number("0b1010") == 10
+        assert parse_number("0xFF") == 255
+        assert parse_number("0o17") == 15
+        assert parse_number("0b1_1111_1111") == 511
+
+    def test_prefixed_literals_in_expressions(self) -> None:
+        assert evaluate_expression("0xFF + 1") == 256.0
+        assert evaluate_expression("0b1010 * 2") == 20.0
+        assert evaluate_expression("0o17 + 0b1") == 16.0
+        assert evaluate_expression("0xFF - 0x0F") == 240.0
+
+    def test_zero_not_treated_as_prefix(self) -> None:
+        # 0 followed by non-prefix characters should parse normally
+        assert evaluate_expression("0 + 1") == 1.0
+        assert evaluate_expression("0 * 5") == 0.0
+        # 0 followed by 'x' but not valid hex should not trigger hex parsing
+        assert evaluate_expression("0") == 0.0
+
+    def test_invalid_prefixed_literals(self) -> None:
+        # Binary with invalid digit (2)
+        with pytest.raises(CalculatorError):
+            evaluate_expression("0b2")
+        # Octal with invalid digit (8)
+        with pytest.raises(CalculatorError):
+            evaluate_expression("0o8")
+
+
+class TestUnderscoreSeparatedNumbers:
+    """Underscore-separated number notation."""
+
+    def test_decimal_with_underscores(self) -> None:
+        assert evaluate_expression("1_000") == 1000.0
+        assert evaluate_expression("1_000_000") == 1000000.0
+        assert evaluate_expression("1_000.5") == 1000.5
+        assert parse_number("1_000") == 1000.0
+        assert parse_number("1_000.5") == 1000.5
+
+    def test_underscores_in_exponents(self) -> None:
+        assert evaluate_expression("1e1_0") == 1e10
+
+    def test_underscores_in_expressions(self) -> None:
+        assert evaluate_expression("1_000 + 500") == 1500.0
+        assert evaluate_expression("1_000 * 2") == 2000.0
+
+
+class TestBitwiseOperators:
+    """Bitwise AND, OR, XOR, NOT, and shifts."""
+
+    def test_bitwise_and(self) -> None:
+        assert evaluate_expression("0xFF & 0x0F") == 15.0
+        assert evaluate_expression("12 & 10") == 8.0  # 1100 & 1010 = 1000
+        assert evaluate_expression("7 & 3") == 3.0    # 111 & 011 = 011
+
+    def test_bitwise_or(self) -> None:
+        assert evaluate_expression("0xF0 | 0x0F") == 255.0
+        assert evaluate_expression("12 | 10") == 14.0  # 1100 | 1010 = 1110
+        assert evaluate_expression("5 | 3") == 7.0     # 101 | 011 = 111
+
+    def test_bitwise_xor_function(self) -> None:
+        assert evaluate_expression("xor(0xFF, 0x0F)") == 240.0
+        assert evaluate_expression("xor(12, 10)") == 6.0  # 1100 ^ 1010 = 0110
+        assert evaluate_expression("xor(5, 3)") == 6.0    # 101 ^ 011 = 110
+
+    def test_bitwise_not(self) -> None:
+        assert evaluate_expression("~0") == -1.0
+        assert evaluate_expression("~5") == -6.0
+        assert evaluate_expression("~(-1)") == 0.0
+        assert evaluate_expression("~~5") == 5.0  # double NOT
+
+    def test_left_shift(self) -> None:
+        assert evaluate_expression("1 << 0") == 1.0
+        assert evaluate_expression("1 << 4") == 16.0
+        assert evaluate_expression("1 << 8") == 256.0
+        assert evaluate_expression("3 << 2") == 12.0  # 11 -> 1100
+
+    def test_right_shift(self) -> None:
+        assert evaluate_expression("16 >> 2") == 4.0
+        assert evaluate_expression("255 >> 4") == 15.0
+        assert evaluate_expression("7 >> 1") == 3.0  # 111 -> 011
+
+    def test_negative_shift_raises(self) -> None:
+        with pytest.raises(CalculatorError):
+            evaluate_expression("1 << -1")
+        with pytest.raises(CalculatorError):
+            evaluate_expression("1 >> -1")
+
+    def test_bitwise_on_non_integer_raises(self) -> None:
+        with pytest.raises(CalculatorError):
+            evaluate_expression("1.5 & 1")
+        with pytest.raises(CalculatorError):
+            evaluate_expression("1 | 1.5")
+
+    def test_operator_precedence(self) -> None:
+        # & has higher precedence than |
+        assert evaluate_expression("1 | 2 & 3") == 3.0  # 1 | (2 & 3) = 1 | 2 = 3
+        # Shifts have higher precedence than & and |
+        assert evaluate_expression("1 << 2 & 7") == 4.0  # (1 << 2) & 7 = 4 & 7 = 4
+        # Arithmetic has higher precedence than shifts
+        assert evaluate_expression("1 + 1 << 2") == 8.0  # (1 + 1) << 2 = 2 << 2 = 8
+
+    def test_combined_bitwise_expressions(self) -> None:
+        assert evaluate_expression("(0xFF & 0xF0) | 0x0A") == 250.0
+        assert evaluate_expression("~0 & 0xFF") == 255.0
+        assert evaluate_expression("xor(0b1010, 0b0101)") == 15.0
+
+
+class TestIntegerDivision:
+    """Integer (floor) division operator."""
+
+    def test_basic_integer_division(self) -> None:
+        assert evaluate_expression("7 // 2") == 3.0
+        assert evaluate_expression("10 // 3") == 3.0
+        assert evaluate_expression("9 // 3") == 3.0
+
+    def test_negative_integer_division(self) -> None:
+        assert evaluate_expression("-7 // 2") == -4.0  # floor division
+        assert evaluate_expression("7 // -2") == -4.0  # floor division
+
+    def test_integer_division_by_zero(self) -> None:
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression("1 // 0")
+        assert error.value.code == "division_zero"
+
+
+class TestBitCountingFunctions:
+    """Count 1 bits and trailing zero bits."""
+
+    def test_popcount(self) -> None:
+        assert evaluate_expression("popcount(0)") == 0.0
+        assert evaluate_expression("popcount(1)") == 1.0
+        assert evaluate_expression("popcount(0xFF)") == 8.0
+        assert evaluate_expression("popcount(0b1010)") == 2.0
+        assert evaluate_expression("popcount(7)") == 3.0  # 111
+
+    def test_trailing_zeros(self) -> None:
+        assert evaluate_expression("trailing_zeros(0)") == 0.0
+        assert evaluate_expression("trailing_zeros(1)") == 0.0  # ...0001
+        assert evaluate_expression("trailing_zeros(8)") == 3.0  # 1000
+        assert evaluate_expression("trailing_zeros(16)") == 4.0  # 10000
+        assert evaluate_expression("trailing_zeros(256)") == 8.0  # 100000000
+
+
+class TestConversionFunctions:
+    """Signed binary conversion and two's complement."""
+
+    def test_to_signed(self) -> None:
+        # 8-bit: 0-127 are positive, 128-255 are -128 to -1
+        assert evaluate_expression("to_signed(0, 8)") == 0.0
+        assert evaluate_expression("to_signed(127, 8)") == 127.0
+        assert evaluate_expression("to_signed(128, 8)") == -128.0
+        assert evaluate_expression("to_signed(255, 8)") == -1.0
+        # 16-bit
+        assert evaluate_expression("to_signed(65535, 16)") == -1.0
+
+    def test_twos_complement(self) -> None:
+        assert evaluate_expression("twos_complement(0, 8)") == 0.0
+        assert evaluate_expression("twos_complement(1, 8)") == 255.0  # -1 in 8-bit
+        assert evaluate_expression("twos_complement(128, 8)") == 128.0  # -128 in 8-bit
+
+    def test_to_signed_invalid_width(self) -> None:
+        with pytest.raises(CalculatorError):
+            evaluate_expression("to_signed(1, 0)")
+
+
+class TestDisplayFunctions:
+    """Binary, hex, octal display functions."""
+
+    def test_to_binary(self) -> None:
+        assert evaluate_expression("to_binary(0)") == "0b0"
+        assert evaluate_expression("to_binary(10)") == "0b1010"
+        assert evaluate_expression("to_binary(255)") == "0b11111111"
+
+    def test_to_hex(self) -> None:
+        assert evaluate_expression("to_hex(0)") == "0x0"
+        assert evaluate_expression("to_hex(255)") == "0xff"
+        assert evaluate_expression("to_hex(256)") == "0x100"
+
+    def test_to_octal(self) -> None:
+        assert evaluate_expression("to_octal(0)") == "0o0"
+        assert evaluate_expression("to_octal(15)") == "0o17"
+        assert evaluate_expression("to_octal(63)") == "0o77"
+
+    def test_bytes_to_hex(self) -> None:
+        assert evaluate_expression("bytes_to_hex(65)") == "41"  # 'A' = 0x41
+        assert evaluate_expression("bytes_to_hex(255)") == "ff"
+        assert evaluate_expression("bytes_to_hex(256)") == "0100"
+
+    def test_bytes_to_hex_negative_raises(self) -> None:
+        with pytest.raises(CalculatorError):
+            evaluate_expression("bytes_to_hex(-1)")
+
+
+class TestBitWidthSession:
+    """Adjustable bit width and overflow warnings."""
+
+    def test_default_bit_width(self) -> None:
+        session = CalculatorSession()
+        assert session.bit_width == 32
+
+    def test_set_bit_width(self) -> None:
+        session = CalculatorSession()
+        session.set_bit_width(8)
+        assert session.bit_width == 8
+        session.set_bit_width(64)
+        assert session.bit_width == 64
+
+    def test_bit_width_range_validation(self) -> None:
+        session = CalculatorSession()
+        with pytest.raises(CalculatorError):
+            session.set_bit_width(0)
+        with pytest.raises(CalculatorError):
+            session.set_bit_width(65)
+        with pytest.raises(CalculatorError):
+            session.set_bit_width(-1)
+
+    def test_bit_width_in_constructor(self) -> None:
+        session = CalculatorSession(bit_width=16)
+        assert session.bit_width == 16
+
+    def test_bit_overflow_detection(self) -> None:
+        session = CalculatorSession(bit_width=8)
+        assert session.bit_overflow is False
+        
+        # 127 fits in 8-bit signed
+        session.evaluate("127")
+        assert session.bit_overflow is False
+        
+        # 128 overflows 8-bit signed (max is 127)
+        session.evaluate("128")
+        assert session.bit_overflow is True
+
+    def test_bit_overflow_negative(self) -> None:
+        session = CalculatorSession(bit_width=8)
+        
+        # -128 fits in 8-bit signed
+        session.evaluate("-128")
+        assert session.bit_overflow is False
+        
+        # -129 overflows 8-bit signed (min is -128)
+        session.evaluate("-129")
+        assert session.bit_overflow is True
+
+    def test_bit_overflow_reset_on_evaluate(self) -> None:
+        session = CalculatorSession(bit_width=8)
+        session.evaluate("256")  # overflow
+        assert session.bit_overflow is True
+        
+        session.evaluate("100")  # no overflow
+        assert session.bit_overflow is False
+
+    def test_bit_overflow_with_32bit(self) -> None:
+        session = CalculatorSession()  # default 32-bit
+        assert session.bit_width == 32
+        
+        # Large number that fits in 32-bit signed
+        session.evaluate("2147483647")  # 2^31 - 1
+        assert session.bit_overflow is False
+        
+        # Number that overflows 32-bit signed
+        session.evaluate("2147483648")  # 2^31
+        assert session.bit_overflow is True
+
+
+class TestRPNTokenization:
+    """Test RPN representation of new operators."""
+
+    def test_bitwise_and_rpn(self) -> None:
+        rpn = to_rpn(tokenize("3 & 5"))
+        assert rpn == [3.0, 5.0, "&"]
+
+    def test_bitwise_or_rpn(self) -> None:
+        rpn = to_rpn(tokenize("3 | 5"))
+        assert rpn == [3.0, 5.0, "|"]
+
+    def test_shift_rpn(self) -> None:
+        rpn = to_rpn(tokenize("1 << 4"))
+        assert rpn == [1.0, 4.0, "<<"]
+
+    def test_integer_division_rpn(self) -> None:
+        rpn = to_rpn(tokenize("7 // 2"))
+        assert rpn == [7.0, 2.0, "//"]
+
+    def test_bitwise_not_rpn(self) -> None:
+        rpn = to_rpn(tokenize("~5"))
+        assert rpn == [5.0, "bnot"]
+
+    def test_precedence_in_rpn(self) -> None:
+        # | has lower precedence than &
+        rpn = to_rpn(tokenize("1 | 2 & 3"))
+        assert rpn == [1.0, 2.0, 3.0, "&", "|"]
+        
+        # & has lower precedence than +
+        rpn = to_rpn(tokenize("1 + 2 & 3"))
+        assert rpn == [1.0, 2.0, "+", 3.0, "&"]

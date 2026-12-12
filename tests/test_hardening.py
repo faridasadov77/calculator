@@ -310,7 +310,7 @@ class TestTrigGuardsAndDisplayCoherence:
     def test_display_result_helper_parses_once(self) -> None:
         raw = evaluate_expression("cos(pi/2) + 3")
         with patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser:
-            assert _display_result("cos(pi/2) + 3", raw, NumberStyle.AUTO) == "3"  # type: ignore[arg-type]
+            assert _display_result("cos(pi/2) + 3", raw, NumberStyle.AUTO) == "3"
         parser.assert_called_once()
 
 

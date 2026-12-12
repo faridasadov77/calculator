@@ -43,6 +43,11 @@ inputs that previously failed or behaved differently:
   `x + 1 = 0` returns `"[-1]"`. Assignments (`x = 5`), the empty-target
   guard (`= 1` stays `invalid_character`), and the multi-`=` guard
   (`invalid_assignment`) are unchanged.
+- Equation solving no longer substitutes a variable that is already bound in
+  the session: after `x = 5`, `x + 1 = 0` returns `"[-1]"` (it used to return
+  `"[]"`). Periodic equations now report their complete solution family
+  (`sin(x) = 0` is `"{2*n*pi or 2*n*pi + pi | n in Z}"`) rather than the
+  two-value sample `[0, pi]`.
 - Binary size abbreviations `KB`, `MB`, `GB`, `TB` (2^10…2^40) are always-on
   numeric constants, and the new `--unit-prefixes` flag (API:
   `unit_prefixes=True`) enables the engineering prefixes

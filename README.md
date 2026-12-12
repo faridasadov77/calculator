@@ -108,6 +108,13 @@ evaluates to `[-1]` and `2*x - 6 = 0` to `[3]`. A valid name on the left
 still performs an assignment (`x = 5`), and an empty left side (`= 1`) stays
 a character error.
 
+Solving is independent of session values: a name is something to solve
+**for**, not a constant to substitute. After `x = 5`, `x + 1 = 0` still
+returns `[-1]`. Equations with infinitely many solutions report the whole
+family instead of a finite sample: `sin(x) = 0` is
+`{2*n*pi or 2*n*pi + pi | n in Z}` and `tan(x) = 0` is `{n*pi | n in Z}`.
+A contradiction (`2 = 3`) or a tautology (`1 = 1`) reports `[]`.
+
 ```console
 $ calculator --language en -e 'x + 1 = 0'
 Result: [-1]
@@ -210,9 +217,29 @@ $ printf 'x = 2\nx * 3\n' | calculator --language en --json -
 {"ok":true,"result":6,"number_type":"float","line":2}
 ```
 
-JSON results are emitted as JSON numbers without converting Decimal results to
-binary64; `number_type` identifies `"float"` versus `"decimal"` for real results. For exact
-Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
+Every record has a stable shape: `{"ok": true, "result": ..., "number_type":
+...}`, optionally with `assignment` and `line`. `number_type` identifies how
+`result` is encoded:
+
+| `number_type` | `result` is | Example |
+| --- | --- | --- |
+| `"float"` | a JSON number from binary64 arithmetic | `0.1 + 0.2` |
+| `"decimal"` | a JSON number carrying the full Decimal digits | `1/3 --precision 10` |
+| `"string"` | a JSON string from a display function (`to_hex`, `to_binary`, …) | `to_hex(255)` |
+| `"symbolic"` | a JSON string from a CAS operation | `--solve -e 'x^2=4'` |
+| `"complex"` | an object with numeric `real` and `imag` fields | `--complex -e 'sqrt(-4)'` |
+
+Decimal results are emitted as JSON numbers without converting them to
+binary64; for exact Decimal parsing in Python use
+`json.loads(..., parse_float=Decimal)`. A Decimal whose magnitude binary64
+cannot hold (for example `1e999999999`, which most parsers would read as
+`inf`) is emitted as a JSON **string** instead of a lossy number token, so a
+record always round-trips through `json.dumps`/`json.loads`. `number_type`
+stays `"decimal"` in that case: it describes the origin of the value, while
+the JSON type of `result` tells you how it is encoded. In other words, check
+`isinstance(record["result"], str)` when you need to know whether a Decimal
+was stringified. The same shape is used by `-e`, file/stdin batch mode, and
+the interactive stream.
 
 ## Supported syntax
 
@@ -730,6 +757,8 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_oracle_references.py` | differential tests against mpmath for high-precision trig, complex values and range boundaries |
 | `tests/test_integration.py` | parsing pipeline and the real command-line process |
 | `tests/test_readme.py` | the README's tables and documented claims, executed |
+| `tests/test_json_records.py` | `--json` record shape in single, batch and interactive modes, including string results and out-of-range Decimals |
+| `tests/test_docs_examples.py` | the Python examples and schema tables in `docs/api_examples.md`, executed |
 | `tests/test_improvements.py` | raw CLI modes, shared parsing and expression limits |
 | `tests/test_features.py` | extended syntax, functions, localization and display |
 | `tests/test_english.py` | English CLI surface and every error translation |

@@ -1,0 +1,26 @@
+version: 2
+
+# Keep the pinned action SHAs and the runtime dependency floors current.
+# Runtime dependencies use lower-bound-only ranges (``sympy>=1.13``), so a new
+# release is adopted silently; Dependabot surfaces it as a reviewable pull
+# request instead, and the dependency-audit workflow turns a disclosed
+# vulnerability into a failing check.
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      python-dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"

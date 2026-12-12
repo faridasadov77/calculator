@@ -424,3 +424,81 @@ def test_cli_json_reports_solved_equations_as_text() -> None:
     record = json.loads(stdout.getvalue())
     assert record["ok"] is True
     assert record["result"] == "[-1]"
+
+
+# ---------------------------------------------------------------------------
+# Regression: solving must not substitute a bound session variable.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expression", "expected"),
+    [
+        ("x", 5.0, "x + 1 = 0", "[-1]"),
+        ("x", 5.0, "2*x - 6 = 0", "[3]"),
+        ("x", 5.0, "x^2 = 4", "[-2, 2]"),
+        ("a", 3.0, "a^2 - 9 = 0", "[-3, 3]"),
+        ("x", 5.0, "1 = 1", "[]"),
+        ("x", 5.0, "2 = 3", "[]"),
+    ],
+)
+def test_solving_ignores_bound_session_values(
+    name: str, value: float, expression: str, expected: str
+) -> None:
+    """A session variable is a name to solve for, not a value to substitute.
+
+    Binding ``x = 5`` and then asking ``x + 1 = 0`` used to substitute 5 into
+    both sides, find no free symbol, and silently return ``[]`` ("no
+    solutions"). Equation solving stays independent of session state.
+    """
+    session = CalculatorSession()
+    assert session.evaluate(f"{name} = {value}") == value
+    assert session.evaluate(expression) == expected
+    # Solving still never creates or mutates variables.
+    assert dict(session.variables) == {name: value}
+
+
+def test_solving_uses_pi_and_size_constants_from_the_grammar() -> None:
+    session = CalculatorSession()
+    assert session.evaluate("2*x = 1MB") == "[524288]"
+    assert session.evaluate("x^2 = 2*pi") != "[]"
+
+
+# ---------------------------------------------------------------------------
+# Regression: periodic equations return the complete solution set.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("sin(x)=0", "{2*n*pi or 2*n*pi + pi | n in Z}"),
+        ("tan(x)=0", "{n*pi | n in Z}"),
+        ("sin(x)=1", "{2*n*pi + pi/2 | n in Z}"),
+    ],
+)
+def test_periodic_equations_report_infinite_families(
+    expression: str, expected: str
+) -> None:
+    """``sin(x)=0`` used to report the two-value sample ``[0, pi]``."""
+    from faridasadov_calculator import format_symbolic_result
+
+    assert format_symbolic_result(symbolic_operation(expression, "solve")) == expected
+
+
+def test_periodic_equation_json_matches_text_family() -> None:
+    from faridasadov_calculator import symbolic_json_result
+
+    payload = symbolic_json_result(symbolic_operation("tan(x)=0", "solve"))
+    assert payload["result"] == "{n*pi | n in Z}"
+    assert payload["number_type"] == "symbolic"
+
+
+def test_finite_equations_keep_list_form() -> None:
+    assert symbolic_operation("x^2 + 2 = 11", "solve") == [-3, 3]
+    assert symbolic_operation("x^3-x=0", "solve") == [-1, 0, 1]
+
+
+def test_contradiction_and_tautology_stay_empty_lists() -> None:
+    assert symbolic_operation("2 = 3", "solve") == []
+    assert symbolic_operation("1 = 1", "solve") == []

@@ -5,6 +5,7 @@ import builtins
 import contextlib
 import errno
 import json
+import math
 import os
 import re
 import sys
@@ -583,17 +584,70 @@ def _print_diagnostic(
             print(row, file=stream)
 
 
+def _decimal_is_number_token(value: Decimal) -> bool:
+    """True when ``value`` survives a round trip as an IEEE-754 number token.
+
+    The documented contract emits Decimal results as bare JSON numbers, but a
+    value such as ``1E+999999999`` overflows binary64: nearly every JSON parser
+    (Python's included) reads it as ``inf`` and may then re-emit the invalid
+    literal ``Infinity``. A value such as ``1E-400`` underflows to ``0`` the
+    same way. In both cases the exact text would be lost, so those extremes are
+    encoded as JSON strings instead and ``number_type`` still says ``decimal``.
+    """
+    if value.is_zero():
+        return True
+    try:
+        as_float = float(value)
+    except (OverflowError, ValueError):
+        return False
+    if not math.isfinite(as_float):
+        return False
+    # A nonzero Decimal that converts to 0.0 underflowed the binary64 range.
+    return as_float != 0.0
+
+
+def _json_number(value: float | Decimal) -> str:
+    """Render a numeric value as a JSON token without rounding Decimals."""
+    if isinstance(value, Decimal):
+        if not _decimal_is_number_token(value):
+            return json.dumps(_format_decimal(value), ensure_ascii=True)
+        return "0" if value.is_zero() else _format_decimal(value)
+    # Use the display formatter so a whole float keeps printing as ``5`` rather
+    # than ``5.0``; both are valid JSON numbers and the shorter form matches the
+    # documented batch output exactly.
+    return _format_result(value)
+
+
+def _result_number_type(result: float | Decimal | str) -> str:
+    """Return the stable ``number_type`` tag for one real result."""
+    if isinstance(result, str):
+        # Numeric-mode display functions (to_hex, to_binary, ...) return text
+        # that no CAS produced, so it must not masquerade as "symbolic".
+        return "string"
+    return "decimal" if isinstance(result, Decimal) else "float"
+
+
 def _json_success(
-    result: float | Decimal,
+    result: float | Decimal | str,
     *,
     assignment: str | None = None,
     line: int | None = None,
 ) -> str:
-    """Render one JSON Lines success record without rounding Decimal results."""
+    """Render one JSON Lines success record without rounding Decimal results.
+
+    String results (display functions such as ``to_hex``) are JSON-encoded as
+    strings with ``number_type: "string"``. This helper is the single source of
+    truth for the success-record shape in single-expression and batch modes.
+    """
+    rendered = (
+        json.dumps(result, ensure_ascii=True)
+        if isinstance(result, str)
+        else _json_number(result)
+    )
     fields = [
         '"ok":true',
-        f'"result":{_format_result(result)}',
-        f'"number_type":{json.dumps("decimal" if isinstance(result, Decimal) else "float")}',
+        f'"result":{rendered}',
+        f'"number_type":{json.dumps(_result_number_type(result))}',
     ]
     if assignment is not None:
         fields.append(f'"assignment":{json.dumps(assignment, ensure_ascii=True)}')
@@ -673,9 +727,11 @@ def _evaluate_for_display(
     )
 
 
-def _display_result(expr: str, result: float | Decimal, style: NumberStyle) -> str:
+def _display_result(
+    expr: str, result: float | Decimal | str, style: NumberStyle
+) -> str:
     """Format using the shared single-parse display evaluator and raw ``result``."""
-    return _format_result(evaluate_display(expr, style, result))  # type: ignore[arg-type]
+    return _format_result(evaluate_display(expr, style, result))
 
 
 def _format_decimal(result: Decimal) -> str:
@@ -711,8 +767,15 @@ def _format_decimal(result: Decimal) -> str:
     return sign + body
 
 
-def _format_result(result: float | Decimal) -> str:
-    """Format a result for display, showing negative zero as zero."""
+def _format_result(result: float | Decimal | str) -> str:
+    """Format a result for display, showing negative zero as zero.
+
+    String results from display functions (``to_hex`` and friends) are already
+    user-facing text, so they are returned verbatim rather than as a Python
+    ``repr`` with surrounding quotes.
+    """
+    if isinstance(result, str):
+        return result
     if isinstance(result, Decimal):
         return _format_decimal(result)
     if result == 0:
@@ -1188,13 +1251,13 @@ def _main(
                 sign = "-" if result.imag < 0 else "+"
                 print(f"{label}: {real}{sign}{imag}i")
         elif isinstance(result, str):
+            # Numeric-mode display functions (to_hex, to_binary, ...). CAS and
+            # symbolic-operation strings were handled by the branch above, so
+            # these are plain text results and use the shared record shape.
             if args.json:
-                print(
-                    json.dumps(
-                        {"ok": True, "result": result, "number_type": "symbolic"},
-                        separators=(",", ":"),
-                    )
-                )
+                print(_json_success(result, assignment=single_session.last_assignment))
+            elif single_session.last_assignment is not None:
+                print(f"{single_session.last_assignment} = {result}")
             else:
                 print(f"{label}: {result}")
         elif args.json:

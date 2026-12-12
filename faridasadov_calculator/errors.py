@@ -227,14 +227,6 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Incompatible units: '{source}' and '{target}'",
     ),
     "empty_expression": ("Boş ifade girilemez", "Expression cannot be empty"),
-    "bit_width_overflow": (
-        "Değer {width} bit genişliğini aşıyor",
-        "Value exceeds {width}-bit width",
-    ),
-    "invalid_literal": (
-        "Geçersiz {base} sayı literalı: '{literal}'",
-        "Invalid {base} number literal: '{literal}'",
-    ),
     "bit_width_range": (
         "Bit genişliği {minimum} ile {maximum} arasında olmalıdır",
         "Bit width must be between {minimum} and {maximum}",

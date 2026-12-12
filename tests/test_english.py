@@ -8,6 +8,7 @@ catalogue and the English end-to-end behaviour.
 import math
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -260,13 +261,13 @@ def test_display_result_trig_roots_show_as_zero(
     expression: str, displayed: str
 ) -> None:
     result = evaluate_expression(expression)
-    assert _display_result(expression, result, NumberStyle.AUTO) == displayed  # type: ignore[arg-type]
+    assert _display_result(expression, result, NumberStyle.AUTO) == displayed
 
 
 def test_display_result_does_not_hide_genuinely_small_values() -> None:
     result = evaluate_expression("sin(0.0001)")
     assert result != 0.0
-    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (f"{result}")  # type: ignore[arg-type]
+    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (f"{result}")
 
 
 def test_display_result_leaves_non_trig_results_untouched() -> None:
@@ -279,7 +280,7 @@ def test_display_result_rejects_tangent_poles(expression: str) -> None:
     raw = evaluate_expression(expression)
     assert math.isfinite(raw)  # type: ignore[arg-type]
     with pytest.raises(CalculatorError) as error:
-        _display_result(expression, raw, NumberStyle.AUTO)  # type: ignore[arg-type]
+        _display_result(expression, raw, NumberStyle.AUTO)
     assert error.value.code == "tan_pole"
     assert _english_error(error.value) == (
         "Tangent is undefined at odd multiples of pi/2"
@@ -369,3 +370,32 @@ def test_cli_english_duplicate_expression_message() -> None:
     result = _run_cli("--language", "en", "-e", "1+1", "-e", "2+2")
     assert result.returncode == 2
     assert "may only be specified once" in result.stderr
+
+
+# Codes whose template is reachable only through a distinct error class or a
+# helper that builds the message elsewhere; everything else must be raised
+# somewhere in the package, so an unused template cannot silently rot.
+_ALLOWED_UNRAISED_CODES = frozenset({"ambiguous"})
+
+
+def test_every_message_code_is_raised_somewhere() -> None:
+    """`MESSAGES` must not accumulate templates no code path can produce."""
+    package = Path(__file__).resolve().parents[1] / "faridasadov_calculator"
+    source = "\n".join(
+        path.read_text(encoding="utf-8") for path in package.rglob("*.py")
+    )
+    for code in MESSAGES:
+        if code in _ALLOWED_UNRAISED_CODES:
+            continue
+        # Codes are raised either as CalculatorError("code") or as
+        # CalculatorError("code", position=...); both spellings contain the
+        # quoted literal, so one check covers each call site.
+        assert f'"{code}"' in source, (
+            f"error code {code!r} is declared in MESSAGES but never raised"
+        )
+
+
+def test_removed_dead_error_codes_stay_removed() -> None:
+    """`bit_width_overflow`/`invalid_literal` never had a producer."""
+    assert "bit_width_overflow" not in MESSAGES
+    assert "invalid_literal" not in MESSAGES

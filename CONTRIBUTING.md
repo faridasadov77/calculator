@@ -55,9 +55,22 @@ make mutation PYTHON=.venv/bin/python        # full run, slow; results cached in
 make mutation-results PYTHON=.venv/bin/python
 ```
 
-It is opt-in and not part of CI. Read surviving mutants with
-`mutmut show <mutant-name>`: some are equivalent mutants that no test can
-kill, but a survivor in user-visible behaviour (a wrong result, a lost error
-detail, a boundary that moves) is a missing test. Add it to
-`tests/test_mutation_gaps.py` rather than widening an existing assertion.
-New or changed tests are automatically re-checked on the next run.
+It is opt-in for pull requests but runs nightly in the `Mutation testing`
+workflow (`.github/workflows/mutation.yml`), which posts surviving mutants to
+the job summary. Read surviving mutants with `mutmut show <mutant-name>`: some
+are equivalent mutants that no test can kill, but a survivor in user-visible
+behaviour (a wrong result, a lost error detail, a boundary that moves) is a
+missing test. Add it to `tests/test_mutation_gaps.py` rather than widening an
+existing assertion. New or changed tests are automatically re-checked on the
+next run.
+
+## Scheduled checks
+
+Two workflows run outside the pull-request path because they are slow or
+external: `Dependency audit` (weekly) runs `pip-audit` against the runtime
+dependencies declared in `pyproject.toml`, and `Mutation testing` (nightly)
+reports surviving mutants. Both can be started manually from the Actions tab,
+and both fail loudly rather than silently passing. Dependabot
+(`.github/dependabot.yml`) opens weekly pull requests for the pinned GitHub
+Actions and the `sympy`/`prompt-toolkit` floors so a dependency bump gets the
+full CI matrix before it reaches a release.

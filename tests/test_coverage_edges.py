@@ -1,5 +1,6 @@
 """Focused tests for numerical fallback and defensive paths in the math core."""
 
+import math
 from contextlib import contextmanager
 from decimal import Context, Decimal, Underflow, localcontext
 from fractions import Fraction
@@ -61,6 +62,30 @@ def test_named_values_preserve_integer_when_float_conversion_is_unsafe() -> None
     with pytest.raises(CalculatorError) as caught:
         core._named_value("overflow", _OverflowingFloat(1.0))
     assert caught.value.code == "invalid_name_value"
+
+
+def test_named_value_unit_contract_preserves_types_and_zero_sign() -> None:
+    # Normal ints stay as float (no precision) so float-path evaluation is preserved.
+    int_value = core._named_value("x", 7)
+    assert type(int_value) is float
+    assert int_value == 7.0
+
+    int_zero = core._named_value("x", 0)
+    assert type(int_zero) is float
+    assert int_zero == 0.0
+    assert math.copysign(1.0, int_zero) == 1.0
+
+    # Float negative zero is normalized at the named-value boundary.
+    float_zero = core._named_value("x", -0.0)
+    assert type(float_zero) is float
+    assert float_zero == 0.0
+    assert math.copysign(1.0, float_zero) == 1.0
+
+    # Decimal negative zero is also normalized.
+    decimal_zero = core._named_value("x", Decimal("-0"))
+    assert isinstance(decimal_zero, Decimal)
+    assert decimal_zero == Decimal(0)
+    assert not decimal_zero.is_signed()
 
 
 @pytest.mark.parametrize(

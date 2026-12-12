@@ -147,10 +147,45 @@ def test_symbolic_analysis_reports_useful_properties() -> None:
     analysis = symbolic_operation("x^2", "analyze")
     x = sympy.Symbol("x")
     assert analysis["expression"] == x**2
+    assert analysis["simplified"] == x**2
+    assert analysis["expanded"] == x**2
+    assert analysis["factored"] == x**2
+    assert analysis["variables"] == (x,)
+    assert "approximation" not in analysis
     assert analysis["derivatives"]["x"] == 2 * x
     assert analysis["integrals"]["x"] == x**3 / 3
     assert analysis["solutions"] == [0]
-    assert "series" in analysis
+    assert analysis["series"] == sympy.series(x**2, x, 0, 6)
+
+    sin_analysis = symbolic_operation("sin(x)", "analyze")
+    assert sin_analysis["series"] == sympy.series(sympy.sin(x), x, 0, 6)
+
+
+def test_symbolic_session_query_forwards_context() -> None:
+    session = SymbolicSession(style="comma", unit_prefixes=True)
+    session.evaluate("a = 2")
+    analysis = session.evaluate("a + 1?")
+    assert analysis["expression"] == 3
+    assert analysis["variables"] == ()
+
+    analysis = session.evaluate("1,5?")
+    assert analysis["expression"] == sympy.Rational(3, 2)
+
+    analysis = session.evaluate("2k?")
+    assert analysis["expression"] == 2000
+
+    assumed = SymbolicSession(assumptions={"x": {"positive": True}})
+    analysis = assumed.evaluate("sqrt(x^2)?")
+    assert analysis["simplified"] == sympy.Symbol("x", positive=True)
+
+    limited = SymbolicSession()
+    with pytest.raises(CalculatorError) as caught:
+        limited.evaluate("x+1?", max_operations=0)
+    assert caught.value.code == "resource_limit"
+
+    with pytest.raises(CalculatorError) as caught:
+        limited.evaluate("f(x) := x+1", max_operations=0)
+    assert caught.value.code == "resource_limit"
 
 
 def test_matrix_literals_and_matrix_functions_are_exact() -> None:
@@ -313,6 +348,10 @@ def test_internal_validation_and_exact_value_guards(
         assert caught.value.code == code
 
     assert _integer_digit_count(0) == 1
+    assert _integer_digit_count(1) == 1
+    assert _integer_digit_count(-9) == 2
+    assert _integer_digit_count(99) == 3
+    assert _integer_digit_count(10**200) == 201
     assert _exact_number(sympy, Decimal("0")) == 0
     assert _exact_number(sympy, Decimal("1.25")) == sympy.Rational(5, 4)
     assert _exact_number(sympy, Fraction(2, 7)) == sympy.Rational(2, 7)
@@ -331,6 +370,12 @@ def test_internal_validation_and_exact_value_guards(
         with pytest.raises(CalculatorError) as caught:
             _exact_number(sympy, value)
         assert caught.value.code == "cas_invalid_value"
+
+    monkeypatch.setattr(cas_module, "MAX_CAS_RESULT_LENGTH", 50)
+    with pytest.raises(CalculatorError) as caught:
+        _exact_number(sympy, Fraction(10**60, 3))
+    assert caught.value.code == "cas_limit"
+    monkeypatch.setattr(cas_module, "MAX_CAS_RESULT_LENGTH", 20_000)
 
     with pytest.raises(CalculatorError) as caught:
         _symbol(sympy, "x", {"x": {"integer": True, "real": False}}, {})
@@ -583,8 +628,13 @@ def test_cas_preview_reader_handles_incomplete_input_and_missing_prompt_toolkit(
 def test_symbolic_function_guards_statistics_and_matrix_formats() -> None:
     assert parse_symbolic("mean(1,2,3)") == 2
     assert parse_symbolic("median(1,3)") == 2
+    assert parse_symbolic("median(3,1,2)") == 2
+    assert parse_symbolic("median(4,1,2,3)") == sympy.Rational(5, 2)
+    assert parse_symbolic("median(5,1,2,3,4)") == 3
     assert parse_symbolic("variance(1,2)") == sympy.Rational(1, 2)
+    assert parse_symbolic("variance(1,2,3)") == 1
     assert parse_symbolic("stdev(1,2)") == sympy.sqrt(sympy.Rational(1, 2))
+    assert parse_symbolic("stdev(1,2,3)") == 1
     assert parse_symbolic("matrix(1,2)") == sympy.ImmutableMatrix([[1, 2]])
     assert parse_symbolic("matrix(((1,2),(3,4)))") == sympy.ImmutableMatrix(
         [[1, 2], [3, 4]]
@@ -658,9 +708,10 @@ def test_analysis_approximation_and_solver_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     numeric = symbolic_operation("pi", "analyze")
-    assert numeric["approximation"]
+    assert numeric["approximation"] == sympy.N(sympy.pi, 16)
     multivariate = symbolic_operation("x+y", "analyze")
     assert "series" not in multivariate
+    assert multivariate["variables"] == (sympy.Symbol("x"), sympy.Symbol("y"))
 
     def fail_numeric(*_arguments: Any, **_keywords: Any) -> Any:
         raise ValueError("forced numeric approximation failure")
@@ -819,12 +870,45 @@ def test_direct_symbolic_statistic_and_result_size_guards() -> None:
     with pytest.raises(CalculatorError) as caught:
         cas_module._sample_variance(sympy, [sympy.Integer(1)])
     assert caught.value.code == "cas_function_error"
+    assert caught.value.details == {"function": "variance"}
     with pytest.raises(CalculatorError) as caught:
         cas_module._median(sympy, [sympy.Symbol("x")])
     assert caught.value.code == "cas_function_error"
-    assert cas_module._sample_stdev(
-        sympy, [sympy.Integer(1), sympy.Integer(2)]
-    ) == sympy.sqrt(sympy.Rational(1, 2))
+    assert caught.value.details == {"function": "median"}
+    assert (
+        cas_module._sample_variance(
+            sympy, [sympy.Integer(1), sympy.Integer(2), sympy.Integer(3)]
+        )
+        == 1
+    )
+    assert (
+        cas_module._sample_stdev(
+            sympy, [sympy.Integer(1), sympy.Integer(2), sympy.Integer(3)]
+        )
+        == 1
+    )
+    assert cas_module._median(
+        sympy,
+        [
+            sympy.Integer(4),
+            sympy.Integer(1),
+            sympy.Integer(2),
+            sympy.Integer(3),
+        ],
+    ) == sympy.Rational(5, 2)
+    assert (
+        cas_module._median(
+            sympy,
+            [
+                sympy.Integer(5),
+                sympy.Integer(1),
+                sympy.Integer(2),
+                sympy.Integer(3),
+                sympy.Integer(4),
+            ],
+        )
+        == 3
+    )
 
     class HugeExpression:
         pass

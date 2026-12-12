@@ -495,7 +495,16 @@ def _matrix_rows(source: str, style: NumberStyle) -> list[list[str]] | None:
     row_parts = _split_top_level(stripped[1:-1], ",")
     if len(row_parts) < 2:
         return None
-    cell_separator = ";" if style == NumberStyle.DECIMAL_COMMA else ","
+    cell_separator = (
+        ";"
+        if style
+        in (
+            NumberStyle.DECIMAL_COMMA,
+            NumberStyle.GROUPED_POINT,
+            NumberStyle.GROUPED_COMMA,
+        )
+        else ","
+    )
     rows: list[list[str]] = []
     for row in row_parts:
         if len(row) < 2 or row[0] != "(" or row[-1] != ")":

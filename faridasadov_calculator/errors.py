@@ -17,16 +17,16 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Invalid number format: '{literal}'",
     ),
     "grouping": (
-        "Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez; {hint}",
-        "Invalid number format: '{literal}' — thousands separators are unsupported; {hint_en}",
+        "Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez (bu biçimde); {hint}",
+        "Invalid number format: '{literal}' — thousands separators are unsupported in this style; {hint_en}",
     ),
     "separator": (
-        "Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{separator}'; binlik ayırıcı desteklenmez; {hint}",
-        "Invalid number format: '{literal}' — separator '{separator}' is not allowed in this number style; thousands separators are unsupported; {hint_en}",
+        "Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{separator}'; binlik ayırıcı desteklenmez (bu biçimde); {hint}",
+        "Invalid number format: '{literal}' — separator '{separator}' is not allowed in this number style; thousands separators are unsupported in this style; {hint_en}",
     ),
     "ambiguous": (
-        "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcıyı açıkça belirtin (Python API'de style='point'/'comma', CLI'de --number-style point/comma); binlik ayırıcı desteklenmez.",
-        "Ambiguous number: '{literal}' — {thousands} with a thousands separator, {decimal} with a decimal separator. Choose the decimal separator explicitly (Python API: style='point' or 'comma'; CLI: --number-style point or comma); thousands separators are unsupported.",
+        "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcıyı açıkça belirtin (Python API'de style='point'/'comma', CLI'de --number-style point/comma); binlik ayırıcı desteklenmez (auto biçiminde).",
+        "Ambiguous number: '{literal}' — {thousands} with a thousands separator, {decimal} with a decimal separator. Choose the decimal separator explicitly (Python API: style='point' or 'comma'; CLI: --number-style point or comma); thousands separators are unsupported in auto mode.",
     ),
     "nan": ("NaN (Not a Number) geçersizdir", "NaN is not allowed"),
     "infinity": ("Sonsuz değer geçersizdir", "Infinity is not allowed"),

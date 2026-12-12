@@ -580,14 +580,14 @@ class TestEnglishSeparatorDetails:
             evaluate_expression("2,5", NumberStyle.DECIMAL_POINT)
         assert point.value.localized("en") == (
             "Invalid number format: '2,5' — separator ',' is not allowed in this "
-            "number style; thousands separators are unsupported; "
+            "number style; thousands separators are unsupported in this style; "
             "use '.' as the decimal separator"
         )
         with pytest.raises(CalculatorError) as comma:
             evaluate_expression("2.5", NumberStyle.DECIMAL_COMMA)
         assert comma.value.localized("en") == (
             "Invalid number format: '2.5' — separator '.' is not allowed in this "
-            "number style; thousands separators are unsupported; "
+            "number style; thousands separators are unsupported in this style; "
             "use ',' as the decimal separator"
         )
 
@@ -596,7 +596,7 @@ class TestEnglishSeparatorDetails:
             evaluate_expression("1,000,000", "auto")
         assert error.value.localized("en") == (
             "Invalid number format: '1,000,000' — thousands separators are "
-            "unsupported; use '.' or ',' as the decimal separator (one per number)"
+            "unsupported in this style; use '.' or ',' as the decimal separator (one per number)"
         )
         manual = CalculatorError("grouping", literal="1_000", hint="hint text")
         assert manual.localized("en").endswith("hint text")

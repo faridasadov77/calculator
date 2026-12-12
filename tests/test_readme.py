@@ -168,7 +168,9 @@ def test_test_layout_table_lists_every_test_file() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("style", list(NumberStyle))
+@pytest.mark.parametrize(
+    "style", [NumberStyle.AUTO, NumberStyle.DECIMAL_POINT, NumberStyle.DECIMAL_COMMA]
+)
 @pytest.mark.parametrize(
     ("literal", "expected"),
     [

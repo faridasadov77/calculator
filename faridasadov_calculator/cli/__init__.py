@@ -49,6 +49,8 @@ _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
     NumberStyle.DECIMAL_POINT: "ondalık ayırıcı nokta; virgül reddedilir",
     NumberStyle.DECIMAL_COMMA: "ondalık ayırıcı virgül; nokta reddedilir",
+    NumberStyle.GROUPED_POINT: "ondalık nokta, binlik virgül",
+    NumberStyle.GROUPED_COMMA: "ondalık virgül, binlik nokta",
 }
 _FUNCTION_LIST = ", ".join(FUNCTIONS)
 _CONSTANT_LIST = ", ".join(CONSTANTS)
@@ -347,14 +349,15 @@ def _build_parser(
         "--number-style",
         type=style_arg,
         default=None,
-        metavar="{auto,point,comma}",
+        metavar="{auto,point,comma,grouped-point,grouped-comma}",
         help=(
-            "number format: auto rejects ambiguous literals; point or comma selects a decimal separator (default: CALCULATOR_NUMBER_STYLE or point)"
+            "number format: auto, point, comma, grouped-point (1,000.5), or grouped-comma (1.000,5); default: CALCULATOR_NUMBER_STYLE or point"
             if english
             else "sayıları okuma biçimi: auto noktayı ve virgülü "
             "ondalık ayırıcı sayar ve 1,000 gibi belirsiz sayıları reddeder; "
             "point ondalık ayırıcıyı nokta, comma virgül olarak sabitler "
-            "(varsayılan point; CALCULATOR_NUMBER_STYLE ile değiştirilebilir; binlik ayırıcı desteklenmez)"
+            "grouped-point ve grouped-comma binlik ayırıcıyı destekler "
+            "(varsayılan point; CALCULATOR_NUMBER_STYLE ile değiştirilebilir)"
         ),
     )
     parser.add_argument(

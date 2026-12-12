@@ -85,7 +85,9 @@ class NumberStyle(str, Enum):
 
     ``DECIMAL_POINT`` (the default) accepts only ``.`` as the decimal separator and rejects
     commas. ``DECIMAL_COMMA`` accepts only ``,`` and rejects dots. Thousands
-    separators are not supported in either style.
+    separators are not supported in either style. ``GROUPED_POINT`` and
+    ``GROUPED_COMMA`` explicitly enable comma and dot grouping respectively.
+    Both grouped styles use semicolons between function arguments.
 
     A plain string (``"auto"``, ``"point"``, ``"comma"``) compares equal to
     the matching member, so callers can pass either.
@@ -94,6 +96,8 @@ class NumberStyle(str, Enum):
     AUTO = "auto"
     DECIMAL_POINT = "point"
     DECIMAL_COMMA = "comma"
+    GROUPED_POINT = "grouped-point"
+    GROUPED_COMMA = "grouped-comma"
 
 
 def _parse_decimal(s: str) -> Decimal:
@@ -225,6 +229,39 @@ def _decimal_separator_hint(style: NumberStyle, language: str = "tr") -> str:
         "use '.' or ',' as the decimal separator (one per number)"
         if language == "en"
         else "nokta veya virgül ondalık ayırıcıdır"
+    )
+
+
+def normalize_grouped_mantissa(mantissa: str, literal: str, style: NumberStyle) -> str:
+    """Validate a grouped-style mantissa and return its ASCII decimal spelling.
+
+    Grouping is optional, but if present every group after the first must have
+    exactly three digits. Underscores may be used in ungrouped digit sequences
+    and fractions, but not mixed with grouping in the integer part.
+    """
+    exponent = literal[len(mantissa) :]
+    if exponent and not re.fullmatch(r"[eE][+-]?[0-9](?:_?[0-9])*", exponent):
+        raise CalculatorError("invalid_number", literal=literal)
+    decimal, grouping = (".", ",") if style == NumberStyle.GROUPED_POINT else (",", ".")
+    parts = mantissa.split(decimal)
+    if len(parts) > 2:
+        raise CalculatorError("invalid_number", literal=literal)
+    integer = parts[0]
+    fraction = parts[1] if len(parts) == 2 else None
+    digits = r"[0-9](?:_?[0-9])*"
+    if grouping in integer:
+        valid_integer = re.fullmatch(
+            r"[1-9][0-9]{0,2}(?:" + re.escape(grouping) + r"[0-9]{3})+", integer
+        )
+    else:
+        valid_integer = re.fullmatch(digits, integer) if integer else None
+    valid_fraction = (
+        fraction is None or fraction == "" or re.fullmatch(digits, fraction)
+    )
+    if not valid_fraction or (not valid_integer and not (not integer and fraction)):
+        raise CalculatorError("invalid_number", literal=literal)
+    return integer.replace(grouping, "") + (
+        "." + fraction if fraction is not None else ""
     )
 
 

@@ -51,17 +51,18 @@ def _normalize_number_text(value: str) -> str:
     return _normalize_decimal_digits(value).replace("−", "-").replace("–", "-")
 
 
-# After normalization, accept a sign, ASCII digits with at most one dot,
-# and an optional exponent. Underscores are allowed as digit separators
-# (between digits only, no leading/trailing/consecutive underscores).
+# Each underscore must join two digits of the same component (integer,
+# fraction or exponent). Keep both ".5" and "5." valid.
+_DIGITS = r"[0-9]+(?:_[0-9]+)*"
+_EXPONENT = rf"[eE][+-]?{_DIGITS}"
 _ASCII_NUMBER_RE = re.compile(
-    r"[+-]?([0-9][0-9_]*(\.[0-9_]*)?|\.[0-9][0-9_]*)([eE][+-]?[0-9][0-9_]*)?"
+    rf"[+-]?(?:{_DIGITS}(?:\.(?:{_DIGITS})?)?|\.{_DIGITS})(?:{_EXPONENT})?"
 )
 
-# Prefixed integer literals: 0b/0B (binary), 0x/0X (hex), 0o/0O (octal).
-# Underscores allowed between digits, Python-style.
+# The prefix is not a digit: "0x_FF" is not a valid separator placement.
 _PREFIXED_NUMBER_RE = re.compile(
-    r"0[bB][01][01_]*|0[xX][0-9a-fA-F][0-9a-fA-F_]*|0[oO][0-7][0-7_]*"
+    r"0b[01]+(?:_[01]+)*|0x[0-9a-f]+(?:_[0-9a-f]+)*|0o[0-7]+(?:_[0-7]+)*",
+    re.ASCII | re.IGNORECASE,
 )
 # Spellings that float() additionally accepts for NaN/infinity. Used both by
 # parse_number (to give dedicated messages instead of the generic format
@@ -125,25 +126,6 @@ def _parse_decimal(s: str) -> Decimal:
     return value
 
 
-def _strip_underscores(s: str) -> str:
-    """Remove digit-separator underscores from a validated literal.
-
-    Python's ``int``/``float`` accept underscores as digit separators; the
-    calculator's own regex already ensures they only appear between digits.
-    """
-    return s.replace("_", "")
-
-
-def _parse_prefixed_literal(s: str) -> int:
-    """Parse a ``0b``/``0x``/``0o`` literal using Python's base-0 parser.
-
-    The input is assumed to have been validated by _PREFIXED_NUMBER_RE regex,
-    so this function should never raise ValueError.
-    """
-    stripped = _strip_underscores(s)
-    return int(stripped, 0)
-
-
 def parse_number(s: str, *, precision: int | None = None) -> float | int | Decimal:
     """Parse a numeric literal as a float, or as Decimal at ``precision``.
 
@@ -161,7 +143,7 @@ def parse_number(s: str, *, precision: int | None = None) -> float | int | Decim
     range use the bounded Decimal fallback. Supplying ``precision`` selects
     Decimal evaluation for every literal; it must be between 2 and 1000
     significant digits. Exponents beyond the Decimal range still raise.
-    Prefixed integer literals always return integers.
+    Prefixed integers must fit binary64 unless ``precision`` selects Decimal.
     """
     if not isinstance(s, str):
         raise TypeError("number must be a string")
@@ -171,32 +153,34 @@ def parse_number(s: str, *, precision: int | None = None) -> float | int | Decim
         raise CalculatorError("empty_number")
     normalized = _normalize_number_text(s)
 
-    # Prefixed integer literals (binary/hex/octal).
+    # Validate separators before conversion. In particular, Decimal accepts
+    # underscores in positions that aren't legal in the calculator grammar.
     if _PREFIXED_NUMBER_RE.fullmatch(normalized):
-        int_value = _parse_prefixed_literal(normalized)
-        if precision is not None:
-            return Decimal(int_value)
-        return float(int_value)
+        int_value = int(normalized, 0)
+        try:
+            return Decimal(int_value) if precision is not None else float(int_value)
+        except (OverflowError, ValueError):
+            # Pure-Python Decimal can hit the int-to-string digit limit.
+            raise CalculatorError("overflow") from None
 
     if _ASCII_NUMBER_RE.fullmatch(normalized):
-        cleaned = _strip_underscores(normalized)
         if precision is not None:
-            return _parse_decimal(cleaned)
-        value = float(cleaned)
+            return _parse_decimal(normalized)
+        value = float(normalized)
         if math.isnan(value):
             raise CalculatorError("nan")
         if math.isinf(value):
             # Finite decimal literal too large for float (e.g. 1e400).
-            return _parse_decimal(cleaned)
+            return _parse_decimal(normalized)
         if value == 0.0:
-            if any(ch in "123456789" for ch in cleaned.lower().split("e")[0]):
+            if any(ch in "123456789" for ch in normalized.lower().split("e")[0]):
                 # Nonzero mantissa that underflowed float to zero.
-                return _parse_decimal(cleaned)
+                return _parse_decimal(normalized)
             return 0.0
         if abs(value) >= _MIN_NORMAL:
             return value
         # Subnormal float: keep full precision as Decimal.
-        return _parse_decimal(cleaned)
+        return _parse_decimal(normalized)
     elif NAN_INF_RE.fullmatch(normalized.lower()):
         # Preserve the dedicated NaN/infinity messages float() used to produce.
         value = float(normalized.lower())
@@ -240,7 +224,7 @@ def normalize_grouped_mantissa(mantissa: str, literal: str, style: NumberStyle) 
     and fractions, but not mixed with grouping in the integer part.
     """
     exponent = literal[len(mantissa) :]
-    if exponent and not re.fullmatch(r"[eE][+-]?[0-9](?:_?[0-9])*", exponent):
+    if exponent and not re.fullmatch(_EXPONENT, exponent):
         raise CalculatorError("invalid_number", literal=literal)
     decimal, grouping = (".", ",") if style == NumberStyle.GROUPED_POINT else (",", ".")
     parts = mantissa.split(decimal)
@@ -248,15 +232,14 @@ def normalize_grouped_mantissa(mantissa: str, literal: str, style: NumberStyle) 
         raise CalculatorError("invalid_number", literal=literal)
     integer = parts[0]
     fraction = parts[1] if len(parts) == 2 else None
-    digits = r"[0-9](?:_?[0-9])*"
     if grouping in integer:
         valid_integer = re.fullmatch(
             r"[1-9][0-9]{0,2}(?:" + re.escape(grouping) + r"[0-9]{3})+", integer
         )
     else:
-        valid_integer = re.fullmatch(digits, integer) if integer else None
+        valid_integer = re.fullmatch(_DIGITS, integer) if integer else None
     valid_fraction = (
-        fraction is None or fraction == "" or re.fullmatch(digits, fraction)
+        fraction is None or fraction == "" or re.fullmatch(_DIGITS, fraction)
     )
     if not valid_fraction or (not valid_integer and not (not integer and fraction)):
         raise CalculatorError("invalid_number", literal=literal)

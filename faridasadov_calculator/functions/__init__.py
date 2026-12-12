@@ -126,9 +126,11 @@ _INVERSE_TRIG_NAMES = frozenset(("asin", "acos", "atan", "atan2"))
 
 
 _MIN_NORMAL = sys.float_info.min
-# Largest Python int that still converts to a finite binary64 float. Results
-# beyond it are returned as Decimal instead of overflowing to inf.
+# Exact integer value of the largest finite binary64 float.
 _MAX_FLOAT_INT: int = int(sys.float_info.max)
+# Numeric bitwise operations return binary64. Bound masks, shifts and base
+# conversions independently of both the operation budget and session warnings.
+_MAX_BIT_WIDTH = _MAX_FLOAT_INT.bit_length()
 
 
 def _is_normal_float(value: float) -> bool:
@@ -569,67 +571,78 @@ def _modulo(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             return _check_decimal_result(result, nonzero_inputs=False)
 
 
-def _to_int(value: float | Decimal) -> int:
-    """Convert a numeric value to int for bitwise operations.
-
-    Floats that are exactly integers (5.0 -> 5) are accepted. Values with
-    fractional parts are rejected. NaN and infinity are rejected by the
-    expression evaluator before reaching bitwise functions.
-    """
-    if isinstance(value, Decimal):
-        if value != int(value):
-            raise CalculatorError("integer_expected")
-        return int(value)
-    int_val = int(value)
-    if float(int_val) != value:
+def _to_int(value: float | Decimal, *, limit: int = _MAX_FLOAT_INT) -> int:
+    """Bound the magnitude of a bitwise operand before expanding a Decimal."""
+    # Even zero can carry a huge positive exponent in intermediate results.
+    if _is_zero(value):
+        return 0
+    if not -limit <= value <= limit:
+        raise CalculatorError("overflow")
+    integer = int(value)
+    if integer != value:
         raise CalculatorError("integer_expected")
-    return int_val
+    return integer
+
+
+def _bitwise_result(value: int) -> float:
+    """Check the result of a bitwise operation before returning a float."""
+    if abs(value) > _MAX_FLOAT_INT:
+        raise CalculatorError("overflow")
+    return float(value)
 
 
 def _bitwise_and(a: float | Decimal, b: float | Decimal) -> float:
-    return float(_to_int(a) & _to_int(b))
+    return _bitwise_result(_to_int(a) & _to_int(b))
 
 
 def _bitwise_or(a: float | Decimal, b: float | Decimal) -> float:
-    return float(_to_int(a) | _to_int(b))
+    return _bitwise_result(_to_int(a) | _to_int(b))
+
+
+def _shift_count(value: float | Decimal) -> int:
+    shift = _to_int(value, limit=_MAX_BIT_WIDTH - 1)
+    if shift < 0:
+        raise CalculatorError("domain")
+    return shift
 
 
 def _left_shift(a: float | Decimal, b: float | Decimal) -> float:
-    shift = _to_int(b)
-    if shift < 0:
-        raise CalculatorError("domain")
-    return float(_to_int(a) << shift)
+    shift = _shift_count(b)
+    n = _to_int(a)
+    # Check the result against the finite limit without first constructing it.
+    if abs(n) > _MAX_FLOAT_INT >> shift:
+        raise CalculatorError("overflow")
+    return float(n << shift)
 
 
 def _right_shift(a: float | Decimal, b: float | Decimal) -> float:
-    shift = _to_int(b)
-    if shift < 0:
-        raise CalculatorError("domain")
+    shift = _shift_count(b)
     return float(_to_int(a) >> shift)
 
 
 def _int_division(a: float | Decimal, b: float | Decimal) -> float | Decimal:
-    """Integer (floor) division, matching Python's // semantics."""
-    if isinstance(a, Decimal) or isinstance(b, Decimal):
-        dec_a = a if isinstance(a, Decimal) else Decimal(str(a))
-        dec_b = b if isinstance(b, Decimal) else Decimal(str(b))
-        if dec_b == 0:
-            raise CalculatorError("division_zero")
-        return (dec_a / dec_b).to_integral_value(rounding=ROUND_FLOOR)
-    if b == 0:
+    """Floor the quotient, not the individual operands."""
+    if _is_zero(b):
         raise CalculatorError("division_zero")
-    return float(int(a) // int(b))
+    if isinstance(a, float) and isinstance(b, float):
+        quotient = a // b
+        if math.isfinite(quotient):
+            return quotient
+    # Decimal's own // truncates toward zero. Round the division down too,
+    # so a quotient just below an integer cannot round up before flooring.
+    with localcontext(_decimal_context()) as context:
+        context.rounding = ROUND_FLOOR
+        return (_to_decimal(a) / _to_decimal(b)).to_integral_value()
 
 
 def _bitwise_not(a: float | Decimal) -> float:
     """Bitwise NOT (two's complement): ~x = -(x + 1)."""
-    return float(~_to_int(a))
+    return _bitwise_result(~_to_int(a))
 
 
-# Operator dispatch table. Every result passes through _checked (or
-# _check_power) so overflow to inf and NaN surface as ValueError, the
-# single exception family the CLI loop catches. The public mappings are
-# read-only views so callers cannot accidentally alter process-wide behavior.
+# Operators bound or check their results; eval_rpn translates arithmetic
+# exceptions to CalculatorError. The public mappings are read-only views so
+# callers cannot accidentally alter process-wide behavior.
 _OPERATORS: dict[str, Callable[..., float | Decimal]] = {
     "+": _add,
     "-": _sub,
@@ -1000,7 +1013,7 @@ def _lcm(*values: float | Decimal) -> float | Decimal:
 
 def _popcount(value: float | Decimal) -> float:
     """Count the number of 1-bits in the binary representation."""
-    return float(bin(_to_int(value)).count("1"))
+    return float(_to_int(value).bit_count())
 
 
 def _trailing_zeros(value: float | Decimal) -> float:
@@ -1017,30 +1030,32 @@ def _trailing_zeros(value: float | Decimal) -> float:
 
 def _xor(a: float | Decimal, b: float | Decimal) -> float:
     """Bitwise XOR of two integers."""
-    return float(_to_int(a) ^ _to_int(b))
+    return _bitwise_result(_to_int(a) ^ _to_int(b))
+
+
+def _bit_modulus(width: float | Decimal) -> int:
+    """Return 2**width only for a supported, positive bit width."""
+    w = _to_int(width, limit=_MAX_BIT_WIDTH)
+    if w < 1:
+        raise CalculatorError("domain")
+    return 1 << w
 
 
 def _to_signed(value: float | Decimal, width: float | Decimal) -> float:
     """Interpret value as a signed integer with the given bit width."""
     n = _to_int(value)
-    w = _to_int(width)
-    if w < 1:
-        raise CalculatorError("domain")
-    mask = (1 << w) - 1
-    n = n & mask
-    if n >= (1 << (w - 1)):
-        n -= 1 << w
+    modulus = _bit_modulus(width)
+    n &= modulus - 1
+    if n >= modulus // 2:
+        n -= modulus
     return float(n)
 
 
 def _twos_complement(value: float | Decimal, width: float | Decimal) -> float:
     """Return the two's complement of value within the given bit width."""
     n = _to_int(value)
-    w = _to_int(width)
-    if w < 1:
-        raise CalculatorError("domain")
-    mask = (1 << w) - 1
-    return float((-n) & mask)
+    mask = _bit_modulus(width) - 1
+    return _bitwise_result((-n) & mask)
 
 
 def _to_binary(value: float | Decimal) -> str:

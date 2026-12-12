@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from decimal import Decimal
+
 import pytest
 
 from faridasadov_calculator import (
@@ -67,6 +70,21 @@ class TestPrefixedNumberLiterals:
         # 0 followed by 'x' but not valid hex should not trigger hex parsing
         assert evaluate_expression("0") == 0.0
 
+    def test_oversized_prefixed_literal_reports_overflow_at_source(self) -> None:
+        literal = "0x" + "f" * 256  # 2**1024 - 1 rounds beyond binary64.
+        with pytest.raises(CalculatorError) as error:
+            parse_number(literal)
+        assert error.value.code == "overflow"
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression("2 + " + literal)
+        assert error.value.code == "overflow"
+        assert error.value.position == 4
+
+    def test_oversized_prefixed_bitwise_operand_in_decimal_mode(self) -> None:
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression("to_hex(0x" + "f" * 4000 + ")", precision=50)
+        assert error.value.code == "overflow"
+
     def test_invalid_prefixed_literals(self) -> None:
         # Binary with invalid digit (2)
         with pytest.raises(CalculatorError):
@@ -88,6 +106,46 @@ class TestUnderscoreSeparatedNumbers:
 
     def test_underscores_in_exponents(self) -> None:
         assert evaluate_expression("1e1_0") == 1e10
+
+    @pytest.mark.parametrize(
+        "literal",
+        [
+            "1__0",
+            "1_",
+            "1_.5",
+            "1._5",
+            "1.5__0",
+            ".5_",
+            "1_e2",
+            "1e_2",
+            "1E+_2",
+            "1e1__0",
+            "1e10_",
+            "0b1__0",
+            "0B1_",
+            "0x_FF",
+            "0xF__F",
+            "0xFF_",
+            "0o7_",
+            "0O7__1",
+        ],
+    )
+    def test_invalid_digit_separators(self, literal: str) -> None:
+        with pytest.raises(CalculatorError) as error:
+            parse_number(literal)
+        assert error.value.code == "invalid_number"
+        assert error.value.details == {"literal": literal}
+
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression("2 + " + literal, precision=30)
+        assert error.value.code == "invalid_number"
+        assert error.value.details == {"literal": literal}
+        assert error.value.position == 4
+
+    def test_separators_within_each_decimal_component(self) -> None:
+        assert parse_number("1_2.3_4e-0_2", precision=30) == Decimal("0.1234")
+        assert evaluate_expression("1_2.3_4e-0_2") == 0.1234
+        assert evaluate_expression("1_2,3_4e-0_2", "comma") == 0.1234
 
     def test_underscores_in_expressions(self) -> None:
         assert evaluate_expression("1_000 + 500") == 1500.0
@@ -129,6 +187,49 @@ class TestBitwiseOperators:
         assert evaluate_expression("255 >> 4") == 15.0
         assert evaluate_expression("7 >> 1") == 3.0  # 111 -> 011
 
+    def test_largest_shifts_widths_and_display_results(self) -> None:
+        assert evaluate_expression("1 << 1023") == 2**1023
+        assert evaluate_expression("(1 << 1023) >> 1023") == 1
+        assert evaluate_expression("to_signed(1 << 1023, 1024)") == -(2**1023)
+        assert evaluate_expression("twos_complement(-1, 1024)") == 1
+        assert evaluate_expression("to_binary(1 << 1023)") == "0b1" + "0" * 1023
+        assert evaluate_expression("bytes_to_hex(1 << 1023)") == "80" + "00" * 127
+
+    @pytest.mark.parametrize(
+        "expression",
+        [
+            "1 << 1024",
+            "2 << 1023",
+            "0 << 1024",
+            "1 >> 1024",
+            "to_signed(1, 1025)",
+            "twos_complement(0, 1025)",
+            "twos_complement(1, 1024)",  # valid width but unrepresentable result
+            "1 << 1e999999999",
+            "1 >> 1e999999999",
+            "to_signed(1, 1e999999999)",
+            "twos_complement(1, 1e999999999)",
+            "~1e999999999",
+            "1e999999999 & 1",
+            "to_binary(1e999999999)",
+            "bytes_to_hex(1e999999999)",
+        ],
+    )
+    def test_bitwise_overflow_within_one_operation(self, expression: str) -> None:
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression(expression, max_operations=1)
+        assert error.value.code == "overflow"
+
+    def test_decimal_operand_bound_is_checked_exactly(self) -> None:
+        limit = int(sys.float_info.max)
+        for sign in (1, -1):
+            n = sign * limit
+            assert evaluate_expression("to_hex(x)", names={"x": Decimal(n)}) == hex(n)
+            with pytest.raises(CalculatorError) as error:
+                evaluate_expression("to_hex(x)", names={"x": Decimal(n + sign)})
+            assert error.value.code == "overflow"
+        assert evaluate_expression("to_binary(0 * 1e999999999)") == "0b0"
+
     def test_negative_shift_raises(self) -> None:
         with pytest.raises(CalculatorError):
             evaluate_expression("1 << -1")
@@ -166,6 +267,28 @@ class TestIntegerDivision:
     def test_negative_integer_division(self) -> None:
         assert evaluate_expression("-7 // 2") == -4.0  # floor division
         assert evaluate_expression("7 // -2") == -4.0  # floor division
+
+    @pytest.mark.parametrize(
+        ("expression", "expected"),
+        [
+            ("5.1 // 2.9", 1),
+            ("5 // 0.5", 10),
+            ("-5.1 // 2.9", -2),
+            ("5.1 // -2.9", -2),
+            ("-0.25 // -0.5", 0),
+        ],
+    )
+    def test_fractional_floor_division(self, expression: str, expected: int) -> None:
+        assert evaluate_expression(expression) == expected
+        assert evaluate_expression(expression, precision=30) == Decimal(expected)
+
+    def test_floor_division_rounding_boundaries(self) -> None:
+        assert evaluate_expression("1 // 0.1") == 1.0 // 0.1
+        assert evaluate_expression("5.9 // 3", precision=2) == Decimal(1)
+        assert evaluate_expression("-6.1 // 3", precision=2) == Decimal(-3)
+
+    def test_floor_division_retries_float_overflow_as_decimal(self) -> None:
+        assert evaluate_expression("1e308 // 0.5") == Decimal("2e308")
 
     def test_integer_division_by_zero(self) -> None:
         with pytest.raises(CalculatorError) as error:
@@ -236,6 +359,12 @@ class TestDisplayFunctions:
         assert evaluate_expression("bytes_to_hex(255)") == "ff"
         assert evaluate_expression("bytes_to_hex(256)") == "0100"
 
+    @pytest.mark.parametrize("expression", ["~to_hex(1)", "to_binary(to_hex(1))"])
+    def test_display_string_is_not_a_bitwise_operand(self, expression: str) -> None:
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression(expression)
+        assert error.value.code == "integer_expected"
+
     def test_bytes_to_hex_negative_raises(self) -> None:
         with pytest.raises(CalculatorError):
             evaluate_expression("bytes_to_hex(-1)")
@@ -299,6 +428,32 @@ class TestBitWidthSession:
         session.evaluate("100")  # no overflow
         assert session.bit_overflow is False
 
+    def test_compact_decimal_results_only_set_a_warning(self) -> None:
+        session = CalculatorSession()
+        assert session.evaluate("1e999999999", max_operations=0) == Decimal(
+            "1e999999999"
+        )
+        assert session.bit_overflow is True
+        assert session.evaluate("x = -ans") == Decimal("-1e999999999")
+        assert session.bit_overflow is True
+        assert session.evaluate("1e-999999999") == Decimal("1e-999999999")
+        assert session.bit_overflow is False
+
+    @pytest.mark.parametrize("precision", [None, 30])
+    def test_bit_width_checks_integer_part_without_changing_display(
+        self, precision: int | None
+    ) -> None:
+        session = CalculatorSession(bit_width=8, precision=precision)
+        for expression in ("127.5", "-128.5"):
+            session.evaluate(expression)
+            assert session.bit_overflow is False
+        assert session.evaluate("256") == 256
+        assert session.bit_overflow is True
+        assert session.evaluate("to_hex(256)") == "0x100"
+        assert session.bit_overflow is False
+        session.set_bit_width(64)
+        assert session.evaluate("to_binary(1)") == "0b1"
+
     def test_bit_overflow_with_32bit(self) -> None:
         session = CalculatorSession()  # default 32-bit
         assert session.bit_width == 32
@@ -360,43 +515,25 @@ class TestCoverageEdgeCases:
     def test_int_division_with_decimal_precision(self) -> None:
         # Test the Decimal path in _int_division
         result = evaluate_expression("7 // 2", precision=50)
-        from decimal import Decimal
-
         assert result == Decimal("3")
         assert isinstance(result, Decimal)
 
     def test_int_division_with_large_decimal(self) -> None:
-        # Test overflow handling in Decimal division
-        result = evaluate_expression(
-            "1000000000000000000000000000000 // 3", precision=50
-        )
-        from decimal import Decimal
-
+        result = evaluate_expression("1e30 // 3", precision=50)
         assert isinstance(result, Decimal)
+        assert result == Decimal(10**30 // 3)
 
     def test_prefixed_literal_with_precision(self) -> None:
         # Test parse_number with prefixed literal and precision
-        from decimal import Decimal
-
-        from faridasadov_calculator import parse_number
-
         result = parse_number("0xFF", precision=50)
         assert result == Decimal(255)
         assert isinstance(result, Decimal)
 
     def test_prefixed_binary_with_precision(self) -> None:
-        from decimal import Decimal
-
-        from faridasadov_calculator import parse_number
-
         result = parse_number("0b1010", precision=50)
         assert result == Decimal(10)
 
     def test_prefixed_octal_with_precision(self) -> None:
-        from decimal import Decimal
-
-        from faridasadov_calculator import parse_number
-
         result = parse_number("0o17", precision=50)
         assert result == Decimal(15)
 
@@ -426,14 +563,9 @@ class TestCoverageEdgeCases:
         assert result == 15.0
 
     def test_int_division_decimal_overflow_path(self) -> None:
-        # This tests the DecimalOverflow/InvalidOperation exception handler
-        # We need to trigger an overflow in Decimal division
-        # Very large numbers might trigger this
-        from decimal import Decimal
-
-        # Use a very small precision context to force overflow
-        result = evaluate_expression("10 // 3", precision=50)
-        assert isinstance(result, Decimal)
+        with pytest.raises(CalculatorError) as error:
+            evaluate_expression("1e999999999 // 0.1", precision=50)
+        assert error.value.code == "overflow"
 
     def test_parse_number_invalid_prefixed_literal(self) -> None:
         # Direct API call with invalid prefixed literals

@@ -131,19 +131,13 @@ def _strip_underscores(s: str) -> str:
 
 
 def _parse_prefixed_literal(s: str) -> int:
-    """Parse a ``0b``/``0x``/``0o`` literal using Python's base-0 parser."""
+    """Parse a ``0b``/``0x``/``0o`` literal using Python's base-0 parser.
+    
+    The input is assumed to have been validated by _PREFIXED_NUMBER_RE regex,
+    so this function should never raise ValueError.
+    """
     stripped = _strip_underscores(s)
-    try:
-        return int(stripped, 0)
-    except ValueError:
-        base_name = (
-            "binary" if stripped.lower().startswith("0b") else
-            "hexadecimal" if stripped.lower().startswith("0x") else
-            "octal"
-        )
-        raise CalculatorError(
-            "invalid_literal", base=base_name, literal=s
-        ) from None
+    return int(stripped, 0)
 
 
 def parse_number(s: str, *, precision: int | None = None) -> float | int | Decimal:

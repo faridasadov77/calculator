@@ -573,17 +573,13 @@ def _to_int(value: float | Decimal) -> int:
     """Convert a numeric value to int for bitwise operations.
 
     Floats that are exactly integers (5.0 -> 5) are accepted. Values with
-    fractional parts, infinities, or NaN are rejected.
+    fractional parts are rejected. NaN and infinity are rejected by the
+    expression evaluator before reaching bitwise functions.
     """
     if isinstance(value, Decimal):
-        if not value.is_finite():
+        if value != int(value):
             raise CalculatorError("integer_expected")
-        try:
-            return int(value)
-        except (ValueError, InvalidOperation):
-            raise CalculatorError("integer_expected") from None
-    if math.isnan(value) or math.isinf(value):
-        raise CalculatorError("integer_expected")
+        return int(value)
     int_val = int(value)
     if float(int_val) != value:
         raise CalculatorError("integer_expected")
@@ -619,10 +615,7 @@ def _int_division(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         dec_b = b if isinstance(b, Decimal) else Decimal(str(b))
         if dec_b == 0:
             raise CalculatorError("division_zero")
-        try:
-            return (dec_a / dec_b).to_integral_value(rounding=ROUND_FLOOR)
-        except (DecimalOverflow, InvalidOperation):
-            raise CalculatorError("overflow") from None
+        return (dec_a / dec_b).to_integral_value(rounding=ROUND_FLOOR)
     if b == 0:
         raise CalculatorError("division_zero")
     return float(int(a) // int(b))

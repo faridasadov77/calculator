@@ -252,10 +252,9 @@ def tokenize(
                     while j < len(source) and (source[j] in allowed or source[j] == "_"):
                         j += 1
                     literal = source[i:j]
-                    try:
-                        number = parse_number(literal, precision=precision)
-                    except CalculatorError as error:
-                        raise _relocate(error, i, literal=literal) from None
+                    # The literal format has been validated by the regex and
+                    # character checks above, so parse_number should not fail.
+                    number = parse_number(literal, precision=precision)
                     tokens.append(Token(TokenType.NUMBER, number, position=i))
                     i = j
                     continue

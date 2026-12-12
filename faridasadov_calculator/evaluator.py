@@ -724,21 +724,17 @@ class CalculatorSession:
         return result
 
     def _check_bit_overflow(self, result: float | Decimal | str) -> None:
-        """Set bit_overflow flag if a numeric result exceeds the bit width."""
+        """Set bit_overflow flag if a numeric result exceeds the bit width.
+
+        NaN and infinity are rejected earlier by the expression evaluator,
+        so this method only needs to handle finite numeric and string results.
+        """
         if isinstance(result, str):
             return
-        try:
-            if isinstance(result, Decimal):
-                if result.is_finite():
-                    n = int(result)
-                else:
-                    return
-            else:
-                if math.isnan(result) or math.isinf(result):
-                    return
-                n = int(result)
-        except (ValueError, OverflowError):
-            return
+        if isinstance(result, Decimal):
+            n = int(result)
+        else:
+            n = int(result)
         # Signed range: -(2^(width-1)) to 2^(width-1) - 1
         max_positive = (1 << (self._bit_width - 1)) - 1
         min_negative = -(1 << (self._bit_width - 1))

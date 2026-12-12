@@ -235,11 +235,7 @@ def tokenize(
             i += 1
         elif "0" <= ch <= "9" or ch == ".":
             # Check for prefixed integer literal: 0b (binary), 0x (hex), 0o (octal).
-            if (
-                ch == "0"
-                and i + 2 < len(source)
-                and source[i + 1] in "bBxXoO"
-            ):
+            if ch == "0" and i + 2 < len(source) and source[i + 1] in "bBxXoO":
                 prefix_char = source[i + 1].lower()
                 if prefix_char == "b":
                     allowed = "01"
@@ -249,7 +245,9 @@ def tokenize(
                     allowed = "01234567"
                 if source[i + 2] in allowed:
                     j = i + 2
-                    while j < len(source) and (source[j] in allowed or source[j] == "_"):
+                    while j < len(source) and (
+                        source[j] in allowed or source[j] == "_"
+                    ):
                         j += 1
                     literal = source[i:j]
                     # The literal format has been validated by the regex and
@@ -264,8 +262,10 @@ def tokenize(
                 if "0" <= source[j] <= "9" or source[j] == ".":
                     mantissa_chars.append(source[j])
                     j += 1
-                elif source[j] == "_" and mantissa_chars and (
-                    "0" <= mantissa_chars[-1] <= "9" or mantissa_chars[-1] == "."
+                elif (
+                    source[j] == "_"
+                    and mantissa_chars
+                    and ("0" <= mantissa_chars[-1] <= "9" or mantissa_chars[-1] == ".")
                 ):
                     # Underscore digit separator: only between digits.
                     if j + 1 < len(source) and "0" <= source[j + 1] <= "9":

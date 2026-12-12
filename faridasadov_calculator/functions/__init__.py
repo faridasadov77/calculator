@@ -643,9 +643,7 @@ _OPERATORS: dict[str, Callable[..., float | Decimal]] = {
     ">>": _right_shift,
     "//": _int_division,
 }
-OPERATORS: Mapping[
-    str, Callable[..., float | Decimal]
-] = MappingProxyType(_OPERATORS)
+OPERATORS: Mapping[str, Callable[..., float | Decimal]] = MappingProxyType(_OPERATORS)
 # Python 3.11 added math.cbrt; keep Python 3.10 on the same real-valued cube
 # root with one Newton refinement step (intermediate x*x stays in float range
 # because cbrt(float) lies between ~1.7e-108 and ~4.6e102).
@@ -1031,7 +1029,7 @@ def _to_signed(value: float | Decimal, width: float | Decimal) -> float:
     mask = (1 << w) - 1
     n = n & mask
     if n >= (1 << (w - 1)):
-        n -= (1 << w)
+        n -= 1 << w
     return float(n)
 
 
@@ -1138,7 +1136,9 @@ _FUNCTION_ARITIES.update(
         "twos_complement": (2, 2),
     }
 )
-FUNCTIONS: Mapping[str, Callable[..., float | Decimal | str]] = MappingProxyType(_FUNCTIONS)
+FUNCTIONS: Mapping[str, Callable[..., float | Decimal | str]] = MappingProxyType(
+    _FUNCTIONS
+)
 
 
 # The helpers below never return: they exist so a function can be used as an
@@ -1211,9 +1211,14 @@ def _function_token(name: str, arity: int) -> str:
     return name if arity == 1 else f"{name}#{arity}"
 
 
-_DISPLAY_FUNCTIONS = frozenset({
-    "to_binary", "to_hex", "to_octal", "bytes_to_hex",
-})
+_DISPLAY_FUNCTIONS = frozenset(
+    {
+        "to_binary",
+        "to_hex",
+        "to_octal",
+        "bytes_to_hex",
+    }
+)
 
 
 def _apply_function(

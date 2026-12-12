@@ -132,7 +132,7 @@ def _strip_underscores(s: str) -> str:
 
 def _parse_prefixed_literal(s: str) -> int:
     """Parse a ``0b``/``0x``/``0o`` literal using Python's base-0 parser.
-    
+
     The input is assumed to have been validated by _PREFIXED_NUMBER_RE regex,
     so this function should never raise ValueError.
     """

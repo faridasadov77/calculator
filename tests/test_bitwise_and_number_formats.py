@@ -100,17 +100,17 @@ class TestBitwiseOperators:
     def test_bitwise_and(self) -> None:
         assert evaluate_expression("0xFF & 0x0F") == 15.0
         assert evaluate_expression("12 & 10") == 8.0  # 1100 & 1010 = 1000
-        assert evaluate_expression("7 & 3") == 3.0    # 111 & 011 = 011
+        assert evaluate_expression("7 & 3") == 3.0  # 111 & 011 = 011
 
     def test_bitwise_or(self) -> None:
         assert evaluate_expression("0xF0 | 0x0F") == 255.0
         assert evaluate_expression("12 | 10") == 14.0  # 1100 | 1010 = 1110
-        assert evaluate_expression("5 | 3") == 7.0     # 101 | 011 = 111
+        assert evaluate_expression("5 | 3") == 7.0  # 101 | 011 = 111
 
     def test_bitwise_xor_function(self) -> None:
         assert evaluate_expression("xor(0xFF, 0x0F)") == 240.0
         assert evaluate_expression("xor(12, 10)") == 6.0  # 1100 ^ 1010 = 0110
-        assert evaluate_expression("xor(5, 3)") == 6.0    # 101 ^ 011 = 110
+        assert evaluate_expression("xor(5, 3)") == 6.0  # 101 ^ 011 = 110
 
     def test_bitwise_not(self) -> None:
         assert evaluate_expression("~0") == -1.0
@@ -271,22 +271,22 @@ class TestBitWidthSession:
     def test_bit_overflow_detection(self) -> None:
         session = CalculatorSession(bit_width=8)
         assert session.bit_overflow is False
-        
+
         # 127 fits in 8-bit signed
         session.evaluate("127")
         assert session.bit_overflow is False
-        
+
         # 128 overflows 8-bit signed (max is 127)
         session.evaluate("128")
         assert session.bit_overflow is True
 
     def test_bit_overflow_negative(self) -> None:
         session = CalculatorSession(bit_width=8)
-        
+
         # -128 fits in 8-bit signed
         session.evaluate("-128")
         assert session.bit_overflow is False
-        
+
         # -129 overflows 8-bit signed (min is -128)
         session.evaluate("-129")
         assert session.bit_overflow is True
@@ -295,18 +295,18 @@ class TestBitWidthSession:
         session = CalculatorSession(bit_width=8)
         session.evaluate("256")  # overflow
         assert session.bit_overflow is True
-        
+
         session.evaluate("100")  # no overflow
         assert session.bit_overflow is False
 
     def test_bit_overflow_with_32bit(self) -> None:
         session = CalculatorSession()  # default 32-bit
         assert session.bit_width == 32
-        
+
         # Large number that fits in 32-bit signed
         session.evaluate("2147483647")  # 2^31 - 1
         assert session.bit_overflow is False
-        
+
         # Number that overflows 32-bit signed
         session.evaluate("2147483648")  # 2^31
         assert session.bit_overflow is True
@@ -361,13 +361,17 @@ class TestCoverageEdgeCases:
         # Test the Decimal path in _int_division
         result = evaluate_expression("7 // 2", precision=50)
         from decimal import Decimal
+
         assert result == Decimal("3")
         assert isinstance(result, Decimal)
 
     def test_int_division_with_large_decimal(self) -> None:
         # Test overflow handling in Decimal division
-        result = evaluate_expression("1000000000000000000000000000000 // 3", precision=50)
+        result = evaluate_expression(
+            "1000000000000000000000000000000 // 3", precision=50
+        )
         from decimal import Decimal
+
         assert isinstance(result, Decimal)
 
     def test_prefixed_literal_with_precision(self) -> None:
@@ -375,6 +379,7 @@ class TestCoverageEdgeCases:
         from decimal import Decimal
 
         from faridasadov_calculator import parse_number
+
         result = parse_number("0xFF", precision=50)
         assert result == Decimal(255)
         assert isinstance(result, Decimal)
@@ -383,6 +388,7 @@ class TestCoverageEdgeCases:
         from decimal import Decimal
 
         from faridasadov_calculator import parse_number
+
         result = parse_number("0b1010", precision=50)
         assert result == Decimal(10)
 
@@ -390,6 +396,7 @@ class TestCoverageEdgeCases:
         from decimal import Decimal
 
         from faridasadov_calculator import parse_number
+
         result = parse_number("0o17", precision=50)
         assert result == Decimal(15)
 
@@ -423,6 +430,7 @@ class TestCoverageEdgeCases:
         # We need to trigger an overflow in Decimal division
         # Very large numbers might trigger this
         from decimal import Decimal
+
         # Use a very small precision context to force overflow
         result = evaluate_expression("10 // 3", precision=50)
         assert isinstance(result, Decimal)
@@ -483,7 +491,7 @@ class TestRPNTokenization:
         # | has lower precedence than &
         rpn = to_rpn(tokenize("1 | 2 & 3"))
         assert rpn == [1.0, 2.0, 3.0, "&", "|"]
-        
+
         # & has lower precedence than +
         rpn = to_rpn(tokenize("1 + 2 & 3"))
         assert rpn == [1.0, 2.0, "+", 3.0, "&"]

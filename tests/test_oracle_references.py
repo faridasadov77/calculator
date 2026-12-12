@@ -446,12 +446,14 @@ def test_decimal_pi_multiple_landmarks_match_closed_forms() -> None:
     # rounded-pi input contributes below 1e-51, so the closed forms hold
     # well inside the tolerance.
     _assert_decimal_close(
-        evaluate_expression("sin(pi/6)", precision=_PRECISION), Decimal("0.5")  # type: ignore[arg-type]
+        evaluate_expression("sin(pi/6)", precision=_PRECISION),  # type: ignore[arg-type]
+        Decimal("0.5"),
     )
     with mp.workdps(120):
         quarter_turn = Decimal(mp.nstr(mp.pi / 4, 60))
     _assert_decimal_close(
-        evaluate_expression("atan(1)", precision=_PRECISION), quarter_turn  # type: ignore[arg-type]
+        evaluate_expression("atan(1)", precision=_PRECISION),  # type: ignore[arg-type]
+        quarter_turn,
     )
 
 

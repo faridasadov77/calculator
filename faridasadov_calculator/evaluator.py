@@ -292,7 +292,9 @@ def _eval_rpn(
                 unary_value = _core()._bitwise_not(a)
                 checked = _checked(unary_value)
                 stack.append(
-                    _Percentage(checked) if isinstance(operand, _Percentage) else checked
+                    _Percentage(checked)
+                    if isinstance(operand, _Percentage)
+                    else checked
                 )
                 continue
             unary_value = (
@@ -480,7 +482,11 @@ def _eval_display_rpn(
                 max_operations=max_operations,
             ),
         )
-        if not isinstance(actual, str) and not isinstance(raw_result, str) and actual != raw_result:
+        if (
+            not isinstance(actual, str)
+            and not isinstance(raw_result, str)
+            and actual != raw_result
+        ):
             raise ValueError("result does not match the expression's raw value")
     if not any(
         isinstance(token, str) and token.split("#", 1)[0] in _TRIG_NAMES
@@ -618,7 +624,11 @@ class CalculatorSession:
 
     def set_bit_width(self, width: int) -> None:
         """Set the bit width (1-64) for display functions and overflow warnings."""
-        if not isinstance(width, int) or isinstance(width, bool) or not (1 <= width <= 64):
+        if (
+            not isinstance(width, int)
+            or isinstance(width, bool)
+            or not (1 <= width <= 64)
+        ):
             raise CalculatorError("bit_width_range", minimum=1, maximum=64)
         self._bit_width = width
 

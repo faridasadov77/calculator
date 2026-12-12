@@ -116,6 +116,35 @@ def test_complex_mode_supports_new_symbols_except_factorial() -> None:
     assert _code(lambda: evaluate_complex("5!")) == "complex_unsupported"
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("4G/3.2n", 4e9 / 3.2e-9 + 0j),
+        ("2k", 2000 + 0j),
+        ("2k*i", 2000j),
+        ("1+2k*i", 1 + 2000j),
+        ("2m*i", 0.002j),
+        ("2M*i", 2e6j),
+        ("2µ*i", 2e-6j),
+        ("2μ*i", 2e-6j),
+        ("2u*i", 2e-6j),
+        ("1p*i", 1e-12j),
+        ("k*i", 1000j),
+        ("sqrt(-4k)", (4000**0.5) * 1j),
+    ],
+)
+def test_complex_mode_supports_engineering_prefixes(
+    expression: str, expected: complex
+) -> None:
+    assert evaluate_complex(expression, unit_prefixes=True) == pytest.approx(expected)
+
+
+def test_complex_prefixes_require_the_flag() -> None:
+    assert _code(lambda: evaluate_complex("2k")) == "unknown_name"
+    assert _code(lambda: evaluate_complex("4G/3.2n")) == "unknown_name"
+    assert _code(lambda: evaluate_complex("2k*i")) == "unknown_name"
+
+
 # ---------------------------------------------------------------------------
 # Feature 4: size abbreviations and engineering prefixes.
 # ---------------------------------------------------------------------------
@@ -391,6 +420,52 @@ def test_cli_unit_prefixes_flag() -> None:
     )
     assert status == 0
     assert stdout.getvalue() == "Result: 2000\n"
+
+
+def test_cli_complex_unit_prefixes_flag() -> None:
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        ["--language", "en", "--unit-prefixes", "--complex", "-e", "4G/3.2n"],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0
+    assert stdout.getvalue().startswith("Result: 1.2499999999999997e+18")
+    assert stderr.getvalue() == ""
+
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        ["--language", "en", "--unit-prefixes", "--complex", "-e", "2k*i"],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0
+    assert stdout.getvalue() == "Result: 0+2000i\n"
+    assert stderr.getvalue() == ""
+
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        ["--language", "en", "--unit-prefixes", "--complex", "--json", "-e", "2k*i"],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0
+    assert json.loads(stdout.getvalue()) == {
+        "ok": True,
+        "result": {"real": 0, "imag": 2000},
+        "number_type": "complex",
+    }
+    assert stderr.getvalue() == ""
+
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        ["--language", "en", "--complex", "-e", "4G/3.2n"],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 1
+    assert stdout.getvalue() == ""
+    assert "Unknown function or constant: 'g'" in stderr.getvalue()
 
 
 def test_cli_help_lists_the_unit_prefixes_flag() -> None:

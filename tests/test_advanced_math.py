@@ -141,6 +141,47 @@ def test_complex_is_opt_in() -> None:
 @pytest.mark.parametrize(
     ("expression", "expected"),
     [
+        ("4G/3.2n", 4e9 / 3.2e-9 + 0j),
+        ("2k*i", 2000j),
+        ("1+2k*i", 1 + 2000j),
+        ("2m*i", 0.002j),
+    ],
+)
+def test_complex_with_unit_prefixes(expression: str, expected: complex) -> None:
+    assert evaluate_complex(expression, unit_prefixes=True) == pytest.approx(expected)
+    with pytest.raises(CalculatorError) as exc:
+        evaluate_complex(expression)
+    assert exc.value.code == "unknown_name"
+
+
+def test_complex_cli_with_unit_prefixes() -> None:
+    stdout, stderr = StringIO(), StringIO()
+    assert (
+        run(
+            ["--language", "en", "--unit-prefixes", "--complex", "-e", "4G/3.2n"],
+            stdout=stdout,
+            stderr=stderr,
+        )
+        == 0
+    )
+    assert stdout.getvalue().startswith("Result: 1.2499999999999997e+18")
+    assert not stderr.getvalue()
+
+    stdout, stderr = StringIO(), StringIO()
+    assert (
+        run(
+            ["--language", "en", "--complex", "-e", "4G/3.2n"],
+            stdout=stdout,
+            stderr=stderr,
+        )
+        == 1
+    )
+    assert "Unknown function or constant: 'g'" in stderr.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
         ("(x-1)^2", "x^2 - 2*x + 1"),
         ("-(x+1) + +(x-1)", "-2"),
         ("(x^2-1) / 3", "1/3*x^2 - 1/3"),

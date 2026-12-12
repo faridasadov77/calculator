@@ -392,6 +392,7 @@ from decimal import Decimal
 from faridasadov_calculator import convert_units, evaluate_complex, simplify_polynomial
 
 assert evaluate_complex("sqrt(-4) + 3i") == 5j
+assert evaluate_complex("2k*i", unit_prefixes=True) == 2000j
 assert simplify_polynomial("x/3 + x/3") == "2/3*x"
 assert simplify_polynomial("x^2", derivative=True) == "2*x"
 assert convert_units(1, "in", "cm") == Decimal("2.54")
@@ -501,8 +502,8 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   prefix letter such as `k` in `2k` is an unknown name (or a symbol in CAS
   mode); an explicitly bound name always wins over a prefix. The same option
   exists in the Python API as `unit_prefixes=` on `evaluate_expression`,
-  `CalculatorSession`, `SymbolicSession`, `parse_symbolic`, and
-  `symbolic_operation`.
+  `evaluate_complex`, `CalculatorSession`, `SymbolicSession`, `parse_symbolic`,
+  and `symbolic_operation`.
 
 ## Number formats and locale
 

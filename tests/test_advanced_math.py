@@ -73,7 +73,7 @@ def test_precision_and_rpn() -> None:
         ("gcd(1e-350, 1)", "domain"),
         ("lcm(1e1000, 1)", "overflow"),
         ("lcm(1e999, 1e999+1)", "overflow"),
-        ("product()", "missing_operand"),
+        ("product()", "function_arity"),
         ("10%%", "invalid_expression"),
         ("%", "invalid_expression"),
         ("1e-999999999%", "underflow"),

@@ -12,6 +12,7 @@ _BINARY: dict[str, Callable[[complex, complex], complex]] = {
     "+": operator.add,
     "-": operator.sub,
     "*": operator.mul,
+    "*u": operator.mul,  # grouped implicit products with size/prefix constants
     "/": operator.truediv,
     "**": operator.pow,
 }

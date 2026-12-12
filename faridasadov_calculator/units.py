@@ -1,12 +1,41 @@
-"""Conversions between explicitly supported, dimension-compatible units."""
+"""Conversions between explicitly supported, dimension-compatible units.
+
+Also carries the size abbreviations and engineering prefixes that the
+tokenizer resolves into plain numeric constants for direct arithmetic
+(``4MB - 32KB``, and with ``unit_prefixes=True`` also ``4G/3.2n``).
+"""
 
 import math
 from decimal import Context, Decimal, Overflow, Underflow, localcontext
 from fractions import Fraction
+from types import MappingProxyType
+from typing import Mapping
 
 from .errors import CalculatorError
 from .functions import _context_for_precision, _decimal_from_int
 from .number import validate_precision
+
+# Binary size abbreviations, matched case-sensitively exactly as written.
+SIZE_ABBREVIATIONS: Mapping[str, int] = MappingProxyType(
+    {"KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+)
+
+# Decimal engineering prefixes, matched case-sensitively ("k" is kilo while
+# "M" is mega), and opt-in through ``unit_prefixes=True``. ``u`` and the two
+# micro signs are all accepted for micro.
+ENGINEERING_PREFIXES: Mapping[str, float] = MappingProxyType(
+    {
+        "k": 1e3,
+        "M": 1e6,
+        "G": 1e9,
+        "m": 1e-3,
+        "u": 1e-6,
+        "µ": 1e-6,
+        "μ": 1e-6,
+        "n": 1e-9,
+        "p": 1e-12,
+    }
+)
 
 # Units map to a shared reference unit by value * scale + offset.
 _LINEAR_UNITS = {

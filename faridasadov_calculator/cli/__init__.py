@@ -304,6 +304,13 @@ def _build_parser(
         else "ifade başına aritmetik işlem ve fonksiyon çağrısı üst sınırı",
     )
     parser.add_argument(
+        "--unit-prefixes",
+        action="store_true",
+        help="enable engineering prefixes (2k = 2000, 4G/3.2n) in expressions"
+        if english
+        else "mühendislik öneklerini etkinleştir (2k = 2000, 4G/3.2n)",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="write JSON records (JSON Lines in batch/stream mode)"
@@ -648,6 +655,7 @@ def _evaluate_for_display(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    unit_prefixes: bool = False,
 ) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
     evaluator = evaluate_expression if raw else evaluate_for_display
@@ -658,6 +666,7 @@ def _evaluate_for_display(
         precision=precision,
         angle_unit=angle_unit,
         max_operations=max_operations,
+        unit_prefixes=unit_prefixes,
     )
 
 
@@ -786,12 +795,17 @@ def _preview_result(
 
     preview_session = deepcopy(session)
     try:
-        return preview_session.evaluate(  # type: ignore[return-value]
+        result = preview_session.evaluate(
             expression, raw=raw, max_operations=max_operations
         )
     except ValueError:
         # Incomplete and invalid prefixes are normal while the user is typing.
         return None
+    # Display functions and solved equations return text, which has no
+    # numeric preview representation.
+    if isinstance(result, str):
+        return None
+    return result
 
 
 def _is_tty(stream: TextIO) -> bool:
@@ -1047,14 +1061,19 @@ def _main(
     # Single-expression mode: output one value/record and do not print a banner.
     if args.expression is not None:
         single_session = CalculatorSession(
-            number_style, precision=precision, angle_unit=angle_unit
+            number_style,
+            precision=precision,
+            angle_unit=angle_unit,
+            unit_prefixes=args.unit_prefixes,
         )
         symbolic_assignment: str | None = None
         try:
             _validate_single_expression(args.expression)
             result: Any
             if args.cas:
-                cas_session = SymbolicSession(number_style)
+                cas_session = SymbolicSession(
+                    number_style, unit_prefixes=args.unit_prefixes
+                )
                 result = cas_session.evaluate(
                     args.expression,
                     max_operations=MAX_CAS_OPERATIONS
@@ -1104,6 +1123,7 @@ def _main(
                     point=point,
                     order=order,
                     max_operations=max_operations,
+                    unit_prefixes=args.unit_prefixes,
                 )
             elif args.convert is not None:
                 value = _evaluate_for_display(
@@ -1113,6 +1133,7 @@ def _main(
                     precision=max(DECIMAL_CONTEXT.prec, precision or 0),
                     angle_unit=angle_unit,
                     max_operations=max_operations,
+                    unit_prefixes=args.unit_prefixes,
                 )
                 result = convert_units(value, *args.convert, precision=precision)
             else:
@@ -1196,6 +1217,7 @@ def _main(
                     max_operations=max_operations,
                     cas=args.cas,
                     latex=args.latex,
+                    unit_prefixes=args.unit_prefixes,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -1211,6 +1233,7 @@ def _main(
                     max_operations=max_operations,
                     cas=args.cas,
                     latex=args.latex,
+                    unit_prefixes=args.unit_prefixes,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -1291,10 +1314,13 @@ def _main(
 
     session: CalculatorSession | SymbolicSession
     if args.cas:
-        session = SymbolicSession(number_style)
+        session = SymbolicSession(number_style, unit_prefixes=args.unit_prefixes)
     else:
         session = CalculatorSession(
-            number_style, precision=precision, angle_unit=angle_unit
+            number_style,
+            precision=precision,
+            angle_unit=angle_unit,
+            unit_prefixes=args.unit_prefixes,
         )
     preview_reader = None
     if (

@@ -470,7 +470,7 @@ class TestSourcePositions:
             ("5 3", "missing_operator", 2),
             ("(5 +)", "missing_operand", 3),
             ("5 +", "missing_operand", 2),
-            ("sin()", "missing_operand", 4),
+            ("sin()", "function_arity", 4),
             ("* 5", "invalid_expression", 0),
             ("()", "missing_operand", 1),
         ],

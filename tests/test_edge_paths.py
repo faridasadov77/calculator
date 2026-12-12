@@ -253,7 +253,9 @@ def test_eval_rpn_translates_decimal_operator_signals() -> None:
 
 def test_assignment_invalid_target_and_empty_rhs_are_reported() -> None:
     session = CalculatorSession()
-    assert _error_code(lambda: session.evaluate("1x = 2")) == "unknown_name"
+    # An unparseable assignment target now auto-solves instead: "1x = 2"
+    # becomes solve(1*x - 2 = 0) -> [2].
+    assert session.evaluate("1x = 2") == "[2]"
     assert _error_code(lambda: session.evaluate("name =  ")) == "missing_operand"
 
 

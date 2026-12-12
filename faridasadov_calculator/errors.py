@@ -190,6 +190,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Denklem tek bir '=' içermeli ve iki tarafı da dolu olmalıdır",
         "An equation must contain one '=' with a non-empty expression on each side",
     ),
+    "cas_invalid_function_definition": (
+        "Geçersiz fonksiyon tanımı; 'ad(parametreler) := gövde' biçimini kullanın",
+        "Invalid function definition; use the form 'name(parameters) := body'",
+    ),
     "cas_invalid_matrix": (
         "Matris satırları boş hücre içeremez",
         "Matrix rows cannot contain empty cells",

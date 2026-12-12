@@ -163,7 +163,7 @@ def test_english_error_ambiguous_number() -> None:
         "Ambiguous number: '1,000' — 1000 with a thousands separator, "
         "1.000 with a decimal separator. Choose the decimal separator explicitly "
         "(Python API: style='point' or 'comma'; CLI: --number-style point or "
-        "comma); thousands separators are unsupported."
+        "comma); thousands separators are unsupported in auto mode."
     )
 
 

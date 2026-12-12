@@ -14,6 +14,7 @@ from .number import (
     _normalize_number_text,
     check_literal_style,
     coerce_style,
+    normalize_grouped_mantissa,
     parse_number,
     validate_precision,
 )
@@ -162,6 +163,7 @@ def tokenize(
     _check_length(expr)
     style = coerce_style(style)
     precision = validate_precision(precision)
+    grouped = style in (NumberStyle.GROUPED_POINT, NumberStyle.GROUPED_COMMA)
     source = _normalize_number_text(expr)
     tokens: list[Token] = []
     function_call_parens: list[bool] = []
@@ -244,6 +246,7 @@ def tokenize(
         elif (
             ch == ","
             and style != NumberStyle.DECIMAL_COMMA
+            and not grouped
             and not (
                 style == NumberStyle.AUTO
                 and i > 0
@@ -255,7 +258,7 @@ def tokenize(
             and function_call_parens[-1]
         ) or (
             ch == ";"
-            and style == NumberStyle.DECIMAL_COMMA
+            and (style == NumberStyle.DECIMAL_COMMA or grouped)
             and function_call_parens
             and function_call_parens[-1]
         ):
@@ -287,7 +290,12 @@ def tokenize(
             j = i
             mantissa_chars: list[str] = []
             while j < len(source):
-                if "0" <= source[j] <= "9" or source[j] == ".":
+                if grouped and ("0" <= source[j] <= "9" or source[j] in ".,_"):
+                    mantissa_chars.append(source[j])
+                    j += 1
+                elif grouped:
+                    break
+                elif "0" <= source[j] <= "9" or source[j] == ".":
                     mantissa_chars.append(source[j])
                     j += 1
                 elif (
@@ -359,8 +367,13 @@ def tokenize(
                     j = k
             num_str = mantissa + source[exponent_start:j]
             try:
-                check_literal_style(mantissa, num_str, style)
-                number = parse_number(num_str.replace(",", "."), precision=precision)
+                if grouped:
+                    normalized = normalize_grouped_mantissa(mantissa, num_str, style)
+                    normalized += source[exponent_start:j]
+                else:
+                    check_literal_style(mantissa, num_str, style)
+                    normalized = num_str.replace(",", ".")
+                number = parse_number(normalized, precision=precision)
             except CalculatorError as error:
                 # Quote the literal as typed (with its comma) and keep
                 # AmbiguousNumberError catchable by callers.

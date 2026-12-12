@@ -257,7 +257,7 @@ and the degree sign `°` converts degrees to radians (`90°` is `π/2`).
 styles; in `auto`, put whitespace after a numeric comma separator when both
 sides are digits (for example, `max(1, 2)`) so it cannot be mistaken for a
 decimal literal. Use semicolons as function argument separators with
-`--number-style comma`, where commas remain decimal separators.
+`--number-style comma` and both grouped styles, where commas are part of numbers.
 
 Statistics functions take two or more arguments. `mean` is the arithmetic
 mean, and `median` is the middle value (or the mean of the two middle
@@ -485,15 +485,16 @@ with one to three nonzero-leading digits, a separator, and exactly three digits.
 
 In a fixed style, the other separator is always rejected, even when the
 literal is not ambiguous: `2,5` is an error in `point`, and `2.5` is an
-error in `comma`. Thousands separators are never supported; write `1000000`,
-not `1,000,000`. For example, start the CLI in comma mode with:
+error in `comma`. These three existing styles do not support grouping; write
+`1000000`, not `1,000,000`. For example, start the CLI in comma mode with:
 
 ```console
 $ calculator --number-style comma
 ```
 
 To set a persistent CLI default without changing every command, set the
-`CALCULATOR_NUMBER_STYLE` environment variable to `auto`, `point`, or `comma`:
+`CALCULATOR_NUMBER_STYLE` environment variable to `auto`, `point`, `comma`,
+`grouped-point`, or `grouped-comma`:
 
 ```console
 $ export CALCULATOR_NUMBER_STYLE=point
@@ -510,6 +511,37 @@ Literals outside the group-of-three pattern, such as `0.125`, `0,125`,
 `0.000`, `2,5`, `1234.5`, and `0,5000`, are accepted in `auto`. In a fixed
 style they are accepted only if they use that style's decimal separator.
 
+### Explicit thousands grouping
+
+Use `grouped-point` for `1,234,567.89` or `grouped-comma` for
+`1.234.567,89`. These are opt-in input styles: the existing defaults and
+`point`, `comma`, and `auto` interpretations do not change. Grouping is
+optional, but when used the first group must have one to three digits and
+start with a nonzero digit; every following group must contain exactly three
+digits. For example, `12,34` is rejected in `grouped-point`, not guessed.
+The same rule applies to dot grouping in `grouped-comma`. Spaces inside a
+number are not grouping characters. Underscores may be used in ungrouped
+numbers and fractions, but cannot be mixed with grouping in the integer part.
+Scientific notation and Unicode decimal digits are supported.
+
+In **both** grouped styles, use semicolons between function arguments and
+between cells of a CAS matrix, e.g. `max(1,000; 2)` in `grouped-point` and
+`det(((1.000; 2),(3; 4)))` in `grouped-comma`. This prevents commas from
+silently changing a function's arguments. Matrix rows remain comma-separated;
+parameter names in a function *definition* also remain comma-separated (for
+example, `f(a,b) := a+b`, then `f(1;2)`).
+Output formatting is unchanged: it uses a decimal point and does not add
+grouping, so it is not necessarily valid input in `grouped-comma`. JSON output
+remains machine-readable. The standalone `parse_number` API remains a dot-decimal
+literal parser; use `evaluate_expression` to select a number style.
+
+```console
+$ calculator --number-style grouped-comma -e "1.234,50 + 2"
+Sonuç: 1236.5
+$ calculator --number-style grouped-point -e "max(1,000; 2)"
+Sonuç: 1000
+```
+
 The Python API takes the same choice:
 
 ```python
@@ -520,6 +552,7 @@ evaluate_expression("1.000")  # 1.0
 evaluate_expression("1.000", "auto")  # raises AmbiguousNumberError (a ValueError)
 evaluate_expression("12.345", NumberStyle.DECIMAL_POINT)  # 12.345
 evaluate_expression("1,000", NumberStyle.DECIMAL_COMMA)  # 1.0
+evaluate_expression("1.234,50", NumberStyle.GROUPED_COMMA)  # 1234.5
 ```
 
 `AmbiguousNumberError` subclasses `ValueError`, so existing `except ValueError`
@@ -545,7 +578,7 @@ the user, so the CLI loop catches a single exception family:
 - incorrect function argument counts and invalid variable assignments
 - ambiguous numeric literals such as `1,000`, `1.000` or `1.000e2`
   (`AmbiguousNumberError` in `auto` mode)
-- thousands separators (`1,000,000`), which are never supported
+- thousands separators (`1,000,000`) in the original `auto`, `point`, and `comma` styles, or incorrectly grouped digits in the grouped styles
 - unknown functions or constants and malformed expressions
 
 ## Code organization and public API
@@ -674,6 +707,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_features.py` | extended syntax, functions, localization and display |
 | `tests/test_english.py` | English CLI surface and every error translation |
 | `tests/test_number_style_defaults.py` | default decimal point and explicit number styles |
+| `tests/test_grouped_numbers.py` | opt-in grouping, function and matrix separators, API and CLI compatibility |
 | `tests/test_fuzz.py` | deterministic fuzzing across all number styles |
 | `tests/test_review_fixes.py` | embeddable CLI, entry point, and display-result validation |
 | `tests/test_hardening.py` | underflow/trig guards, `to_rpn` hardening, carets, stderr, `ans` |

@@ -236,11 +236,13 @@ def test_eval_rpn_translates_decimal_function_signals() -> None:
             assert _error_code(lambda: eval_rpn([1.0, "sin"])) == expected_code
 
 
-def test_eval_rpn_translates_decimal_operator_signals() -> None:
+def test_eval_rpn_translates_operator_arithmetic_errors() -> None:
     cases: tuple[tuple[Type[BaseException], str], ...] = (
         (DecimalOverflow, "overflow"),
+        (OverflowError, "overflow"),
         (DecimalUnderflow, "underflow"),
         (DecimalDivisionByZero, "division_zero"),
+        (ZeroDivisionError, "division_zero"),
         (InvalidOperation, "domain"),
     )
     for exception_type, expected_code in cases:

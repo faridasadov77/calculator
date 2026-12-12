@@ -207,6 +207,36 @@ def test_matrix_literals_and_matrix_functions_are_exact() -> None:
     assert caught.value.code == "cas_matrix_shape"
 
 
+def test_matrix_cells_and_outer_operations_share_one_budget() -> None:
+    expression = "((1+2,3+4),(5+6,7+8))"
+    for source, limit in (
+        (expression, 1),
+        (expression, 3),
+        (f"det({expression})", 4),
+        (f"{expression} + {expression}", 8),
+    ):
+        with pytest.raises(CalculatorError) as error:
+            parse_symbolic(source, max_operations=limit)
+        assert error.value.code == "resource_limit"
+        assert error.value.details == {"limit": limit}
+
+    expected = sympy.ImmutableMatrix([[3, 7], [11, 15]])
+    assert parse_symbolic(expression, max_operations=4) == expected
+    assert parse_symbolic("((3,7),(11,15))", max_operations=0) == expected
+    assert parse_symbolic(f"det({expression})", max_operations=5) == -32
+    assert (
+        parse_symbolic(f"{expression} + {expression}", max_operations=9) == 2 * expected
+    )
+
+
+def test_nested_matrix_cell_is_charged_exactly_once() -> None:
+    source = "trace(((det(((1+2,0),(0,1))),0),(0,5)))"
+    with pytest.raises(CalculatorError) as error:
+        parse_symbolic(source, max_operations=2)
+    assert error.value.code == "resource_limit"
+    assert parse_symbolic(source, max_operations=3) == 8
+
+
 def test_symbolic_session_assignments_ans_and_failed_line_isolation() -> None:
     session = SymbolicSession()
     assert session.evaluate("third = 1/3") == sympy.Rational(1, 3)
@@ -456,7 +486,10 @@ def test_rpn_evaluator_errors_and_function_guards() -> None:
         tokens: list[Any], *, max_operations: int = 512, names: Any = None
     ) -> Any:
         return cas_module._evaluate_rpn(
-            tokens, names=names, assumptions=None, max_operations=max_operations
+            tokens,
+            names=names,
+            assumptions=None,
+            budget=cas_module._OperationBudget(max_operations),
         )
 
     invalid_rpn = (

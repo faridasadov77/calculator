@@ -274,41 +274,31 @@ def tokenize(
                     allowed = "0123456789abcdefABCDEF"
                 else:
                     allowed = "01234567"
-                if source[i + 2] in allowed:
-                    j = i + 2
-                    while j < len(source) and (
-                        source[j] in allowed or source[j] == "_"
-                    ):
-                        j += 1
-                    literal = source[i:j]
-                    # The literal format has been validated by the regex and
-                    # character checks above, so parse_number should not fail.
-                    number = parse_number(literal, precision=precision)
+                # Scan the whole candidate, including malformed separators, so
+                # parse_number validates it as one literal at its source offset.
+                j = i + 2
+                while j < len(source) and (source[j] in allowed or source[j] == "_"):
+                    j += 1
+                if j > i + 2:
+                    try:
+                        number = parse_number(source[i:j], precision=precision)
+                    except CalculatorError as error:
+                        raise _relocate(error, i, literal=expr[i:j]) from None
                     tokens.append(Token(TokenType.NUMBER, number, position=i))
                     i = j
                     continue
             j = i
             mantissa_chars: list[str] = []
             while j < len(source):
-                if grouped and ("0" <= source[j] <= "9" or source[j] in ".,_"):
+                if (
+                    "0" <= source[j] <= "9"
+                    or source[j] in "._"
+                    or (grouped and source[j] == ",")
+                ):
                     mantissa_chars.append(source[j])
                     j += 1
                 elif grouped:
                     break
-                elif "0" <= source[j] <= "9" or source[j] == ".":
-                    mantissa_chars.append(source[j])
-                    j += 1
-                elif (
-                    source[j] == "_"
-                    and mantissa_chars
-                    and ("0" <= mantissa_chars[-1] <= "9" or mantissa_chars[-1] == ".")
-                ):
-                    # Underscore digit separator: only between digits.
-                    if j + 1 < len(source) and "0" <= source[j + 1] <= "9":
-                        mantissa_chars.append("_")
-                        j += 1
-                    else:
-                        break
                 elif (
                     style == NumberStyle.DECIMAL_COMMA
                     and mantissa_chars
@@ -352,14 +342,14 @@ def tokenize(
                 else:
                     break
             mantissa = "".join(mantissa_chars)
-            # Optional exponent (1e5, 2.5E-3). Only consumed when digits follow,
-            # so "2 * e" and "2e" keep treating 'e' as Euler's constant.
+            # Consume a candidate exponent (including misplaced underscores),
+            # but leave a bare 'e' in "2e" as Euler's constant.
             exponent_start = j
             if j < len(source) and source[j] in "eE":
                 k = j + 1
                 if k < len(source) and source[k] in "+-":
                     k += 1
-                if k < len(source) and "0" <= source[k] <= "9":
+                if k < len(source) and ("0" <= source[k] <= "9" or source[k] == "_"):
                     while k < len(source) and (
                         "0" <= source[k] <= "9" or source[k] == "_"
                     ):

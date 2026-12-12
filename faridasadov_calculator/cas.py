@@ -11,6 +11,7 @@ import importlib
 import math
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from types import MappingProxyType
@@ -525,11 +526,8 @@ def _replace_matrix_literals(
     style: NumberStyle,
     *,
     names: Mapping[str, Any] | None,
-    assumptions: Mapping[str, Mapping[str, bool]] | None,
-    max_operations: int,
-    unit_prefixes: bool = False,
+    parse_cell: Callable[[str], Any],
 ) -> tuple[str, dict[str, Any]]:
-    normalized_style = coerce_style(style)
     candidates: list[tuple[int, int, list[list[str]]]] = []
     opening: list[int] = []
     for end, character in enumerate(expression):
@@ -537,29 +535,20 @@ def _replace_matrix_literals(
             opening.append(end)
         elif character == ")" and opening:
             start = opening.pop()
-            rows = _matrix_rows(expression[start : end + 1], normalized_style)
+            rows = _matrix_rows(expression[start : end + 1], style)
             if rows is not None:
+                # A nested literal is parsed with its containing cell. Don't
+                # evaluate it here as well or charge its operations twice.
+                while candidates and candidates[-1][0] > start:
+                    candidates.pop()
                 candidates.append((start, end + 1, rows))
 
     prepared = expression
     matrices: dict[str, Any] = {}
     normalized_names = _normalise_names(names)
     sympy = _sympy()
-    for start, end, rows in sorted(candidates, key=lambda item: item[0], reverse=True):
-        values = [
-            [
-                parse_symbolic(
-                    cell,
-                    normalized_style,
-                    names=names,
-                    assumptions=assumptions,
-                    max_operations=max_operations,
-                    unit_prefixes=unit_prefixes,
-                )
-                for cell in row
-            ]
-            for row in rows
-        ]
+    for start, end, rows in reversed(candidates):
+        values = [[parse_cell(cell) for cell in row] for row in rows]
         matrix = sympy.ImmutableMatrix(values)
         index = 0
         placeholder = f"casmatrix_{index}"
@@ -847,7 +836,20 @@ def _validate_arity(name: str, arity: int) -> None:
         raise CalculatorError("cas_function_arguments", function=name)
 
 
-def _operation_count(token: str) -> bool:
+@dataclass(slots=True)
+class _OperationBudget:
+    """One counter for an expression, including every matrix cell."""
+
+    limit: int
+    used: int = 0
+
+    def consume(self) -> None:
+        if self.used >= self.limit:
+            raise CalculatorError("resource_limit", limit=self.limit)
+        self.used += 1
+
+
+def _is_operation(token: str) -> bool:
     return (
         token in {"u+", "u-", "percent", "degree", "+", "-", "*", "*u", "/", "%", "**"}
         or "#" in token
@@ -878,7 +880,7 @@ def _evaluate_rpn(
     *,
     names: Mapping[str, Any] | None,
     assumptions: Mapping[str, Mapping[str, bool]] | None,
-    max_operations: int,
+    budget: _OperationBudget,
     unit_prefixes: bool = False,
 ) -> Any:
     sympy = _sympy()
@@ -888,7 +890,6 @@ def _evaluate_rpn(
     functions = _function_registry(sympy)
     symbols: dict[str, Any] = {}
     stack: list[Any] = []
-    operations = 0
 
     for token in rpn:
         if isinstance(token, Decimal):
@@ -896,10 +897,8 @@ def _evaluate_rpn(
             continue
         if not isinstance(token, str):
             raise CalculatorError("invalid_expression")
-        if _operation_count(token):
-            operations += 1
-            if operations > max_operations:
-                raise CalculatorError("resource_limit", limit=max_operations)
+        if _is_operation(token):
+            budget.consume()
         if token in {"u+", "u-", "percent", "degree"}:
             if not stack:
                 raise CalculatorError("invalid_expression")
@@ -1020,34 +1019,40 @@ def parse_symbolic(
     Unknown identifiers become symbols; decimal literals become exact
     rationals. Only the allow-listed SymPy functions listed in the docs can be
     called. Python source, attribute access, keywords, imports, and statements
-    are not accepted. ``max_operations`` bounds arithmetic/function work.
+    are not accepted. ``max_operations`` bounds arithmetic and function calls
+    across the entire expression, including all matrix cells.
     ``unit_prefixes=True`` resolves the engineering prefixes ``k``, ``M``,
     ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` to numeric constants.
     """
     if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
     _validate_operation_limit(max_operations)
-    limit = MAX_CAS_OPERATIONS if max_operations is None else max_operations
-    prepared, matrices = _replace_matrix_literals(
-        expression,
-        coerce_style(style),
-        names=names,
-        assumptions=assumptions,
-        max_operations=limit,
-        unit_prefixes=unit_prefixes,
+    budget = _OperationBudget(
+        MAX_CAS_OPERATIONS if max_operations is None else max_operations
     )
-    combined_names = dict(names or {})
-    combined_names.update(matrices)
-    rpn = _cas_tokens(
-        prepared, style, names=combined_names, unit_prefixes=unit_prefixes
-    )
-    return _evaluate_rpn(
-        rpn,
-        names=combined_names,
-        assumptions=assumptions,
-        max_operations=limit,
-        unit_prefixes=unit_prefixes,
-    )
+    normalized_style = coerce_style(style)
+
+    def parse_part(source: str) -> Any:
+        prepared, matrices = _replace_matrix_literals(
+            source, normalized_style, names=names, parse_cell=parse_part
+        )
+        combined_names = dict(names or {})
+        combined_names.update(matrices)
+        rpn = _cas_tokens(
+            prepared,
+            normalized_style,
+            names=combined_names,
+            unit_prefixes=unit_prefixes,
+        )
+        return _evaluate_rpn(
+            rpn,
+            names=combined_names,
+            assumptions=assumptions,
+            budget=budget,
+            unit_prefixes=unit_prefixes,
+        )
+
+    return parse_part(expression)
 
 
 def _split_equation(expression: str) -> tuple[str, str] | None:

@@ -78,6 +78,14 @@ def test_negated_function_calls_reach_the_evaluator(value: str) -> None:
     assert result.stdout.startswith("Result: -")
 
 
+def test_oversized_shift_exits_without_a_traceback() -> None:
+    result = _run_cli("--language", "en", "-e", "1 << 1024")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "Error: Numeric value or result is too large (overflow)\n"
+    assert "Traceback" not in result.stderr
+
+
 # ---------------------------------------------------------------------------
 # Narrow / unusual stdout encodings
 # ---------------------------------------------------------------------------

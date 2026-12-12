@@ -7,9 +7,6 @@ from decimal import (
     localcontext,
 )
 from decimal import (
-    DivisionByZero as DecimalDivisionByZero,
-)
-from decimal import (
     Overflow as DecimalOverflow,
 )
 from decimal import (
@@ -269,6 +266,14 @@ def eval_rpn(
                 angle_unit=angle_unit,
                 max_operations=max_operations,
             )
+    except (DecimalOverflow, OverflowError):
+        raise CalculatorError("overflow") from None
+    except DecimalUnderflow:
+        raise CalculatorError("underflow") from None
+    except ZeroDivisionError:  # Also covers decimal.DivisionByZero.
+        raise CalculatorError("division_zero") from None
+    except InvalidOperation:
+        raise CalculatorError("domain") from None
     finally:
         _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
 
@@ -280,7 +285,10 @@ class _Percentage:
     value: float | Decimal
 
 
-def _unpack(value: float | Decimal | str | _Percentage) -> float | Decimal | str:
+def _numeric_operand(value: float | Decimal | str | _Percentage) -> float | Decimal:
+    """Display strings can be final results, but not operands."""
+    if isinstance(value, str):
+        raise CalculatorError("integer_expected")
     return value.value if isinstance(value, _Percentage) else value
 
 
@@ -310,17 +318,14 @@ def _eval_rpn(
             if not stack:
                 raise CalculatorError("invalid_expression")
             operand = stack.pop()
-            a = _unpack(operand)
+            a = _numeric_operand(operand)
             if token == "percent":
-                try:
-                    stack.append(_Percentage(_divide(a, 100.0)))  # type: ignore[arg-type]
-                except DecimalUnderflow:
-                    raise CalculatorError("underflow") from None
+                stack.append(_Percentage(_divide(a, 100.0)))
                 continue
             if token == "degree":
                 # The degree sign converts to radians: value * (pi / 180).
                 factor = _divide(_constant_value("pi", precision), 180.0)
-                degrees_value = _multiply(a, factor)  # type: ignore[arg-type]
+                degrees_value = _multiply(a, factor)
                 stack.append(
                     _Percentage(degrees_value)
                     if isinstance(operand, _Percentage)
@@ -339,11 +344,11 @@ def _eval_rpn(
             unary_value = (
                 a.copy_negate()
                 if token == "u-" and isinstance(a, Decimal)
-                else -a  # type: ignore[operator]
+                else -a
                 if token == "u-"
                 else a
             )
-            checked = _checked(unary_value)  # type: ignore[arg-type]
+            checked = _checked(unary_value)
             stack.append(
                 _Percentage(checked) if isinstance(operand, _Percentage) else checked
             )
@@ -363,7 +368,7 @@ def _eval_rpn(
             _check_function_arity(name, arity, None)
             if len(stack) < arity:
                 raise CalculatorError("invalid_expression")
-            arguments = [_unpack(value) for value in stack[-arity:]]
+            arguments = [_numeric_operand(value) for value in stack[-arity:]]
             del stack[-arity:]
             try:
                 stack.append(
@@ -374,16 +379,6 @@ def _eval_rpn(
                         display_roots=display_roots,
                     )
                 )
-            except DecimalOverflow:
-                raise CalculatorError("overflow") from None
-            except DecimalUnderflow:
-                raise CalculatorError("underflow") from None
-            except DecimalDivisionByZero:
-                raise CalculatorError("division_zero") from None
-            except InvalidOperation:
-                raise CalculatorError("domain") from None
-            except OverflowError:
-                raise CalculatorError("overflow") from None
             except CalculatorError:
                 raise
             except ValueError:
@@ -392,26 +387,14 @@ def _eval_rpn(
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
             right = stack.pop()
-            left_raw = stack.pop()
-            a = _unpack(left_raw)
-            b = _unpack(right)
-            if isinstance(a, str) or isinstance(b, str):
-                raise CalculatorError("integer_expected")
-            try:
-                if token in ("+", "-") and isinstance(right, _Percentage):
-                    b = _multiply(a, b)
-                # "*u" only exists to group implicit unit products tighter in
-                # RPN; at evaluation time it is ordinary multiplication.
-                operation = OPERATORS["*" if token == "*u" else token]
-                stack.append(operation(a, b))
-            except DecimalOverflow:
-                raise CalculatorError("overflow") from None
-            except DecimalUnderflow:
-                raise CalculatorError("underflow") from None
-            except DecimalDivisionByZero:
-                raise CalculatorError("division_zero") from None
-            except InvalidOperation:
-                raise CalculatorError("domain") from None
+            a = _numeric_operand(stack.pop())
+            b = _numeric_operand(right)
+            if token in ("+", "-") and isinstance(right, _Percentage):
+                b = _multiply(a, b)
+            # "*u" only exists to group implicit unit products tighter in
+            # RPN; at evaluation time it is ordinary multiplication.
+            operation = OPERATORS["*" if token == "*u" else token]
+            stack.append(operation(a, b))
         else:
             raise CalculatorError("invalid_expression")
 
@@ -420,9 +403,9 @@ def _eval_rpn(
 
     # Match parse_number() and display formatting: signed zero is normalized
     # at the public evaluation boundary so equivalent zero inputs agree.
-    result = _unpack(stack[0])
-    if isinstance(result, str):
-        return result
+    if isinstance(stack[0], str):
+        return stack[0]
+    result = _numeric_operand(stack[0])
     if isinstance(result, Decimal) and result.is_zero():
         return Decimal("0")
     if isinstance(result, float) and result == 0:
@@ -663,9 +646,10 @@ class CalculatorSession:
     variable and ``ans`` unchanged. Sessions are independent and never create
     process-global calculator state.
 
-    ``bit_width`` (default 32) controls the bit width used by display functions
-    like ``to_binary`` and ``to_hex``. When a result exceeds the configured
-    bit width, ``bit_overflow`` is set to True as a visual warning.
+    ``bit_width`` (1–64, default 32) only controls the ``bit_overflow`` warning.
+    The flag is true when the integer part of a numeric result is outside the
+    signed range for that width. The setting does not affect arithmetic or the
+    strings returned by display functions such as ``to_binary`` and ``to_hex``.
 
     ``unit_prefixes=True`` enables the engineering prefixes ``k``, ``M``,
     ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` for expressions in this
@@ -695,11 +679,11 @@ class CalculatorSession:
 
     @property
     def bit_width(self) -> int:
-        """Current bit width for display and overflow checking."""
+        """Signed bit width used for the ``bit_overflow`` warning only."""
         return self._bit_width
 
     def set_bit_width(self, width: int) -> None:
-        """Set the bit width (1-64) for display functions and overflow warnings."""
+        """Set the signed bit width (1–64) for subsequent overflow warnings."""
         if (
             not isinstance(width, int)
             or isinstance(width, bool)
@@ -864,9 +848,7 @@ class CalculatorSession:
         """
         if isinstance(result, str):
             return
-        n = int(result) if isinstance(result, Decimal) else int(result)
-        # Signed range: -(2^(width-1)) to 2^(width-1) - 1
-        max_positive = (1 << (self._bit_width - 1)) - 1
-        min_negative = -(1 << (self._bit_width - 1))
-        if n > max_positive or n < min_negative:
-            self.bit_overflow = True
+        # Preserve truncation toward zero for fractional results without
+        # expanding a compact Decimal such as 1e999999999 into a Python int.
+        bound = 1 << (self._bit_width - 1)
+        self.bit_overflow = not -bound - 1 < result < bound

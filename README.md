@@ -183,8 +183,9 @@ precision, not a fixed-point currency/rounding policy.
 
 Use `--max-operations N` to cap the arithmetic operators and function calls in
 each expression. It is available with `-e`, file or stdin batch input, JSON
-stdin, and interactive input; the default is unlimited. A literal can be
-allowed with a zero budget, while any operation or function call exceeds it:
+stdin, and interactive input. The default is unlimited for numeric evaluation
+and 512 operations for the CAS. A zero budget allows a literal but rejects
+any operation or function call:
 
 ```console
 $ calculator --language en --max-operations 2 -e "1 + 2 * 3"
@@ -229,7 +230,9 @@ Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 | Unicode multiplication dots `⋅`, `∙`, `•` | `2⋅3 + 4∙5 + 1•6` | `32` |
 | Size abbreviations `KB`…`TB` (binary powers of 2) | `4MB - 32KB` | `4161536` |
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
+| Floor division `//` | `5.1 // 2.9` | `1` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
+| Bitwise shifts and integer literals | `0b1_010 << 2` | `40` |
 | Percentage (increase by 10%) | `200 + 10%` | `220` |
 | Implicit multiplication | `2(3 + 4)` | `14` |
 | Functions: `sqrt`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `ln`, `exp`, `abs`, `floor`, `ceil`, `round`, `trunc`, `factorial`, `min`, `max`, `hypot`, `mean`, `median`, `stdev`, `variance`, `ncr`, `npr` | `sqrt(25) + log(100)` | `7` |
@@ -285,6 +288,17 @@ pi radians (`|x| >= 2**54`), where even the quadrant is unknowable
 range reduction instead, and also rejects inputs whose size would exceed its
 configured guard-digit budget. `cbrt` takes the real cube root, so `cbrt(-8)` is
 `-2`.
+
+`//` floors the quotient, including for fractional operands: `5 // 0.5` is
+`10`, and `-5.1 // 2.9` is `-2`. Float mode uses Python's `//` on the actual
+binary64 values; Decimal mode rounds toward negative infinity, not zero.
+
+Bitwise operators (`&`, `|`, `~`, `<<`, `>>`), `xor`, bit counts and base
+conversions require integers. Operand and result magnitudes are limited to
+the largest finite binary64 value, even in Decimal mode. Shift counts must be
+0–1023 and widths for `to_signed` and `twos_complement` must be 1–1024.
+Exceeding these upper bounds reports `overflow`, independently of the
+operation budget.
 
 ### Percent and remainder
 
@@ -414,8 +428,9 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   matrix functions (`det`, `trace`, `inv`, `rank`, `eigenvals`, and others) are
   allowlisted. In decimal-comma mode, use semicolons between cells within each
   row, such as `((1,5;2,5),(3,5;4,5))`. Expressions are limited to 4096
-  characters, 512 operations, 64 symbols, a 32×32 matrix, and bounded symbolic
-  result size/expansion to keep calculations predictable.
+  characters, 512 operations by default, 64 symbols, a 32×32 matrix, and
+  bounded symbolic result size/expansion. Matrix cells and the surrounding
+  expression share one operation budget.
 
 - **Legacy polynomial helper:** `simplify_polynomial()` remains available for
   callers that need the original dependency-light `x`-polynomial API. It is
@@ -470,6 +485,11 @@ means one. In `comma` mode, whitespace immediately around a decimal comma is
 ignored when digits bracket it: `2 , 5`, `2, 5`, and `2 ,5` all mean `2,5`.
 Thousands separators are not supported in either style; write `1000` for one
 thousand. The other separator is rejected rather than guessed.
+
+A single underscore may separate digits, including within a fraction,
+exponent or prefixed integer (`1_000.2_5`, `1e1_0`, `0b1111_0000`, `0xFF_FF`,
+`0o7_7`). Leading, repeated and trailing underscores are invalid, as are
+underscores next to a decimal separator, exponent marker, sign or base prefix.
 
 The optional `auto` mode accepts either decimal separator, but rejects literals
 that could also be read as a thousands group, such as `1.000`, `1,000`,
@@ -626,6 +646,12 @@ session.evaluate("100 * rate")  # 20.0
 session.ans  # 20.0
 ```
 
+`CalculatorSession(bit_width=32)` and `session.set_bit_width(width)` select
+only the signed range (1–64 bits) used for the `session.bit_overflow` warning.
+The flag checks the integer part of a numeric result. It does not change the
+result, and `to_binary`, `to_hex` and `to_octal` never pad or truncate their
+output to the session width.
+
 `evaluate_expression(..., precision=50)` switches the full evaluation to
 Decimal arithmetic at the requested 2–1000 significant digits. The same
 keyword is available on the tokenizer, RPN converter, display evaluators and
@@ -650,9 +676,10 @@ $ .venv/bin/python -m ruff check .
 $ .venv/bin/python -m ruff format --check .
 ```
 
-Tool configuration lives in `pyproject.toml`. CI runs the tests, type check, lint,
-and formatting check on Python 3.10 through 3.15, and requires 100%
-combined statement and branch coverage.
+Tool configuration lives in `pyproject.toml`. CI installs `.[test]` on the
+compatibility matrix (Python 3.10 through 3.15 across Linux, macOS and
+Windows) and requires 100% combined statement and branch coverage. A separate
+Linux job runs mypy, lint and formatting checks once.
 
 ### Mutation testing
 

@@ -55,13 +55,13 @@ jobs:
       - name: Verify installed wheel in isolation
         if: matrix.python-version == '3.11' && matrix.os == 'ubuntu-latest'
         run: |
-          python -m pip wheel . --no-deps --wheel-dir "$RUNNER_TEMP/wheels"
+          python -m pip wheel . --wheel-dir "$RUNNER_TEMP/wheels"
           python - "$RUNNER_TEMP/wheels" <<'PY'
           from pathlib import Path
           import sys
           import zipfile
 
-          wheel = next(Path(sys.argv[1]).glob("*.whl"))
+          wheel = next(Path(sys.argv[1]).glob("faridasadov_expression_calculator-*.whl"))
           with zipfile.ZipFile(wheel) as archive:
               assert "faridasadov_calculator/py.typed" in archive.namelist()
           PY

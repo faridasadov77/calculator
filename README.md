@@ -28,7 +28,11 @@ Hesap Makinesi
 Sonuç: 14
 ```
 
-`q` or `quit` quits (case-insensitive). Pressing Enter on an empty line simply returns to the prompt.
+`q` or `quit` quits (case-insensitive). Pressing Enter on an empty line simply
+returns to the prompt. In a terminal, a live result preview appears beneath the
+prompt whenever the current text forms a valid expression. Incomplete or invalid
+input has no preview; previews do not commit assignments or change `ans` until
+you press Enter. Piped/batch input and JSON output are unchanged.
 
 ### Non-interactive usage
 
@@ -550,6 +554,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
+| `tests/test_cli_preview.py` | live preview results and session-state isolation |
 | `tests/test_strict_syntax.py` | syntax validation and error messages |
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |

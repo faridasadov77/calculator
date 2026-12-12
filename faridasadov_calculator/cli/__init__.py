@@ -9,9 +9,11 @@ import os
 import re
 import sys
 import unicodedata
+from contextvars import ContextVar
+from copy import deepcopy
 from decimal import Decimal
 from functools import partial
-from typing import Any, Mapping, NoReturn, Sequence, TextIO
+from typing import Any, Callable, Mapping, NoReturn, Sequence, TextIO
 
 from .._version import __version__
 from ..complex_numbers import evaluate_complex
@@ -44,6 +46,9 @@ _STYLE_LABELS = {
 _FUNCTION_LIST = ", ".join(FUNCTIONS)
 _CONSTANT_LIST = ", ".join(CONSTANTS)
 _CARET_WINDOW = 78
+_LIVE_PREVIEW_READER: ContextVar[Callable[[str], str] | None] = ContextVar(
+    "calculator_live_preview_reader", default=None
+)
 
 
 def _safe_print(*values: object, **kwargs: Any) -> None:
@@ -630,11 +635,90 @@ def _read_bounded_line(source: TextIO) -> str | None:
 
 
 def _read_interactive(prompt: str) -> str:
+    preview_reader = _LIVE_PREVIEW_READER.get()
+    if preview_reader is not None:
+        return preview_reader(prompt)
     print(prompt, end="", flush=True)
     line = _read_bounded_line(sys.stdin)
     if line is None:
         raise EOFError
     return line
+
+
+def _read_interactive_with_preview(
+    prompt: str, preview_reader: Callable[[str], str]
+) -> str:
+    """Use a temporary context so existing ``_read_interactive`` hooks remain valid."""
+    token = _LIVE_PREVIEW_READER.set(preview_reader)
+    try:
+        return _read_interactive(prompt)
+    finally:
+        _LIVE_PREVIEW_READER.reset(token)
+
+
+def _preview_result(
+    expression: str,
+    session: CalculatorSession,
+    *,
+    raw: bool = False,
+    max_operations: int | None = None,
+) -> float | Decimal | None:
+    """Return a live result without committing input to the real session."""
+    if not expression.strip() or len(expression) > MAX_EXPRESSION_LENGTH:
+        return None
+
+    preview_session = deepcopy(session)
+    try:
+        return preview_session.evaluate(
+            expression, raw=raw, max_operations=max_operations
+        )
+    except ValueError:
+        # Incomplete and invalid prefixes are normal while the user is typing.
+        return None
+
+
+def _is_tty(stream: TextIO) -> bool:
+    """Return whether a text stream is attached to a terminal."""
+    try:
+        return stream.isatty()
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _create_preview_reader(
+    session: CalculatorSession,
+    language: str,
+    *,
+    raw: bool,
+    max_operations: int | None,
+) -> Callable[[str], str] | None:
+    """Build one prompt-toolkit reader whose toolbar previews the current buffer."""
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.formatted_text import FormattedText
+    except ImportError:
+        # Keep the standard-library input path usable when running directly
+        # from a checkout without installing the declared runtime dependency.
+        return None
+
+    prompt_session: PromptSession[str] = PromptSession()
+
+    def bottom_toolbar() -> FormattedText:
+        expression = prompt_session.default_buffer.text
+        result = _preview_result(
+            expression, session, raw=raw, max_operations=max_operations
+        )
+        if result is None:
+            return FormattedText([])
+        label = "Preview" if language == "en" else "Önizleme"
+        return FormattedText(
+            [("class:bottom-toolbar", f" {label}: {_format_result(result)} ")]
+        )
+
+    def read(prompt: str) -> str:
+        return prompt_session.prompt(prompt, bottom_toolbar=bottom_toolbar)
+
+    return read
 
 
 from .repl import _run_batch, _run_batch_file  # noqa: E402
@@ -930,7 +1014,7 @@ def _main(
             print("Çıkmak için 'q' veya 'quit' yazın")
 
     def _read_interactive_stream(prompt: str) -> str:
-        print(prompt, end="", flush=True)
+        _safe_print(prompt, end="", flush=True, file=stdout)
         line = _read_bounded_line(stdin)
         if line is None:
             raise EOFError
@@ -945,19 +1029,35 @@ def _main(
     session = CalculatorSession(
         number_style, precision=precision, angle_unit=angle_unit
     )
+    preview_reader = None
+    if (
+        not args.json
+        and stdin is sys.stdin
+        and stdout is sys.stdout
+        and _is_tty(stdin)
+        and _is_tty(stdout)
+    ):
+        preview_reader = _create_preview_reader(
+            session, lang, raw=args.raw, max_operations=max_operations
+        )
+
     while True:
         expr: str | None = None
         try:
             if args.json:
                 expr = _read_json_stream()
             else:
-                expr = (
-                    _read_interactive_stream if custom_streams else _read_interactive
-                )(
+                prompt = (
                     "\nEnter expression (e.g. 5 + 3): "
                     if lang == "en"
                     else "\nİşlem girin (örn: 5 + 3): "
                 )
+                if preview_reader is not None:
+                    expr = _read_interactive_with_preview(prompt, preview_reader)
+                elif custom_streams:
+                    expr = _read_interactive_stream(prompt)
+                else:
+                    expr = _read_interactive(prompt)
             if expr.strip().lower() in {"q", "quit"}:
                 break
             if not expr.strip():

@@ -175,9 +175,27 @@ def test_keyboard_interrupt_exits_without_traceback(mode: str) -> None:
     process.stdin.write(b"1+1\n")
     process.stdin.flush()
     assert process.stdout is not None
+    output = bytearray()
+    interactive_prompt = b"Enter expression (e.g. 5 + 3): "
     with selectors.DefaultSelector() as selector:
         selector.register(process.stdout, selectors.EVENT_READ)
-        assert selector.select(timeout=15), "calculator did not reach its input prompt"
+        while True:
+            if mode == "interactive" and output.count(interactive_prompt) >= 2:
+                break
+            if mode == "batch" and b"Result: 2\n" in output:
+                break
+            assert selector.select(timeout=15), (
+                f"calculator did not reach the input prompt; output was {output!r}"
+            )
+            chunk = os.read(process.stdout.fileno(), 4096)
+            if not chunk:
+                break
+            output.extend(chunk)
+    if mode == "interactive":
+        assert output.count(interactive_prompt) >= 2, output
+        assert b"Result: 2\n" in output
+    else:
+        assert b"Result: 2\n" in output
     process.send_signal(signal.SIGINT)
     _, stderr = process.communicate(timeout=30)
     if mode == "interactive":

@@ -1,0 +1,839 @@
+"""Tests for the safe SymPy-backed symbolic calculator."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import sys
+from decimal import Decimal
+from fractions import Fraction
+from io import StringIO
+from types import SimpleNamespace
+from typing import Any, Callable, cast
+
+import pytest
+import sympy
+from prompt_toolkit.formatted_text import FormattedText
+
+from faridasadov_calculator import (
+    CalculatorError,
+    NumberStyle,
+    SymbolicSession,
+    evaluate_symbolic,
+    format_symbolic_latex,
+    format_symbolic_result,
+    parse_symbolic,
+    symbolic_json_result,
+    symbolic_operation,
+)
+from faridasadov_calculator import cas as cas_module
+from faridasadov_calculator import cli as cli_module
+from faridasadov_calculator.cas import (
+    _CAS_FUNCTION_NAMES,
+    MAX_CAS_EXPRESSION_LENGTH,
+    MAX_CAS_MATRIX_DIMENSION,
+    MAX_CAS_RESULT_LENGTH,
+    _check_result_size,
+    _exact_number,
+    _function_registry,
+    _integer_digit_count,
+    _matrix,
+    _matrix_rows,
+    _normalise_assumptions,
+    _normalise_names,
+    _split_top_level,
+    _symbol,
+    _to_cas_rpn,
+)
+from faridasadov_calculator.cli import run
+from faridasadov_calculator.core import Token, TokenType
+
+
+def _run_cli(*arguments: str, input_text: str = "") -> tuple[int, str, str]:
+    stdout = StringIO()
+    stderr = StringIO()
+    status = run(
+        ["--language", "en", *arguments],
+        stdin=StringIO(input_text),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    return status, stdout.getvalue(), stderr.getvalue()
+
+
+def _assert_code(expression: str, code: str) -> None:
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic(expression)
+    assert caught.value.code == code
+
+
+def test_exact_rational_and_decimal_parsing() -> None:
+    assert parse_symbolic("1/3 + 0.1") == sympy.Rational(13, 30)
+    assert parse_symbolic("50%") == sympy.Rational(1, 2)
+    assert parse_symbolic("5 % 2") == 1
+    assert parse_symbolic("2x_1 + 3α") == 2 * sympy.Symbol("x_1") + 3 * sympy.Symbol(
+        "α"
+    )
+    assert parse_symbolic("rate + 1", names={"rate": Decimal("0.1")}) == sympy.Rational(
+        11, 10
+    )
+    assert parse_symbolic("rate", names={"rate": Fraction(2, 7)}) == sympy.Rational(
+        2, 7
+    )
+
+
+def test_allowlisted_function_registry_is_complete() -> None:
+    registry = _function_registry(sympy)
+    assert not (_CAS_FUNCTION_NAMES - registry.keys())
+    assert parse_symbolic("gamma(3)") == 2
+    assert parse_symbolic("besselj(0, 0)") == 1
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("sin(1, 2)")
+    assert caught.value.code == "cas_function_arguments"
+
+
+def test_parser_never_evaluates_python_or_attribute_access() -> None:
+    for expression in (
+        "__import__(x)",
+        "x.__class__",
+        "open(1).read()",
+        "x = __import__(x)",
+    ):
+        with pytest.raises(CalculatorError):
+            parse_symbolic(expression)
+    # Function-looking unknown names remain ordinary symbols/products; they
+    # are never resolved from Python globals or executed as calls.
+    assert parse_symbolic("open(1)") == sympy.Symbol("open")
+
+
+def test_assumptions_and_public_names_are_validated() -> None:
+    real_x = parse_symbolic("sqrt(x^2)", assumptions={"x": {"real": True}})
+    assert real_x == sympy.Abs(sympy.Symbol("x", real=True))
+    assert parse_symbolic("x + 1", names={"x": 4}) == 5
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("x", assumptions={"x": {"python": True}})
+    assert caught.value.code == "cas_invalid_assumptions"
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("x", names={"sin": 1})
+    assert caught.value.code == "cas_reserved_name"
+
+
+def test_symbolic_operations_cover_algebra_and_calculus() -> None:
+    assert symbolic_operation("sin(x)^2 + cos(x)^2") == 1
+    assert symbolic_operation("(x + 1)^2", "expand") == x_squared_plus_two_x_plus_one()
+    assert symbolic_operation("x^2 - 1", "factor") == (sympy.Symbol("x") - 1) * (
+        sympy.Symbol("x") + 1
+    )
+    x = sympy.Symbol("x")
+    assert symbolic_operation("sin(x)*exp(x)", "differentiate") == (
+        sympy.exp(x) * sympy.sin(x) + sympy.exp(x) * sympy.cos(x)
+    )
+    assert symbolic_operation("x*y^3", "differentiate", variable="y", order=2) == (
+        6 * sympy.Symbol("x") * sympy.Symbol("y")
+    )
+    assert symbolic_operation("x^2", "integrate") == sympy.Symbol("x") ** 3 / 3
+    assert symbolic_operation("x^2 + 2 = 11", "solve") == [-3, 3]
+    assert symbolic_operation("sin(x)/x", "limit") == 1
+    assert str(symbolic_operation("exp(x)", "series", order=5)).endswith("O(x**5)")
+    assert evaluate_symbolic("sqrt(2)") == sympy.sqrt(2)
+
+
+def x_squared_plus_two_x_plus_one() -> sympy.Expr:
+    x = sympy.Symbol("x")
+    return x**2 + 2 * x + 1
+
+
+def test_symbolic_analysis_reports_useful_properties() -> None:
+    analysis = symbolic_operation("x^2", "analyze")
+    x = sympy.Symbol("x")
+    assert analysis["expression"] == x**2
+    assert analysis["derivatives"]["x"] == 2 * x
+    assert analysis["integrals"]["x"] == x**3 / 3
+    assert analysis["solutions"] == [0]
+    assert "series" in analysis
+
+
+def test_matrix_literals_and_matrix_functions_are_exact() -> None:
+    matrix = parse_symbolic("((1,2),(3,4))")
+    assert matrix == sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    assert parse_symbolic("((1,2),(3,4))^2") == sympy.ImmutableMatrix(
+        [[7, 10], [15, 22]]
+    )
+    assert symbolic_operation("det(((1,2),(3,4)))") == -2
+    assert symbolic_operation("trace(((1,2),(3,4)))") == 5
+    assert parse_symbolic("((1,5;2,5),(3,5;4,5))", "comma") == sympy.ImmutableMatrix(
+        [
+            [sympy.Rational(3, 2), sympy.Rational(5, 2)],
+            [sympy.Rational(7, 2), sympy.Rational(9, 2)],
+        ]
+    )
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("((1,2),(3,4,5))")
+    assert caught.value.code == "cas_matrix_shape"
+
+
+def test_symbolic_session_assignments_ans_and_failed_line_isolation() -> None:
+    session = SymbolicSession()
+    assert session.evaluate("third = 1/3") == sympy.Rational(1, 3)
+    assert session.last_assignment == "third"
+    assert session.evaluate("2*third + ans") == 1
+    assert session.ans == 1
+    with pytest.raises(CalculatorError):
+        session.evaluate("third = sqrt(-1) +")
+    assert session.variables["third"] == sympy.Rational(1, 3)
+    assert session.ans == 1
+    session.reset()
+    assert not session.variables
+    assert session.ans is None
+
+
+def test_result_rendering_keeps_exact_text_and_optional_approximation() -> None:
+    rational = sympy.Rational(13, 30)
+    assert format_symbolic_result(rational) == "13/30"
+    assert format_symbolic_result(sympy.I) == "i"
+    assert format_symbolic_result(sympy.sqrt(2)).startswith("sqrt(2) ≈ ")
+    assert "≈" not in format_symbolic_result(sympy.Float("2.5", 30))
+    payload = symbolic_json_result(sympy.pi + sympy.Rational(1, 3))
+    assert payload["result"] == "1/3 + pi"
+    assert payload["approx"]
+    assert format_symbolic_latex(sympy.Symbol("x") ** 2) == "x^{2}"
+
+
+def test_symbolic_resource_limits_apply_before_large_results() -> None:
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("1e21000")
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("2^100000")
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("expand((x+y)^1000)")
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("x + y", max_operations=0)
+    assert caught.value.code == "resource_limit"
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("x" * (MAX_CAS_EXPRESSION_LENGTH + 1))
+    assert caught.value.code == "cas_limit"
+    symbols = [f"q{chr(97 + index // 26)}{chr(97 + index % 26)}" for index in range(65)]
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("+".join(symbols))
+    assert caught.value.code == "cas_limit"
+    assert MAX_CAS_MATRIX_DIMENSION == 32
+    assert MAX_CAS_RESULT_LENGTH == 20_000
+
+
+def test_cli_cas_single_expression_json_latex_and_operation_flags() -> None:
+    status, output, error = _run_cli("--cas", "-e", "1/3 + pi")
+    assert status == 0
+    assert output.startswith("Result: 1/3 + pi ≈ ")
+    assert not error
+
+    status, output, error = _run_cli("--cas", "--json", "-e", "1/3 + pi")
+    record = json.loads(output)
+    assert status == 0 and not error
+    assert record["result"] == "1/3 + pi"
+    assert record["approx"]
+
+    status, output, error = _run_cli("--cas", "--json", "--latex", "-e", "x^2")
+    record = json.loads(output)
+    assert status == 0 and not error
+    assert record["latex"] == "x^{2}"
+
+    status, output, error = _run_cli(
+        "--differentiate", "--wrt", "y", "--order", "2", "-e", "x*y^3"
+    )
+    assert status == 0 and output.strip() == "Result: 6*x*y" and not error
+
+    status, output, error = _run_cli("--limit", "x", "0", "-e", "sin(x)/x")
+    assert status == 0 and output.strip() == "Result: 1" and not error
+
+
+def test_cli_cas_interactive_and_batch_sessions() -> None:
+    status, output, error = _run_cli(
+        "--cas", input_text="third = 1/3\n2*third + ans\nq\n"
+    )
+    assert status == 0 and not error
+    assert "third = 1/3" in output
+    assert "Result: 1" in output
+
+    status, output, error = _run_cli(
+        "--cas", "--json", "-", input_text="x^2 + 2 = 11\nthird=1/3\nx+1\n"
+    )
+    records = [json.loads(line) for line in output.splitlines()]
+    assert status == 0 and not error
+    assert [record["result"] for record in records] == [
+        ["-3", "3"],
+        "1/3",
+        "x + 1",
+    ]
+    assert [record["line"] for record in records] == [1, 2, 3]
+    assert records[1]["assignment"] == "third"
+
+    status, output, error = _run_cli("--cas", "-", input_text="third=1/3\nx+1\n")
+    assert status == 0 and not error
+    assert "third = 1/3" in output
+    assert "Result: x + 1" in output
+
+
+def test_numeric_cli_default_remains_unchanged() -> None:
+    status, output, error = _run_cli("-e", "2 + 3 * 4")
+    assert status == 0 and output.strip() == "Result: 14" and not error
+
+
+def test_internal_validation_and_exact_value_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import faridasadov_calculator.cas as cas
+
+    with pytest.raises(CalculatorError) as caught:
+        _normalise_assumptions(1)  # type: ignore[arg-type]
+    assert caught.value.code == "cas_invalid_assumptions"
+    for assumptions, code in (
+        ({1: {}}, "cas_invalid_name"),
+        ({"1x": {}}, "cas_invalid_name"),
+        ({"x": []}, "cas_invalid_assumptions"),
+        ({"x": {"python": True}}, "cas_invalid_assumptions"),
+        ({"x": {"real": 1}}, "cas_invalid_assumptions"),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            _normalise_assumptions(assumptions)  # type: ignore[arg-type]
+        assert caught.value.code == code
+
+    with pytest.raises(CalculatorError) as caught:
+        _normalise_names([])  # type: ignore[arg-type]
+    assert caught.value.code == "cas_invalid_names"
+    for names, code in (
+        ({1: 2}, "cas_invalid_name"),
+        ({"bad name": 2}, "cas_invalid_name"),
+        ({"pi": 2}, "cas_reserved_name"),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            _normalise_names(names)  # type: ignore[arg-type]
+        assert caught.value.code == code
+
+    assert _integer_digit_count(0) == 1
+    assert _exact_number(sympy, Decimal("0")) == 0
+    assert _exact_number(sympy, Decimal("1.25")) == sympy.Rational(5, 4)
+    assert _exact_number(sympy, Fraction(2, 7)) == sympy.Rational(2, 7)
+    assert _exact_number(sympy, 0) == 0
+    assert _exact_number(sympy, 0.5) == sympy.Rational(1, 2)
+    assert _exact_number(sympy, sympy.Symbol("x")) == sympy.Symbol("x")
+    assert _exact_number(sympy, sympy.Matrix([[1]])) == sympy.ImmutableMatrix([[1]])
+    for value in (
+        True,
+        Decimal("NaN"),
+        Decimal("Infinity"),
+        float("nan"),
+        float("inf"),
+        object(),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            _exact_number(sympy, value)
+        assert caught.value.code == "cas_invalid_value"
+
+    with pytest.raises(CalculatorError) as caught:
+        _symbol(sympy, "x", {"x": {"integer": True, "real": False}}, {})
+    assert caught.value.code == "cas_invalid_assumptions"
+    cache: dict[str, Any] = {}
+    assert _symbol(sympy, "x", {}, cache) is _symbol(sympy, "x", {}, cache)
+
+    original_import = importlib.import_module
+
+    def fail_sympy_import(name: str) -> Any:
+        if name == "sympy":
+            raise ImportError("deliberately unavailable")
+        return original_import(name)
+
+    monkeypatch.setattr(importlib, "import_module", fail_sympy_import)
+    with pytest.raises(CalculatorError) as caught:
+        cas._sympy()
+    assert caught.value.code == "cas_unavailable"
+
+
+def test_rpn_converter_rejects_malformed_internal_tokens() -> None:
+    invalid_token_lists = (
+        [Token(TokenType.NUMBER, 1.0)],
+        [Token(TokenType.ARGSEP, ",")],
+        [Token(TokenType.LPAREN, "("), Token(TokenType.ARGSEP, ",")],
+        [Token(TokenType.RPAREN, ")")],
+        [Token(TokenType.OPERATOR, "?")],
+        [Token(cast(TokenType, "invalid"), "?")],
+        [Token(TokenType.LPAREN, "(")],
+    )
+    for tokens in invalid_token_lists:
+        with pytest.raises(CalculatorError):
+            _to_cas_rpn(tokens)
+
+    assert _to_cas_rpn(
+        [
+            Token(TokenType.UNARY_PLUS, "+"),
+            Token(TokenType.NUMBER, Decimal("2")),
+            Token(TokenType.PERCENT, "%"),
+        ]
+    ) == [Decimal("2"), "percent", "u+"]
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._cas_tokens("x" * (MAX_CAS_EXPRESSION_LENGTH + 1), "point")
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._cas_tokens("x" * 100_001, "point")
+    assert caught.value.code == "expression_too_long"
+
+
+def test_matrix_literal_structure_and_placeholder_guards() -> None:
+    assert _split_top_level("a,(b,c),d", ",") == ["a", "(b,c)", "d"]
+    assert _split_top_level("a,(b,c", ",") == []
+    assert _matrix_rows("not a matrix", NumberStyle.DECIMAL_POINT) is None
+    assert _matrix(
+        sympy, [sympy.Integer(1), sympy.Integer(2)]
+    ) == sympy.ImmutableMatrix([[1, 2]])
+    existing = sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    assert _matrix(sympy, [existing]) == existing
+    with pytest.raises(CalculatorError) as caught:
+        _matrix(sympy, [sympy.Integer(1)] * (MAX_CAS_MATRIX_DIMENSION + 1))
+    assert caught.value.code == "cas_limit"
+
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("((1,,2),(3,4))")
+    assert caught.value.code == "cas_invalid_matrix"
+    too_many_rows = (
+        "(" + ",".join("(1)" for _ in range(MAX_CAS_MATRIX_DIMENSION + 1)) + ")"
+    )
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic(too_many_rows)
+    assert caught.value.code == "cas_limit"
+    parsed = parse_symbolic("casmatrix_0 + det(((1,2),(3,4)))")
+    assert parsed == sympy.Symbol("casmatrix_0") - 2
+
+
+def test_rpn_evaluator_errors_and_function_guards() -> None:
+    def evaluate(
+        tokens: list[Any], *, max_operations: int = 512, names: Any = None
+    ) -> Any:
+        return cas_module._evaluate_rpn(
+            tokens, names=names, assumptions=None, max_operations=max_operations
+        )
+
+    invalid_rpn = (
+        ([object()], "invalid_expression"),
+        (["u-"], "invalid_expression"),
+        (["percent"], "invalid_expression"),
+        (["+"], "invalid_expression"),
+        (["function#x"], "invalid_expression"),
+        (["unknowncasfunction#1", Decimal("1")], "cas_unknown_function"),
+        (["matrix#2", Decimal("1")], "invalid_expression"),
+        (["sin#2", Decimal("1"), Decimal("2")], "cas_function_arguments"),
+        (["x", "median#1"], "cas_function_error"),
+        (["x", "det#1"], "cas_function_error"),
+        ([Decimal("1"), Decimal("2")], "invalid_expression"),
+    )
+    for tokens, code in invalid_rpn:
+        with pytest.raises(CalculatorError) as caught:
+            evaluate(tokens)
+        assert caught.value.code == code
+
+    with pytest.raises(CalculatorError) as caught:
+        evaluate([Decimal("1"), Decimal("2"), "+"], max_operations=0)
+    assert caught.value.code == "resource_limit"
+    assert evaluate([Decimal("2"), "u+"]) == 2
+    assert evaluate([Decimal("2"), "u-"]) == -2
+    assert evaluate([Decimal("50"), "percent"]) == sympy.Rational(1, 2)
+    assert evaluate(["pi"]) == sympy.pi
+    assert evaluate(["rate"], names={"rate": Decimal("0.25")}) == sympy.Rational(1, 4)
+    assert evaluate(["x"]) == sympy.Symbol("x")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (("--simplify", "-e", "sin(x)^2+cos(x)^2"), "Result: 1"),
+        (("--solve", "-e", "x^2=4"), "Result: [-2, 2]"),
+        (("--integrate", "-e", "x^2"), "Result: x^3/3"),
+        (("--factor", "-e", "x^2-1"), "Result: (x - 1)*(x + 1)"),
+        (("--expand", "-e", "(x+1)^2"), "Result: x^2 + 2*x + 1"),
+        (("--analyze", "-e", "x^2"), "Result: {"),
+        (("--series", "x", "0", "4", "-e", "exp(x)"), "O(x^4)"),
+    ],
+)
+def test_cli_symbolic_operation_flags(
+    arguments: tuple[str, ...], expected: str
+) -> None:
+    status, output, error = _run_cli(*arguments)
+    assert status == 0 and not error
+    assert expected in output
+
+
+def test_cli_cas_assignment_latex_argument_errors_and_string_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    status, output, error = _run_cli("--cas", "--latex", "-e", "x^2")
+    assert status == 0 and output.strip() == r"Result: x^{2}" and not error
+
+    status, output, error = _run_cli("--cas", "-e", "x=2")
+    assert status == 0 and output.strip() == "x = 2" and not error
+
+    status, output, error = _run_cli("--latex", "-e", "x^2")
+    assert status == 2 and "--latex requires" in error
+    status, output, error = _run_cli("--cas", "--angle-unit", "degrees", "-e", "x")
+    assert status == 2 and "does not accept" in error
+    status, output, error = _run_cli("--series", "x", "0", "abc", "-e", "x")
+    assert status == 2 and "ORDER must be an integer" in error
+
+    monkeypatch.setattr(
+        cli_module, "evaluate_complex", lambda *_args, **_kwargs: "symbolic string"
+    )
+    status, output, error = _run_cli("--complex", "-e", "1")
+    assert status == 0 and output.strip() == "Result: symbolic string" and not error
+    status, output, error = _run_cli("--complex", "--json", "-e", "1")
+    assert (
+        status == 0 and json.loads(output)["result"] == "symbolic string" and not error
+    )
+
+
+def test_cli_interactive_json_cas_session_and_tty_preview(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    status, output, error = _run_cli("--cas", "--json", input_text="third=1/3\nans+1\n")
+    records = [json.loads(line) for line in output.splitlines()]
+    assert status == 0 and not error
+    assert records[0]["assignment"] == "third"
+    assert records[1]["result"] == "4/3"
+
+    import prompt_toolkit
+
+    class FakePromptSession:
+        def __init__(self) -> None:
+            self.default_buffer = SimpleNamespace(text="2+3")
+            self.bottom_toolbar: Callable[[], FormattedText] | None = None
+
+        def prompt(
+            self, prompt: str, *, bottom_toolbar: Callable[[], FormattedText]
+        ) -> str:
+            self.bottom_toolbar = bottom_toolbar
+            assert bottom_toolbar() == FormattedText(
+                [("class:bottom-toolbar", " Preview: 5 ")]
+            )
+            return "q"
+
+    monkeypatch.setattr(prompt_toolkit, "PromptSession", FakePromptSession)
+    fake_stdin = StringIO()
+    fake_stdout = StringIO()
+    fake_stderr = StringIO()
+    monkeypatch.setattr(sys, "stdin", fake_stdin)
+    monkeypatch.setattr(sys, "stdout", fake_stdout)
+    monkeypatch.setattr(sys, "stderr", fake_stderr)
+    monkeypatch.setattr(cli_module, "_is_tty", lambda _stream: True)
+    cli_module._main(["--language", "en", "--cas"], None)
+
+
+def test_cas_preview_reader_handles_incomplete_input_and_missing_prompt_toolkit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import prompt_toolkit
+
+    class FakePromptSession:
+        def __init__(self) -> None:
+            self.default_buffer = SimpleNamespace(text="x+1")
+            self.toolbar: Callable[[], FormattedText] | None = None
+
+        def prompt(
+            self, prompt: str, *, bottom_toolbar: Callable[[], FormattedText]
+        ) -> str:
+            self.toolbar = bottom_toolbar
+            return prompt
+
+    created: list[FakePromptSession] = []
+
+    def create_prompt_session() -> FakePromptSession:
+        session = FakePromptSession()
+        created.append(session)
+        return session
+
+    monkeypatch.setattr(prompt_toolkit, "PromptSession", create_prompt_session)
+    reader = cli_module._create_symbolic_preview_reader(
+        SymbolicSession(), "tr", max_operations=None
+    )
+    assert reader is not None and reader("prompt") == "prompt"
+    assert created[-1].toolbar is not None
+    assert created[-1].toolbar() == FormattedText(
+        [("class:bottom-toolbar", " Önizleme: x + 1 ")]
+    )
+    for invalid in ("", "x?", "x+"):
+        created[-1].default_buffer.text = invalid
+        assert created[-1].toolbar() == FormattedText([])
+
+    limited = cli_module._create_symbolic_preview_reader(
+        SymbolicSession(), "en", max_operations=0
+    )
+    assert limited is not None
+    limited("prompt")
+    created[-1].default_buffer.text = "x+1"
+    assert created[-1].toolbar is not None
+    assert created[-1].toolbar() == FormattedText([])
+
+    monkeypatch.setitem(__import__("sys").modules, "prompt_toolkit", None)
+    assert (
+        cli_module._create_symbolic_preview_reader(
+            SymbolicSession(), "en", max_operations=None
+        )
+        is None
+    )
+
+
+def test_symbolic_function_guards_statistics_and_matrix_formats() -> None:
+    assert parse_symbolic("mean(1,2,3)") == 2
+    assert parse_symbolic("median(1,3)") == 2
+    assert parse_symbolic("variance(1,2)") == sympy.Rational(1, 2)
+    assert parse_symbolic("stdev(1,2)") == sympy.sqrt(sympy.Rational(1, 2))
+    assert parse_symbolic("matrix(1,2)") == sympy.ImmutableMatrix([[1, 2]])
+    assert parse_symbolic("matrix(((1,2),(3,4)))") == sympy.ImmutableMatrix(
+        [[1, 2], [3, 4]]
+    )
+
+    for expression, code in (
+        ("median(x)", "cas_function_error"),
+        ("variance(1)", "cas_function_arguments"),
+        ("diff(x,x,33)", "cas_order_range"),
+        ("series(x,x,0,0)", "cas_order_range"),
+        ("n(sqrt(2),1001)", "cas_limit"),
+        ("factorial(5001)", "cas_limit"),
+        ("binomial(50001,2)", "cas_limit"),
+        ("fibonacci(80001)", "cas_limit"),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            parse_symbolic(expression)
+        assert caught.value.code == code
+
+
+def test_symbolic_operation_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    x, y = sympy.symbols("x y")
+    assert symbolic_operation("x + y", "auto") == x + y
+    assert symbolic_operation("x^2", "diff") == 2 * x
+    assert symbolic_operation("x/(x+1) - 1/(x+1)", "cancel") == (x - 1) / (x + 1)
+    assert symbolic_operation("x/(x+1)", "apart") == 1 - 1 / (x + 1)
+    assert symbolic_operation("sin(x)^2 + cos(x)^2", "trigsimp") == 1
+    assert symbolic_operation("x^2", "solve") == [0]
+    assert symbolic_operation("1=2", "solve") == []
+    assert symbolic_operation("x+y=0", "solve", variables=["x", "y"]) == [{x: -y}]
+    assert symbolic_operation("x+1", "differentiate", variable="y") == 0
+    assert symbolic_operation("x", "limit", point=1) == 1
+    assert symbolic_operation("x", "series", point=1, order=3) == sympy.series(
+        x, x, 1, 3
+    )
+    assert symbolic_operation("x^2", "simplify", max_operations=None) == x**2  # type: ignore[arg-type]
+
+    for operation, expression, options, code in (
+        ("unknown", "x", {}, "cas_unknown_operation"),
+        ("differentiate", "x", {"order": True}, "cas_order_range"),
+        ("differentiate", "x", {"order": 33}, "cas_order_range"),
+        ("limit", "x", {"direction": "*"}, "cas_invalid_direction"),
+        ("series", "x", {"order": 0}, "cas_order_range"),
+        ("differentiate", "x", {"variable": "1x"}, "cas_invalid_name"),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            symbolic_operation(expression, operation, **options)
+        assert caught.value.code == code
+
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("x" * (MAX_CAS_EXPRESSION_LENGTH + 1))
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(ValueError):
+        parse_symbolic("x", max_operations=-1)
+
+    original_solve = sympy.solve
+
+    def fail_solve(*_arguments: Any, **_keywords: Any) -> Any:
+        raise RuntimeError("forced solve failure")
+
+    monkeypatch.setattr(sympy, "solve", fail_solve)
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("x^2=1", "solve")
+    assert caught.value.code == "cas_operation_error"
+    analysis = symbolic_operation("x", "analyze")
+    assert analysis["solutions"] == []
+    monkeypatch.setattr(sympy, "solve", original_solve)
+
+
+def test_analysis_approximation_and_solver_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    numeric = symbolic_operation("pi", "analyze")
+    assert numeric["approximation"]
+    multivariate = symbolic_operation("x+y", "analyze")
+    assert "series" not in multivariate
+
+    def fail_numeric(*_arguments: Any, **_keywords: Any) -> Any:
+        raise ValueError("forced numeric approximation failure")
+
+    monkeypatch.setattr(sympy, "N", fail_numeric)
+    assert "approximation" not in symbolic_operation("pi", "analyze")
+    assert format_symbolic_result(sympy.sqrt(2)) == "sqrt(2)"
+    assert "approx" not in symbolic_json_result(sympy.sqrt(2))
+
+
+def test_internal_size_and_registry_fallbacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    x = sympy.Symbol("x")
+    _check_result_size(sympy, {"x": [x, (x + 1,)], "y": {x}})
+
+    def too_many_ops(_value: Any) -> int:
+        return 20_001
+
+    with pytest.raises(CalculatorError) as caught:
+        _check_result_size(SimpleNamespace(count_ops=too_many_ops, sstr=str), x)
+    assert caught.value.code == "cas_limit"
+
+    with pytest.raises(CalculatorError) as caught:
+        _check_result_size(
+            SimpleNamespace(
+                count_ops=lambda _value: 0, sstr=lambda _value: "x" * 20_001
+            ),
+            x,
+        )
+    assert caught.value.code == "cas_limit"
+
+    def fail_count(_value: Any) -> int:
+        raise RuntimeError("unrenderable")
+
+    with pytest.raises(CalculatorError) as caught:
+        _check_result_size(SimpleNamespace(count_ops=fail_count, sstr=str), x)
+    assert caught.value.code == "cas_result_error"
+
+    original_names = cas_module._SYMPY_REGISTRY_NAMES
+    monkeypatch.setattr(
+        cas_module, "_SYMPY_REGISTRY_NAMES", original_names.replace("factorial ", "")
+    )
+    assert "factorial" not in _function_registry(sympy)
+
+
+def test_session_queries_equations_and_reserved_assignments() -> None:
+    session = SymbolicSession()
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("?")
+    assert caught.value.code == "empty_expression"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("x==2")
+    assert caught.value.code == "cas_invalid_equation"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("x=1=2")
+    assert caught.value.code == "cas_invalid_equation"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("=2")
+    assert caught.value.code == "cas_invalid_equation"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("pi=2")
+    assert caught.value.code == "cas_reserved_name"
+
+    analysis = session.evaluate("x^2?")
+    assert analysis["derivatives"]["x"] == 2 * sympy.Symbol("x")
+    assert session.last_assignment is None
+    assert session.evaluate("x+y=0") == [{sympy.Symbol("x"): -sympy.Symbol("y")}]
+    session.evaluate("x_1=3")
+    with pytest.raises(TypeError):
+        session.variables["new"] = 1  # type: ignore[index]
+
+
+def test_symbolic_renderers_cover_containers_and_nonfinite_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+    mapping = {"value": [x, (x + 1,)], "set": {sympy.Integer(1), sympy.Integer(2)}}
+    rendered = format_symbolic_result(mapping)
+    assert "value:" in rendered and "set:" in rendered
+    assert "[x, (x + 1)]" in rendered
+    assert format_symbolic_result(sympy.oo) == "oo"
+    encoded = symbolic_json_result(mapping)
+    assert encoded["result"]["value"] == ["x", ["x + 1"]]
+
+    original_n = sympy.N
+
+    def same_value(value: Any, *_args: Any, **_kwargs: Any) -> Any:
+        return value
+
+    monkeypatch.setattr(sympy, "N", same_value)
+    assert format_symbolic_result(sympy.pi) == "pi"
+    assert "approx" not in symbolic_json_result(sympy.pi)
+    monkeypatch.setattr(sympy, "N", original_n)
+
+
+def test_cas_operation_point_direction_and_variable_helpers() -> None:
+    assert symbolic_operation("sin(x)/x", "limit", point=Decimal("0")) == 1
+    assert symbolic_operation("exp(x)", "series", point=0.0, order=4).getO() is not None
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("x", "differentiate", variable="bad name")
+    assert caught.value.code == "cas_invalid_name"
+
+    assert cas_module._valid_name("x_1")
+    assert not cas_module._valid_name("1x")
+    assert cas_module._find_variable(sympy, sympy.Symbol("X"), "x") == sympy.Symbol("X")
+    assert cas_module._find_variable(sympy, sympy.Symbol("x"), "y") == sympy.Symbol("y")
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._find_variable(sympy, sympy.Symbol("x"), "1y")
+    assert caught.value.code == "cas_invalid_name"
+
+
+def test_valid_function_guard_bounds_and_rpn_argument_flush() -> None:
+    assert parse_symbolic("max(1+2,3*4)") == 12
+    assert parse_symbolic("median(1,2,3)") == 2
+    assert parse_symbolic("diff(x^3,x,2)") == 6 * sympy.Symbol("x")
+    assert parse_symbolic("series(exp(x),x,0,2)").getO() is not None
+    assert parse_symbolic("n(sqrt(2),20)").is_Float
+    assert parse_symbolic("factorial(5)") == 120
+    assert parse_symbolic("binomial(5,2)") == 10
+    assert parse_symbolic("fibonacci(10)") == 55
+    assert parse_symbolic("2^10") == 1024
+
+
+def test_symbolic_internal_fallbacks_and_power_limits() -> None:
+    class UncertainExpression:
+        def is_polynomial(self) -> bool:
+            raise TypeError("polynomial check failed")
+
+    fake_sympy = SimpleNamespace(
+        simplify=lambda expression: ("simplified", expression),
+        expand=lambda expression: ("expanded", expression),
+    )
+    expression = UncertainExpression()
+    assert cas_module._auto_simplify(fake_sympy, expression) == (
+        "simplified",
+        expression,
+    )
+    assert cas_module._expanded_term_estimate(sympy, sympy.Symbol("x")) == 1
+    x, y = sympy.symbols("x y")
+    assert cas_module._expanded_term_estimate(sympy, (x + y) ** -2) == 1
+    assert symbolic_operation("(x+1)*(y+1)", "expand") == x * y + x + y + 1
+    expansive_product = "*".join(f"(q_{index}+r_{index})" for index in range(15))
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation(expansive_product, "expand")
+    assert caught.value.code == "cas_limit"
+    cas_module._check_power_size(sympy.Symbol("x"), sympy.Rational(1, 2))
+    cas_module._check_power_size(sympy.Integer(1), sympy.Integer(100_000))
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("pi^10001")
+    assert caught.value.code == "cas_limit"
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("x^100", "factor")
+    assert caught.value.code == "cas_limit"
+
+
+def test_direct_symbolic_statistic_and_result_size_guards() -> None:
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._sample_variance(sympy, [sympy.Integer(1)])
+    assert caught.value.code == "cas_function_error"
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._median(sympy, [sympy.Symbol("x")])
+    assert caught.value.code == "cas_function_error"
+    assert cas_module._sample_stdev(
+        sympy, [sympy.Integer(1), sympy.Integer(2)]
+    ) == sympy.sqrt(sympy.Rational(1, 2))
+
+    class HugeExpression:
+        pass
+
+    with pytest.raises(CalculatorError) as caught:
+        _check_result_size(
+            SimpleNamespace(
+                count_ops=lambda _value: 0, sstr=lambda _value: "x" * 20_001
+            ),
+            HugeExpression(),
+        )
+    assert caught.value.code == "cas_limit"

@@ -3,13 +3,16 @@
 import sys
 from typing import TextIO
 
+from ..cas import MAX_CAS_OPERATIONS, SymbolicSession
 from ..core import AngleUnit, CalculatorSession
 from ..errors import CalculatorError
 from ..number import NumberStyle
 from . import (
     _format_result,
+    _format_symbolic_cli,
     _json_error,
     _json_success,
+    _json_symbolic_success,
     _print_diagnostic,
     _read_bounded_line,
     _safe_print,
@@ -26,6 +29,8 @@ def _run_batch(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    cas: bool = False,
+    latex: bool = False,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -43,9 +48,13 @@ def _run_batch(
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     had_error = False
-    session = CalculatorSession(
-        number_style, precision=precision, angle_unit=angle_unit
-    )
+    session: CalculatorSession | SymbolicSession
+    if cas:
+        session = SymbolicSession(number_style)
+    else:
+        session = CalculatorSession(
+            number_style, precision=precision, angle_unit=angle_unit
+        )
     line_number = 0
     while True:
         line_number += 1
@@ -63,7 +72,15 @@ def _run_batch(
         if not expr.strip():
             continue
         try:
-            result = session.evaluate(expr, raw=raw, max_operations=max_operations)
+            if isinstance(session, SymbolicSession):
+                result = session.evaluate(
+                    expr,
+                    max_operations=MAX_CAS_OPERATIONS
+                    if max_operations is None
+                    else max_operations,
+                )
+            else:
+                result = session.evaluate(expr, raw=raw, max_operations=max_operations)
         except ValueError as error:
             if json_output:
                 _safe_print(_json_error(error, language, line=line_number), file=stdout)
@@ -71,7 +88,31 @@ def _run_batch(
                 _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
             had_error = True
             continue
-        if json_output:
+        if isinstance(session, SymbolicSession):
+            if json_output:
+                _safe_print(
+                    _json_symbolic_success(
+                        result,
+                        precision=precision,
+                        assignment=session.last_assignment,
+                        line=line_number,
+                        latex=latex,
+                    ),
+                    file=stdout,
+                )
+            elif session.last_assignment is not None:
+                _safe_print(
+                    f"{session.last_assignment} = "
+                    f"{_format_symbolic_cli(result, precision=precision, latex=latex)}",
+                    file=stdout,
+                )
+            else:
+                _safe_print(
+                    f"{'Result' if language == 'en' else 'Sonuç'}: "
+                    f"{_format_symbolic_cli(result, precision=precision, latex=latex)}",
+                    file=stdout,
+                )
+        elif json_output:
             _safe_print(
                 _json_success(
                     result, assignment=session.last_assignment, line=line_number
@@ -100,6 +141,8 @@ def _run_batch_file(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    cas: bool = False,
+    latex: bool = False,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -122,6 +165,8 @@ def _run_batch_file(
             precision=precision,
             angle_unit=angle_unit,
             max_operations=max_operations,
+            cas=cas,
+            latex=latex,
             stdout=stdout,
             stderr=stderr,
         )

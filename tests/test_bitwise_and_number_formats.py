@@ -347,13 +347,11 @@ class TestCoverageEdgeCases:
         assert error.value.code == "integer_expected"
 
     def test_to_int_with_decimal_raises_for_fractional(self) -> None:
-        from decimal import Decimal
         with pytest.raises(CalculatorError) as error:
             evaluate_expression("xor(1.5, 2.5)", precision=50)
         assert error.value.code == "integer_expected"
 
     def test_to_int_with_decimal_nan_raises(self) -> None:
-        from decimal import Decimal
         # Decimal('NaN') is not finite, should raise
         with pytest.raises(CalculatorError) as error:
             evaluate_expression("popcount(1/0)", precision=50)
@@ -374,21 +372,24 @@ class TestCoverageEdgeCases:
 
     def test_prefixed_literal_with_precision(self) -> None:
         # Test parse_number with prefixed literal and precision
-        from faridasadov_calculator import parse_number
         from decimal import Decimal
+
+        from faridasadov_calculator import parse_number
         result = parse_number("0xFF", precision=50)
         assert result == Decimal(255)
         assert isinstance(result, Decimal)
 
     def test_prefixed_binary_with_precision(self) -> None:
-        from faridasadov_calculator import parse_number
         from decimal import Decimal
+
+        from faridasadov_calculator import parse_number
         result = parse_number("0b1010", precision=50)
         assert result == Decimal(10)
 
     def test_prefixed_octal_with_precision(self) -> None:
-        from faridasadov_calculator import parse_number
         from decimal import Decimal
+
+        from faridasadov_calculator import parse_number
         result = parse_number("0o17", precision=50)
         assert result == Decimal(15)
 
@@ -421,7 +422,7 @@ class TestCoverageEdgeCases:
         # This tests the DecimalOverflow/InvalidOperation exception handler
         # We need to trigger an overflow in Decimal division
         # Very large numbers might trigger this
-        from decimal import Decimal, setcontext, Context
+        from decimal import Decimal
         # Use a very small precision context to force overflow
         result = evaluate_expression("10 // 3", precision=50)
         assert isinstance(result, Decimal)

@@ -1,6 +1,5 @@
 """Expression parsing, evaluation, and the stateful calculator session."""
 
-import math
 from dataclasses import dataclass
 from decimal import (
     Decimal,
@@ -731,10 +730,7 @@ class CalculatorSession:
         """
         if isinstance(result, str):
             return
-        if isinstance(result, Decimal):
-            n = int(result)
-        else:
-            n = int(result)
+        n = int(result) if isinstance(result, Decimal) else int(result)
         # Signed range: -(2^(width-1)) to 2^(width-1) - 1
         max_positive = (1 << (self._bit_width - 1)) - 1
         min_negative = -(1 << (self._bit_width - 1))

@@ -30,7 +30,7 @@ def test_garbage_inputs_never_leak_other_exceptions_in_any_style() -> None:
                 result = evaluate_expression(src, style)
             except ValueError:
                 continue
-            assert math.isfinite(result), (src, style)
+            assert math.isfinite(result), (src, style)  # type: ignore[arg-type]
 
 
 def test_mutated_valid_expressions_never_leak_other_exceptions() -> None:
@@ -54,7 +54,7 @@ def test_mutated_valid_expressions_never_leak_other_exceptions() -> None:
                 result = evaluate_expression(src, style)
             except ValueError:
                 continue
-            assert math.isfinite(result), (src, style)
+            assert math.isfinite(result), (src, style)  # type: ignore[arg-type]
 
 
 def test_truncated_expressions_never_leak_other_exceptions() -> None:
@@ -72,7 +72,7 @@ def test_truncated_expressions_never_leak_other_exceptions() -> None:
                     result = evaluate_expression(src, style)
                 except ValueError:
                     continue
-                assert math.isfinite(result), (src, style)
+                assert math.isfinite(result), (src, style)  # type: ignore[arg-type]
 
 
 def test_replacing_math_errors_uses_our_own_domain_message(

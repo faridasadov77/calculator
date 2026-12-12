@@ -651,7 +651,7 @@ def _evaluate_for_display(
 ) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
     evaluator = evaluate_expression if raw else evaluate_for_display
-    return evaluator(
+    return evaluator(  # type: ignore[return-value]
         expr,
         style,
         names=names,
@@ -663,7 +663,7 @@ def _evaluate_for_display(
 
 def _display_result(expr: str, result: float | Decimal, style: NumberStyle) -> str:
     """Format using the shared single-parse display evaluator and raw ``result``."""
-    return _format_result(evaluate_display(expr, style, result))
+    return _format_result(evaluate_display(expr, style, result))  # type: ignore[arg-type]
 
 
 def _format_decimal(result: Decimal) -> str:
@@ -786,7 +786,7 @@ def _preview_result(
 
     preview_session = deepcopy(session)
     try:
-        return preview_session.evaluate(
+        return preview_session.evaluate(  # type: ignore[return-value]
             expression, raw=raw, max_operations=max_operations
         )
     except ValueError:

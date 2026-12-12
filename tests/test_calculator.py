@@ -98,14 +98,14 @@ class TestParseNumber:
         with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
             parse_number("1e²")
 
-    def test_underscore_separators_rejected(self) -> None:
-        # float() treats underscores as digit separators; the grammar does not.
-        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            parse_number("1_000")
-        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            parse_number("1_000.5")
-        with pytest.raises(ValueError, match="Geçersiz sayı formatı"):
-            parse_number("1e_5")
+    def test_underscore_separators_accepted(self) -> None:
+        # Underscores are now accepted as digit separators, like Python.
+        assert parse_number("1_000") == 1000.0
+        assert parse_number("1_000.5") == 1000.5
+        assert parse_number("1e1_0") == 1e10
+        assert parse_number("0b1_1111_1111") == 511
+        assert parse_number("0xFF_FF") == 65535
+        assert parse_number("0o7_7") == 63
 
     def test_overflow_and_underflow_messages_preserved(self) -> None:
         with pytest.raises(ValueError, match="taşma"):
@@ -124,11 +124,11 @@ class TestParseNumber:
         # ...but an all-zero mantissa is an exact zero, not underflow.
         assert parse_number("0e-400") == 0.0
 
-    def test_expressions_normalize_unicode_digits_and_reject_underscores(self) -> None:
+    def test_expressions_normalize_unicode_digits_and_accept_underscores(self) -> None:
         assert evaluate_expression("١٢") == 12.0
         assert evaluate_expression("１２ + ３") == 15.0
-        with pytest.raises(ValueError):
-            evaluate_expression("1_000")
+        assert evaluate_expression("1_000") == 1000.0
+        assert evaluate_expression("1_000 + 500") == 1500.0
 
     @pytest.mark.parametrize("value", [b"1", ["1"], 1])
     def test_non_string_input_has_a_consistent_type_error(self, value: object) -> None:

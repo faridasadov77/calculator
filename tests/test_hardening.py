@@ -115,9 +115,9 @@ class TestDecimalFallbackDispatch:
 
     def test_decimal_function_paths_and_trig_display(self) -> None:
         tiny = Decimal("1e-400")
-        assert core._FUNCTIONS["sin"](tiny) > 0
+        assert core._FUNCTIONS["sin"](tiny) > 0  # type: ignore[operator]
         assert core._FUNCTIONS["cos"](tiny) == Decimal(1)
-        assert core._FUNCTIONS["tan"](tiny) > 0
+        assert core._FUNCTIONS["tan"](tiny) > 0  # type: ignore[operator]
         assert abs(
             cast(Decimal, core._FUNCTIONS["sin"](Decimal("0.25")))
             - Decimal(str(math.sin(0.25)))
@@ -145,7 +145,7 @@ class TestDecimalFallbackDispatch:
                 cast(Decimal, core._FUNCTIONS[function_name](Decimal("0.5")))
                 - Decimal(str(expected))
             ) < Decimal("1e-15")
-        assert core._FUNCTIONS["exp"](Decimal(-1000)) > 0
+        assert core._FUNCTIONS["exp"](Decimal(-1000)) > 0  # type: ignore[operator]
         assert isinstance(core._FUNCTIONS["exp"](1000.0), Decimal)
         assert isinstance(core._FUNCTIONS["exp"](-1000.0), Decimal)
         for name in ("floor", "ceil", "round", "trunc", "abs"):
@@ -236,7 +236,7 @@ class TestTrigGuardsAndDisplayCoherence:
 
     def test_display_division_by_snapped_zero_matches_sin_pi_minus_pi(self) -> None:
         raw = evaluate_expression("1 / sin(pi)")
-        assert math.isfinite(raw)
+        assert math.isfinite(raw)  # type: ignore[arg-type]
         for expression in ("1 / sin(pi)", "1 / sin(pi - pi)"):
             with pytest.raises(CalculatorError) as error:
                 evaluate_for_display(expression)
@@ -245,7 +245,7 @@ class TestTrigGuardsAndDisplayCoherence:
     def test_raw_mode_keeps_ieee_results_for_snapped_roots_and_poles(self) -> None:
         assert evaluate_for_display("sin(pi)") == 0.0
         assert evaluate_expression("sin(pi)") == math.sin(math.pi)
-        assert math.isfinite(evaluate_expression("tan(pi/2)"))
+        assert math.isfinite(evaluate_expression("tan(pi/2)"))  # type: ignore[arg-type]
 
     def test_display_tangent_pole_multiple_bound(self) -> None:
         half_pi = math.pi / 2
@@ -277,7 +277,7 @@ class TestTrigGuardsAndDisplayCoherence:
     def test_display_result_helper_parses_once(self) -> None:
         raw = evaluate_expression("cos(pi/2) + 3")
         with patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser:
-            assert _display_result("cos(pi/2) + 3", raw, NumberStyle.AUTO) == "3"
+            assert _display_result("cos(pi/2) + 3", raw, NumberStyle.AUTO) == "3"  # type: ignore[arg-type]
         parser.assert_called_once()
 
 
@@ -416,7 +416,7 @@ class TestNewFunctionsAndNames:
 
     def test_named_value_normalizes_negative_zero_and_accepts_int(self) -> None:
         zero = evaluate_expression("x", names={"x": -0.0})
-        assert math.copysign(1.0, zero) == 1.0
+        assert math.copysign(1.0, zero) == 1.0  # type: ignore[arg-type]
         assert evaluate_expression("x", names={"x": 7}) == 7.0
 
     def test_builtins_cannot_be_shadowed_by_names(self) -> None:

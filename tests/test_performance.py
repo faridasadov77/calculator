@@ -18,4 +18,4 @@ def test_deeply_nested_parentheses() -> None:
 
 
 def test_batch_of_independent_expressions() -> None:
-    assert sum(evaluate_expression("sin(pi/2)+1") for _ in range(250)) == 500
+    assert sum(evaluate_expression("sin(pi/2)+1") for _ in range(250)) == 500  # type: ignore[misc]

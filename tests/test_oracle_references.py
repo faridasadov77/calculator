@@ -119,7 +119,7 @@ def test_decimal_direct_trig_matches_mpmath(name: str, literal: str) -> None:
         if cosine < 1e-6:
             pytest.skip(f"reference is within 1e-6 of a tangent pole for {literal}")
     actual = evaluate_expression(f"{name}({literal})", precision=_PRECISION)
-    _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))
+    _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_decimal_direct_trig_matches_mpmath(name: str, literal: str) -> None:
 def test_decimal_inverse_trig_matches_mpmath(name: str, literal: str) -> None:
     """Decimal asin/acos/atan match mpmath across the domain and to ±1."""
     actual = evaluate_expression(f"{name}({literal})", precision=_PRECISION)
-    _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))
+    _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -172,7 +172,7 @@ def test_decimal_atan2_matches_mpmath(y: str, x: str) -> None:
     actual = evaluate_expression(f"atan2({y}, {x})", precision=_PRECISION)
     with mp.workdps(120):
         expected = Decimal(mp.nstr(mp.atan2(mp.mpf(y), mp.mpf(x)), 60))
-    _assert_decimal_close(actual, expected)
+    _assert_decimal_close(actual, expected)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("name", ["sin", "cos", "tan"])
@@ -210,7 +210,7 @@ def test_decimal_degree_trig_matches_mpmath(name: str, degrees: str) -> None:
     with mp.workdps(120):
         radians = mp.pi * mp.mpf(degrees) / 180
         expected = Decimal(mp.nstr(getattr(mp, name)(radians), 60))
-    _assert_decimal_close(actual, expected)
+    _assert_decimal_close(actual, expected)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -233,7 +233,7 @@ def test_decimal_inverse_trig_in_degrees_matches_mpmath(
     with mp.workdps(120):
         radians = getattr(mp, name)(mp.mpf(literal))
         expected = Decimal(mp.nstr(radians * 180 / mp.pi, 60))
-    _assert_decimal_close(actual, expected)
+    _assert_decimal_close(actual, expected)  # type: ignore[arg-type]
 
 
 def test_random_decimal_trig_matches_mpmath() -> None:
@@ -262,7 +262,7 @@ def test_random_decimal_trig_matches_mpmath() -> None:
                 skipped += 1
                 continue
             actual = evaluate_expression(f"{name}({literal})", precision=_PRECISION)
-            _assert_decimal_close(actual, reference)
+            _assert_decimal_close(actual, reference)  # type: ignore[arg-type]
             tested += 1
     assert tested >= 150, f"only {tested} random comparisons ran"
     assert skipped < 60, f"too many near-pole skips ({skipped})"
@@ -283,7 +283,7 @@ def test_random_decimal_inverse_trig_matches_mpmath() -> None:
             ("atan", repr(big)),
         ):
             actual = evaluate_expression(f"{name}({literal})", precision=_PRECISION)
-            _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))
+            _assert_decimal_close(actual, _mp_reference(getattr(mp, name), literal))  # type: ignore[arg-type]
             tested += 1
         actual = evaluate_expression(
             f"atan2({y_literal}, {x_literal})", precision=_PRECISION
@@ -292,7 +292,7 @@ def test_random_decimal_inverse_trig_matches_mpmath() -> None:
             expected = Decimal(
                 mp.nstr(mp.atan2(mp.mpf(y_literal), mp.mpf(x_literal)), 60)
             )
-        _assert_decimal_close(actual, expected)
+        _assert_decimal_close(actual, expected)  # type: ignore[arg-type]
         tested += 1
     assert tested >= 200
 
@@ -328,7 +328,7 @@ def test_decimal_exp_log_root_matches_mpmath(
     """Decimal exp/log/root results match mpmath at 50 significant digits."""
     literal = expression[expression.index("(") + 1 : expression.index(")")]
     actual = evaluate_expression(expression, precision=_PRECISION)
-    _assert_decimal_close(actual, _mp_reference(reference, literal))
+    _assert_decimal_close(actual, _mp_reference(reference, literal))  # type: ignore[arg-type]
 
 
 def test_decimal_exponent_range_boundaries_match_references() -> None:
@@ -337,7 +337,7 @@ def test_decimal_exponent_range_boundaries_match_references() -> None:
     actual = evaluate_expression("ln(1e-999999999)", precision=_PRECISION)
     with mp.workdps(80):
         expected = Decimal(mp.nstr(mp.log(mp.mpf("1e-999999999")), 60))
-    _assert_decimal_close(actual, expected)
+    _assert_decimal_close(actual, expected)  # type: ignore[arg-type]
     # One step past Emin is rejected before any arithmetic runs.
     with pytest.raises(CalculatorError) as exc:
         evaluate_expression("ln(1e-1000000000)", precision=_PRECISION)
@@ -353,7 +353,7 @@ def test_decimal_exponent_range_boundaries_match_references() -> None:
     assert exc.value.code == "underflow"
     # exp(1e6) fits the exponent range and matches mpmath.
     _assert_decimal_close(
-        evaluate_expression("exp(1e6)", precision=_PRECISION),
+        evaluate_expression("exp(1e6)", precision=_PRECISION),  # type: ignore[arg-type]
         _mp_reference(mp.exp, "1e6"),
     )
     # exp(1e10) overflows, and the reference confirms the true exponent is
@@ -407,8 +407,8 @@ def test_maximum_precision_matches_mpmath() -> None:
     with mp.workdps(1060):
         expected_sin = Decimal(mp.nstr(mp.sin(mp.mpf("0.5")), 1000))
         expected_pi = Decimal(mp.nstr(mp.pi, 1000))
-    _assert_decimal_close(actual_sin, expected_sin, precision=MAX_DECIMAL_PRECISION)
-    _assert_decimal_close(actual_pi, expected_pi, precision=MAX_DECIMAL_PRECISION)
+    _assert_decimal_close(actual_sin, expected_sin, precision=MAX_DECIMAL_PRECISION)  # type: ignore[arg-type]
+    _assert_decimal_close(actual_pi, expected_pi, precision=MAX_DECIMAL_PRECISION)  # type: ignore[arg-type]
 
 
 def test_decimal_trig_work_precision_boundary_matches_mpmath() -> None:
@@ -416,7 +416,7 @@ def test_decimal_trig_work_precision_boundary_matches_mpmath() -> None:
     # work = precision + adjusted + 12 = 2064 = MAX_DECIMAL_PRECISION*2+64
     # for adjusted=2002: accepted, and still matches mpmath.
     actual = evaluate_expression("sin(1e2002)", precision=_PRECISION)
-    _assert_decimal_close(actual, _mp_reference(mp.sin, "1e2002"))
+    _assert_decimal_close(actual, _mp_reference(mp.sin, "1e2002"))  # type: ignore[arg-type]
     # One exponent past the cap refuses to fabricate a result.
     with pytest.raises(CalculatorError) as exc:
         evaluate_expression("sin(1e2003)", precision=_PRECISION)
@@ -446,12 +446,14 @@ def test_decimal_pi_multiple_landmarks_match_closed_forms() -> None:
     # rounded-pi input contributes below 1e-51, so the closed forms hold
     # well inside the tolerance.
     _assert_decimal_close(
-        evaluate_expression("sin(pi/6)", precision=_PRECISION), Decimal("0.5")
+        evaluate_expression("sin(pi/6)", precision=_PRECISION),  # type: ignore[arg-type]
+        Decimal("0.5"),
     )
     with mp.workdps(120):
         quarter_turn = Decimal(mp.nstr(mp.pi / 4, 60))
     _assert_decimal_close(
-        evaluate_expression("atan(1)", precision=_PRECISION), quarter_turn
+        evaluate_expression("atan(1)", precision=_PRECISION),  # type: ignore[arg-type]
+        quarter_turn,
     )
 
 
@@ -557,7 +559,7 @@ def test_binary64_angle_cutoff_matches_documented_rule() -> None:
         evaluate_expression("sin(1e17)")
     assert exc.value.code == "trig_precision"
     # A comfortably small angle on the other side is accepted.
-    assert math.isfinite(evaluate_expression("sin(1e16)"))
+    assert math.isfinite(evaluate_expression("sin(1e16)"))  # type: ignore[arg-type]
 
 
 def test_float_atan2_huge_ratio_matches_mpmath() -> None:
@@ -830,8 +832,8 @@ def test_literal_range_boundaries_match_exact_references() -> None:
     assert evaluate_expression("1e-324") == Decimal("1E-324")
     # A denormal input survives the decimal trig path and matches mpmath.
     actual = evaluate_expression("sin(5e-324)")
-    _assert_decimal_close(actual, _mp_reference(mp.sin, "5e-324"))
+    _assert_decimal_close(actual, _mp_reference(mp.sin, "5e-324"))  # type: ignore[arg-type]
     _assert_decimal_close(
-        evaluate_expression("sin(1e400)", precision=_PRECISION),
+        evaluate_expression("sin(1e400)", precision=_PRECISION),  # type: ignore[arg-type]
         _mp_reference(mp.sin, "1e400"),
     )

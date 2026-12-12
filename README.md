@@ -615,6 +615,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_properties.py` | Hypothesis arithmetic identity checks |
 | `tests/test_math_regressions.py` | Exact roots, degree landmarks, statistical stability, identifier and number parsing, and operand overflow |
 | `tests/test_mutation_gaps.py` | behaviours that only mutation testing showed were unasserted (error detail values, boundary comparisons, `_parse_decimal` guards) |
+| `tests/test_bitwise_and_number_formats.py` | binary/hex/octal literals, underscore separators, bitwise operators, bit-counting functions, display functions, and bit-width overflow detection |
 
 ### Embedding the CLI
 

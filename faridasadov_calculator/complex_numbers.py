@@ -54,15 +54,27 @@ def evaluate_complex(
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
     max_operations: int | None = None,
+    unit_prefixes: bool = False,
 ) -> complex:
     """Evaluate with imaginary unit ``i`` and principal branches (radians).
 
     Supports arithmetic and the unary functions listed above. Real-only
     functions, modulo, and the calculator's contextual percentage are not
     defined in this mode. The real and Decimal APIs are unchanged.
+
+    ``unit_prefixes=True`` additionally enables the engineering prefixes
+    ``k``, ``M``, ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` (for
+    example ``2k*i`` is 2000i); the size abbreviations ``KB``..``TB`` are
+    always available.
     """
     _validate_operation_limit(max_operations)
-    rpn = _parse_expression(expression, style, names={"i": 0}, symbols=frozenset({"i"}))
+    rpn = _parse_expression(
+        expression,
+        style,
+        names={"i": 0},
+        symbols=frozenset({"i"}),
+        unit_prefixes=unit_prefixes,
+    )
     stack: list[complex] = []
     operations = 0
     for token in rpn:

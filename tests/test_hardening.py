@@ -153,13 +153,46 @@ class TestDecimalFallbackDispatch:
         decimal_pi = cast(Decimal, core._constant_value("pi", DECIMAL_CONTEXT.prec))
         with localcontext(DECIMAL_CONTEXT):
             decimal_half_pi = decimal_pi / 2
+            decimal_two_pi = decimal_pi * 2
+            decimal_three_half_pi = decimal_half_pi * 3
+            neg_decimal_pi = -decimal_pi
+            neg_decimal_half_pi = -decimal_half_pi
+        # sin: exact zero only at integer multiples of pi
         assert core._display_trig("sin", decimal_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("sin", decimal_two_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("sin", neg_decimal_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("sin", decimal_half_pi, Decimal("0.999")) == Decimal(
+            "0.999"
+        )
+        # cos: exact zero only at odd multiples of pi/2
+        assert core._display_trig("cos", decimal_half_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("cos", decimal_three_half_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("cos", decimal_pi, Decimal("-0.999")) == Decimal(
+            "-0.999"
+        )
+        assert core._display_trig("cos", decimal_two_pi, Decimal("0.999")) == Decimal(
+            "0.999"
+        )
+        # tan: pole at odd multiples of pi/2, zero at integer multiples of pi
         with pytest.raises(CalculatorError) as error:
             core._display_trig("tan", decimal_half_pi, Decimal("1e16"))
         assert error.value.code == "tan_pole"
+        with pytest.raises(CalculatorError) as error:
+            core._display_trig("tan", decimal_three_half_pi, Decimal("1e16"))
+        assert error.value.code == "tan_pole"
+        with pytest.raises(CalculatorError) as error:
+            core._display_trig("tan", neg_decimal_half_pi, Decimal("1e16"))
+        assert error.value.code == "tan_pole"
+        assert core._display_trig("tan", decimal_pi, Decimal("1e-16")) == 0
+        assert core._display_trig("tan", decimal_two_pi, Decimal("1e-16")) == 0
+        # Non-multiple stays untouched.
         assert core._display_trig("sin", Decimal("0.25"), Decimal("0.2")) == Decimal(
             "0.2"
         )
+        # Huge short-digit argument must not be mis-snapped as a pi multiple.
+        huge = Decimal("2e54")
+        assert core._display_trig("sin", huge, Decimal("0.12345")) == Decimal("0.12345")
+        assert core._display_trig("cos", huge, Decimal("0.12345")) == Decimal("0.12345")
         with pytest.raises(CalculatorError) as error:
             core._check_angle(1e20)
         assert error.value.code == "trig_precision"

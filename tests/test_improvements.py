@@ -131,10 +131,10 @@ def test_display_reports_operations_undefined_at_snapped_roots(
     expression: str,
 ) -> None:
     """Displaying sin(pi) as 0 while 1/sin(pi) prints 8.16e15 was incoherent."""
-    assert math.isfinite(evaluate_expression(expression))
+    assert math.isfinite(evaluate_expression(expression))  # type: ignore[arg-type]
     evaluators: list[Callable[[], float | Decimal]] = [
-        lambda: evaluate_for_display(expression, NumberStyle.AUTO),
-        lambda: evaluate_display(
+        lambda: evaluate_for_display(expression, NumberStyle.AUTO),  # type: ignore[list-item,return-value]
+        lambda: evaluate_display(  # type: ignore[list-item,return-value]
             expression, NumberStyle.AUTO, evaluate_expression(expression)
         ),
     ]

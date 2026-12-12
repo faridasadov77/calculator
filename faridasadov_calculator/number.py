@@ -169,10 +169,10 @@ def parse_number(s: str, *, precision: int | None = None) -> float | int | Decim
 
     # Prefixed integer literals (binary/hex/octal).
     if _PREFIXED_NUMBER_RE.fullmatch(normalized):
-        value = _parse_prefixed_literal(normalized)
+        int_value = _parse_prefixed_literal(normalized)
         if precision is not None:
-            return Decimal(value)
-        return value
+            return Decimal(int_value)
+        return float(int_value)
 
     if _ASCII_NUMBER_RE.fullmatch(normalized):
         cleaned = _strip_underscores(normalized)

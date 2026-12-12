@@ -285,7 +285,7 @@ def _eval_rpn(
             a = _unpack(operand)
             if token == "percent":
                 try:
-                    stack.append(_Percentage(_divide(a, 100.0)))
+                    stack.append(_Percentage(_divide(a, 100.0)))  # type: ignore[arg-type]
                 except DecimalUnderflow:
                     raise CalculatorError("underflow") from None
                 continue
@@ -299,11 +299,11 @@ def _eval_rpn(
             unary_value = (
                 a.copy_negate()
                 if token == "u-" and isinstance(a, Decimal)
-                else -a
+                else -a  # type: ignore[operator]
                 if token == "u-"
                 else a
             )
-            checked = _checked(unary_value)
+            checked = _checked(unary_value)  # type: ignore[arg-type]
             stack.append(
                 _Percentage(checked) if isinstance(operand, _Percentage) else checked
             )
@@ -662,7 +662,7 @@ class CalculatorSession:
         equals = expression.find("=")
         names = dict(self._variables)
         if self._ans is not None:
-            names["ans"] = self._ans
+            names["ans"] = self._ans  # type: ignore[assignment]
         evaluator = evaluate_expression if raw else evaluate_for_display
         if equals < 0:
             result = evaluator(

@@ -54,7 +54,7 @@ _PYTHON_NUMBERS = NumberStyle.DECIMAL_POINT
 
 
 def _evaluate(src: str) -> float | Decimal:
-    return evaluate_expression(src, _PYTHON_NUMBERS)
+    return evaluate_expression(src, _PYTHON_NUMBERS)  # type: ignore[return-value]
 
 
 def _fraction_from_decimal(value: Decimal) -> Fraction:

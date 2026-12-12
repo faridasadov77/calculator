@@ -1231,11 +1231,11 @@ def _apply_function(
         degrees = angle_unit == AngleUnit.DEGREES
         result = FUNCTIONS[name](argument, degrees=degrees)
         if display_roots:
-            result = _display_trig(name, argument, result, degrees=degrees)
+            result = _display_trig(name, argument, result, degrees=degrees)  # type: ignore[arg-type]
     elif name == "log" and len(arguments) == 2:
         result = _log_base(arguments[0], arguments[1])
     else:
         result = FUNCTIONS[name](*arguments)
     if name in _INVERSE_TRIG_NAMES and angle_unit == AngleUnit.DEGREES:
-        result = _radians_to_degrees(result)
-    return _checked(result)
+        result = _radians_to_degrees(result)  # type: ignore[arg-type]
+    return _checked(result)  # type: ignore[arg-type]

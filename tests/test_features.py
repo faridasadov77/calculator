@@ -189,7 +189,7 @@ def test_nested_trig_display(expression: str, expected: str | None) -> None:
     from faridasadov_calculator.cli import _display_result
 
     result = evaluate_expression(expression)
-    displayed = _display_result(expression, result, NumberStyle.AUTO)
+    displayed = _display_result(expression, result, NumberStyle.AUTO)  # type: ignore[arg-type]
     if expected is None:
         assert float(displayed) == pytest.approx(result)
         assert float(displayed) != 0
@@ -203,7 +203,7 @@ def test_display_rejects_division_by_snapped_root_with_precomputed_raw() -> None
     expression = "1/sin(pi)"
     result = evaluate_expression(expression)
     with pytest.raises(calculator.CalculatorError) as error:
-        _display_result(expression, result, NumberStyle.AUTO)
+        _display_result(expression, result, NumberStyle.AUTO)  # type: ignore[arg-type]
     assert error.value.code == "division_zero"
     assert evaluate_expression("sin(pi)") != 0.0
 

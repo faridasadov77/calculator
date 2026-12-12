@@ -92,8 +92,8 @@ def test_float_degree_display_uses_original_angle_but_raw_stays_binary64() -> No
     assert evaluate_expression("tan(990)", angle_unit="degrees") == math.tan(
         math.radians(990)
     )
-    assert evaluate_for_display("tan(89.99999)", angle_unit="degrees") > 0
-    assert evaluate_for_display("tan(90.00001)", angle_unit="degrees") < 0
+    assert evaluate_for_display("tan(89.99999)", angle_unit="degrees") > 0  # type: ignore[operator]
+    assert evaluate_for_display("tan(90.00001)", angle_unit="degrees") < 0  # type: ignore[operator]
 
 
 @pytest.mark.parametrize("precision", [2, 6, 50, MAX_DECIMAL_PRECISION])

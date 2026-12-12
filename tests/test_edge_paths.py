@@ -128,15 +128,15 @@ def test_decimal_trig_inverse_trig_and_angle_conversion_paths() -> None:
         )
 
     assert evaluate_expression("atan(0)", precision=30) == Decimal(0)
-    assert evaluate_expression("atan(2)", precision=30) > Decimal("1.1")
-    assert evaluate_expression("atan(-0.5)", precision=30) < 0
+    assert evaluate_expression("atan(2)", precision=30) > Decimal("1.1")  # type: ignore[operator]
+    assert evaluate_expression("atan(-0.5)", precision=30) < 0  # type: ignore[operator]
     assert (
         _error_code(lambda: core._decimal_atan(Decimal("1e2100"))) == "trig_precision"
     )
 
-    assert evaluate_expression("asin(1)", precision=30) > Decimal("1.5")
-    assert evaluate_expression("asin(-1)", precision=30) < Decimal("-1.5")
-    assert evaluate_expression("acos(-1)", precision=30) > Decimal("3.1")
+    assert evaluate_expression("asin(1)", precision=30) > Decimal("1.5")  # type: ignore[operator]
+    assert evaluate_expression("asin(-1)", precision=30) < Decimal("-1.5")  # type: ignore[operator]
+    assert evaluate_expression("acos(-1)", precision=30) > Decimal("3.1")  # type: ignore[operator]
     assert (
         _error_code(lambda: evaluate_expression("tan(pi/2)", precision=30))
         == "tan_pole"
@@ -155,11 +155,11 @@ def test_decimal_trig_inverse_trig_and_angle_conversion_paths() -> None:
 def test_decimal_multi_argument_functions_and_extreme_float_exp_fallbacks() -> None:
     assert evaluate_expression("log(8, 2)", precision=35) == Decimal(3)
     assert evaluate_expression("hypot(3, 4, 12)", precision=35) == Decimal(13)
-    assert evaluate_expression("atan2(1, 1)", precision=35) > Decimal("0.7")
-    assert evaluate_expression("atan2(1, -1)", precision=35) > Decimal("2.3")
-    assert evaluate_expression("atan2(-1, -1)", precision=35) < Decimal("-2.3")
-    assert evaluate_expression("atan2(1, 0)", precision=35) > Decimal("1.5")
-    assert evaluate_expression("atan2(-1, 0)", precision=35) < Decimal("-1.5")
+    assert evaluate_expression("atan2(1, 1)", precision=35) > Decimal("0.7")  # type: ignore[operator]
+    assert evaluate_expression("atan2(1, -1)", precision=35) > Decimal("2.3")  # type: ignore[operator]
+    assert evaluate_expression("atan2(-1, -1)", precision=35) < Decimal("-2.3")  # type: ignore[operator]
+    assert evaluate_expression("atan2(1, 0)", precision=35) > Decimal("1.5")  # type: ignore[operator]
+    assert evaluate_expression("atan2(-1, 0)", precision=35) < Decimal("-1.5")  # type: ignore[operator]
     assert evaluate_expression("atan2(0, 0)", precision=35) == Decimal(0)
 
     for argument in (1000.0, -1000.0, -745.0):

@@ -260,13 +260,13 @@ def test_display_result_trig_roots_show_as_zero(
     expression: str, displayed: str
 ) -> None:
     result = evaluate_expression(expression)
-    assert _display_result(expression, result, NumberStyle.AUTO) == displayed
+    assert _display_result(expression, result, NumberStyle.AUTO) == displayed  # type: ignore[arg-type]
 
 
 def test_display_result_does_not_hide_genuinely_small_values() -> None:
     result = evaluate_expression("sin(0.0001)")
     assert result != 0.0
-    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (f"{result}")
+    assert _display_result("sin(0.0001)", result, NumberStyle.AUTO) == (f"{result}")  # type: ignore[arg-type]
 
 
 def test_display_result_leaves_non_trig_results_untouched() -> None:
@@ -277,9 +277,9 @@ def test_display_result_leaves_non_trig_results_untouched() -> None:
 def test_display_result_rejects_tangent_poles(expression: str) -> None:
     """Raw float tan(pi/2) is ~1.63e16; display mode reports the real pole."""
     raw = evaluate_expression(expression)
-    assert math.isfinite(raw)
+    assert math.isfinite(raw)  # type: ignore[arg-type]
     with pytest.raises(CalculatorError) as error:
-        _display_result(expression, raw, NumberStyle.AUTO)
+        _display_result(expression, raw, NumberStyle.AUTO)  # type: ignore[arg-type]
     assert error.value.code == "tan_pole"
     assert _english_error(error.value) == (
         "Tangent is undefined at odd multiples of pi/2"

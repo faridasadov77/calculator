@@ -334,12 +334,48 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   `abs`. Uses binary64 components, principal branches, and radians; it
   does not support real-only functions, percentages, or modulo. With `--json`,
   `result` has numeric `real` and `imag` fields and `number_type` is `"complex"`.
-- **Symbolic:** expand and collect powers of `x` or take the first derivative.
-  Coefficients are exact rationals; only division by nonzero constants and
-  nonnegative integer powers are supported. This is polynomial algebra, not
-  a general equation solver. Inputs are limited to 512 characters, degree 32,
-  and bounded literals and intermediate coefficients. JSON emits a string
-  result with `number_type` set to `"symbolic"`.
+- **Symbolic CAS:** `--cas` starts a separate symbolic REPL; `--cas -e EXPR`
+  evaluates one expression. Unknown identifiers become symbols, decimal
+  literals are exact rationals, assignments and `ans` persist within a session,
+  and `?` requests a compact analysis. The safe grammar allows only arithmetic,
+  implicit multiplication, and an explicit SymPy function allowlist; it never
+  evaluates Python source. Examples:
+
+  ```console
+  $ calculator --language en --cas -e '1/3 + 0.1'
+  Result: 13/30
+  $ calculator --language en --solve -e 'x^2 + 2 = 11'
+  Result: [-3, 3]
+  $ calculator --language en --differentiate --wrt x --order 2 -e 'sin(x)*exp(x)'
+  Result: 2*exp(x)*cos(x)
+  $ calculator --language en --limit x 0 -e 'sin(x)/x'
+  Result: 1
+  $ calculator --language en --series x 0 5 -e 'exp(x)'
+  Result: 1 + x + x^2/2 + x^3/6 + x^4/24 + O(x^5)
+  ```
+
+  The standalone `--simplify`, `--differentiate`, `--solve`, `--integrate`,
+  `--factor`, `--expand`, `--analyze`, `--limit`, and `--series` options use
+  this CAS without changing the default numeric evaluator. `--wrt` selects a
+  differentiation/integration variable, `--order` sets a derivative order,
+  `--latex` prints a LaTeX representation, and `--json` returns exact symbolic
+  text plus an `approx` field when useful. `--precision` controls only displayed
+  approximation (2–1000 digits); exact rational and `i` results stay exact.
+  The Python API exposes `parse_symbolic`, `symbolic_operation`,
+  `evaluate_symbolic`, and the stateful `SymbolicSession`.
+
+  Matrix literals use nested rows, for example `((1,2),(3,4))`, and common
+  matrix functions (`det`, `trace`, `inv`, `rank`, `eigenvals`, and others) are
+  allowlisted. In decimal-comma mode, use semicolons between cells within each
+  row, such as `((1,5;2,5),(3,5;4,5))`. Expressions are limited to 4096
+  characters, 512 operations, 64 symbols, a 32×32 matrix, and bounded symbolic
+  result size/expansion to keep calculations predictable.
+
+- **Legacy polynomial helper:** `simplify_polynomial()` remains available for
+  callers that need the original dependency-light `x`-polynomial API. It is
+  separate from the SymPy-powered CAS and keeps its original degree and size
+  limits. CAS support installs with the project because `sympy>=1.13` is a
+  runtime dependency.
 - **Units:** the result is a `Decimal` (50 significant digits by default;
   override with `--precision` or `precision=`). The CLI evaluates the input
   expression at no less than 50 digits before converting. Convert between units of the
@@ -552,6 +588,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | File | Covers |
 | --- | --- |
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
+| `tests/test_cas.py` | safe symbolic parsing, SymPy operations, matrices, limits, rendering, and CLI CAS modes |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_cli_preview.py` | live preview results and session-state isolation |

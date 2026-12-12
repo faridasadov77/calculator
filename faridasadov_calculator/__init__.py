@@ -1,6 +1,17 @@
 """Public calculator API and executable entry point."""
 
 from ._version import __version__
+from .cas import (
+    MAX_CAS_EXPRESSION_LENGTH,
+    MAX_CAS_OPERATIONS,
+    SymbolicSession,
+    evaluate_symbolic,
+    format_symbolic_latex,
+    format_symbolic_result,
+    parse_symbolic,
+    symbolic_json_result,
+    symbolic_operation,
+)
 from .cli import main, parse_style, run
 from .complex_numbers import evaluate_complex
 from .core import (
@@ -32,6 +43,8 @@ __all__ = [
     "CalculatorError",
     "CalculatorSession",
     "FUNCTIONS",
+    "MAX_CAS_EXPRESSION_LENGTH",
+    "MAX_CAS_OPERATIONS",
     "MAX_DECIMAL_PRECISION",
     "MAX_EXPRESSION_LENGTH",
     "MAX_FACTORIAL",
@@ -39,8 +52,12 @@ __all__ = [
     "OPERATORS",
     "Token",
     "TokenType",
+    "SymbolicSession",
     "__version__",
     "convert_units",
+    "evaluate_symbolic",
+    "format_symbolic_latex",
+    "format_symbolic_result",
     "eval_rpn",
     "evaluate_complex",
     "evaluate_display",
@@ -49,8 +66,11 @@ __all__ = [
     "main",
     "parse_number",
     "parse_style",
+    "parse_symbolic",
     "run",
     "to_rpn",
     "simplify_polynomial",
+    "symbolic_json_result",
+    "symbolic_operation",
     "tokenize",
 ]

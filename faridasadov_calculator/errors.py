@@ -142,6 +142,78 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Polinomun derecesi veya katsayı büyüklüğü sınırı aşıldı",
         "Polynomial degree or coefficient size limit exceeded",
     ),
+    "cas_unavailable": (
+        "Sembolik matematik için SymPy kurulmalıdır",
+        "SymPy must be installed to use symbolic mathematics",
+    ),
+    "cas_limit": (
+        "Sembolik hesaplama sınırı aşıldı ({limit})",
+        "Symbolic computation limit exceeded ({limit})",
+    ),
+    "cas_invalid_assumptions": (
+        "Sembol varsayımları geçersiz",
+        "Invalid symbolic assumptions",
+    ),
+    "cas_invalid_names": (
+        "Sembol değerleri geçersiz",
+        "Invalid symbolic names",
+    ),
+    "cas_invalid_name": (
+        "Geçersiz sembol adı: '{name}'",
+        "Invalid symbolic name: '{name}'",
+    ),
+    "cas_reserved_name": (
+        "'{name}' sembol adı olarak kullanılamaz",
+        "'{name}' cannot be used as a symbolic name",
+    ),
+    "cas_invalid_value": (
+        "'{name}' geçerli bir sembolik sayı veya ifade değil",
+        "'{name}' is not a valid symbolic number or expression",
+    ),
+    "cas_function_arguments": (
+        "'{function}' fonksiyonuna geçersiz sayıda bağımsız değişken verildi",
+        "Invalid number of arguments for '{function}'",
+    ),
+    "cas_unknown_function": (
+        "Sembolik fonksiyon izin verilenler arasında değil: '{function}'",
+        "Symbolic function is not allow-listed: '{function}'",
+    ),
+    "cas_function_error": (
+        "'{function}' sembolik fonksiyonu bu girdilerle çalıştırılamadı",
+        "Symbolic function '{function}' could not be applied to these arguments",
+    ),
+    "cas_result_error": (
+        "Sembolik sonuç güvenli biçimde oluşturulamadı",
+        "The symbolic result could not be represented safely",
+    ),
+    "cas_invalid_equation": (
+        "Denklem tek bir '=' içermeli ve iki tarafı da dolu olmalıdır",
+        "An equation must contain one '=' with a non-empty expression on each side",
+    ),
+    "cas_invalid_matrix": (
+        "Matris satırları boş hücre içeremez",
+        "Matrix rows cannot contain empty cells",
+    ),
+    "cas_matrix_shape": (
+        "Matris satırlarının sütun sayıları eşit olmalıdır",
+        "Matrix rows must have the same number of columns",
+    ),
+    "cas_operation_error": (
+        "Sembolik '{operation}' işlemi çözülemedi",
+        "Symbolic '{operation}' operation could not be completed",
+    ),
+    "cas_unknown_operation": (
+        "Bilinmeyen sembolik işlem: '{operation}'",
+        "Unknown symbolic operation: '{operation}'",
+    ),
+    "cas_order_range": (
+        "Türev/seri derecesi 1 ile {maximum} arasında olmalıdır",
+        "Derivative/series order must be between 1 and {maximum}",
+    ),
+    "cas_invalid_direction": (
+        "Limit yönü '+' veya '-' olmalıdır",
+        "Limit direction must be '+' or '-'",
+    ),
     "unknown_unit": (
         "Bilinmeyen birim: '{unit}'",
         "Unknown unit: '{unit}'",

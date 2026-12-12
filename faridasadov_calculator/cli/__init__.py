@@ -16,6 +16,14 @@ from functools import partial
 from typing import Any, Callable, Mapping, NoReturn, Sequence, TextIO
 
 from .._version import __version__
+from ..cas import (
+    MAX_CAS_OPERATIONS,
+    SymbolicSession,
+    format_symbolic_latex,
+    format_symbolic_result,
+    symbolic_json_result,
+    symbolic_operation,
+)
 from ..complex_numbers import evaluate_complex
 from ..core import (
     CONSTANTS,
@@ -35,7 +43,6 @@ from ..number import (
     coerce_style,
     validate_precision,
 )
-from ..symbolic import simplify_polynomial
 from ..units import convert_units
 
 _STYLE_LABELS = {
@@ -354,6 +361,13 @@ def _build_parser(
     )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
+        "--cas",
+        action="store_true",
+        help="enter symbolic CAS mode (exact rationals, symbols, and SymPy)"
+        if english
+        else "sembolik CAS kipini aç (tam kesirler, semboller ve SymPy)",
+    )
+    modes.add_argument(
         "--complex",
         action="store_true",
         help="use complex numbers with -e"
@@ -363,16 +377,67 @@ def _build_parser(
     modes.add_argument(
         "--simplify",
         action="store_true",
-        help="expand and simplify a polynomial with -e"
+        help="symbolically simplify an expression with -e"
         if english
-        else "-e ile x polinomunu aç ve sadeleştir",
+        else "-e ifadesini sembolik olarak sadeleştir",
     )
     modes.add_argument(
         "--differentiate",
         action="store_true",
-        help="differentiate a polynomial in x with -e"
+        help="symbolically differentiate with respect to --wrt"
         if english
-        else "-e ile x polinomunun türevini al",
+        else "--wrt değişkenine göre sembolik türev al",
+    )
+    modes.add_argument(
+        "--solve",
+        action="store_true",
+        help="solve an equation or expression equal to zero with -e"
+        if english
+        else "-e denklemine veya sıfıra eşit ifadeye çözüm bul",
+    )
+    modes.add_argument(
+        "--integrate",
+        action="store_true",
+        help="symbolically integrate with respect to --wrt"
+        if english
+        else "--wrt değişkenine göre sembolik integral al",
+    )
+    modes.add_argument(
+        "--factor",
+        action="store_true",
+        help="factor a symbolic expression with -e"
+        if english
+        else "-e ifadesini çarpanlarına ayır",
+    )
+    modes.add_argument(
+        "--expand",
+        action="store_true",
+        help="expand a symbolic expression with -e"
+        if english
+        else "-e sembolik ifadesini aç",
+    )
+    modes.add_argument(
+        "--analyze",
+        action="store_true",
+        help="show symbolic analysis for -e"
+        if english
+        else "-e ifadesinin sembolik analizini göster",
+    )
+    modes.add_argument(
+        "--limit",
+        nargs=2,
+        metavar=("VARIABLE", "POINT"),
+        help="compute a limit, e.g. --limit x 0 -e 'sin(x)/x'"
+        if english
+        else "limit hesapla; örn. --limit x 0 -e 'sin(x)/x'",
+    )
+    modes.add_argument(
+        "--series",
+        nargs=3,
+        metavar=("VARIABLE", "POINT", "ORDER"),
+        help="compute a series, e.g. --series x 0 6 -e 'exp(x)'"
+        if english
+        else "seri açılımı al; örn. --series x 0 6 -e 'exp(x)'",
     )
     modes.add_argument(
         "--convert",
@@ -381,6 +446,30 @@ def _build_parser(
         help="convert the value of -e between units"
         if english
         else "-e değerini belirtilen birimler arasında çevir",
+    )
+    parser.add_argument(
+        "--wrt",
+        default="x",
+        metavar="VARIABLE",
+        help="differentiation/integration variable (default: x)"
+        if english
+        else "türev/integral değişkeni (varsayılan: x)",
+    )
+    parser.add_argument(
+        "--order",
+        type=int,
+        default=1,
+        metavar="N",
+        help="derivative order (1..32; default: 1)"
+        if english
+        else "türev derecesi (1..32; varsayılan: 1)",
+    )
+    parser.add_argument(
+        "--latex",
+        action="store_true",
+        help="print the symbolic result as LaTeX"
+        if english
+        else "sembolik sonucu LaTeX olarak yazdır",
     )
     parser.add_argument(
         "file",
@@ -501,6 +590,34 @@ def _json_success(
     if line is not None:
         fields.append(f'"line":{line}')
     return "{" + ",".join(fields) + "}"
+
+
+def _json_symbolic_success(
+    result: Any,
+    *,
+    precision: int | None = None,
+    assignment: str | None = None,
+    line: int | None = None,
+    latex: bool = False,
+) -> str:
+    """Render a JSON Lines symbolic result with exact text and optional metadata."""
+    payload = symbolic_json_result(result, precision=precision or 15)
+    if assignment is not None:
+        payload["assignment"] = assignment
+    if line is not None:
+        payload["line"] = line
+    if latex:
+        payload["latex"] = format_symbolic_latex(result)
+    return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+
+
+def _format_symbolic_cli(
+    result: Any, *, precision: int | None = None, latex: bool = False
+) -> str:
+    """Format one symbolic CLI value or its LaTeX representation."""
+    if latex:
+        return format_symbolic_latex(result)
+    return format_symbolic_result(result, precision=precision or 15)
 
 
 def _json_error(error: ValueError, language: str, *, line: int | None = None) -> str:
@@ -721,6 +838,41 @@ def _create_preview_reader(
     return read
 
 
+def _create_symbolic_preview_reader(
+    session: SymbolicSession, language: str, *, max_operations: int | None
+) -> Callable[[str], str] | None:
+    """Create a read-only live preview for CAS expressions."""
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.formatted_text import FormattedText
+    except ImportError:
+        return None
+    prompt_session: PromptSession[str] = PromptSession()
+
+    def bottom_toolbar() -> FormattedText:
+        expression = prompt_session.default_buffer.text
+        if not expression.strip() or expression.rstrip().endswith("?"):
+            return FormattedText([])
+        preview_session = deepcopy(session)
+        try:
+            result = preview_session.evaluate(
+                expression,
+                max_operations=MAX_CAS_OPERATIONS
+                if max_operations is None
+                else max_operations,
+            )
+        except ValueError:
+            return FormattedText([])
+        label = "Preview" if language == "en" else "Önizleme"
+        rendered = _format_symbolic_cli(result)
+        return FormattedText([("class:bottom-toolbar", f" {label}: {rendered} ")])
+
+    def read(prompt: str) -> str:
+        return prompt_session.prompt(prompt, bottom_toolbar=bottom_toolbar)
+
+    return read
+
+
 from .repl import _run_batch, _run_batch_file  # noqa: E402
 
 
@@ -746,9 +898,20 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         "--precision",
         "--max-operations",
         "--angle-unit",
+        "--cas",
         "--complex",
         "--simplify",
         "--differentiate",
+        "--solve",
+        "--integrate",
+        "--factor",
+        "--expand",
+        "--analyze",
+        "--limit",
+        "--series",
+        "--wrt",
+        "--order",
+        "--latex",
         "--convert",
         "--",
     }
@@ -840,40 +1003,106 @@ def _main(
         )
     angle_unit = AngleUnit(args.angle_unit)
 
-    symbolic = args.simplify or args.differentiate
+    symbolic = any(
+        (
+            args.simplify,
+            args.differentiate,
+            args.solve,
+            args.integrate,
+            args.factor,
+            args.expand,
+            args.analyze,
+            args.limit is not None,
+            args.series is not None,
+        )
+    )
     advanced = args.complex or symbolic or args.convert is not None
     if advanced and args.expression is None:
         parser.error(
-            "--complex, --simplify, --differentiate and --convert require -e"
+            "symbolic operations, --complex and --convert require -e"
             if lang == "en"
-            else "--complex, --simplify, --differentiate ve --convert için -e gerekir"
+            else "sembolik işlemler, --complex ve --convert için -e gerekir"
+        )
+    if args.latex and not (args.cas or symbolic):
+        parser.error(
+            "--latex requires --cas or a symbolic operation"
+            if lang == "en"
+            else "--latex için --cas veya sembolik bir işlem gerekir"
         )
     if (args.complex or symbolic) and (
         precision is not None or angle_unit != AngleUnit.RADIANS
     ):
         parser.error(
-            "complex and symbolic modes do not support --precision or degrees"
+            "complex and symbolic operations do not support --precision or degrees"
             if lang == "en"
-            else "karmaşık ve sembolik kipler --precision veya dereceyi desteklemez"
+            else "karmaşık ve sembolik işlemler --precision veya dereceyi desteklemez"
+        )
+    if args.cas and angle_unit != AngleUnit.RADIANS:
+        parser.error(
+            "--cas uses symbolic radians and does not accept --angle-unit degrees"
+            if lang == "en"
+            else "--cas sembolik radyan kullanır; --angle-unit degrees desteklenmez"
         )
 
     # Single-expression mode: output one value/record and do not print a banner.
     if args.expression is not None:
-        session = CalculatorSession(
+        single_session = CalculatorSession(
             number_style, precision=precision, angle_unit=angle_unit
         )
+        symbolic_assignment: str | None = None
         try:
             _validate_single_expression(args.expression)
-            result: float | Decimal | complex | str
-            if args.complex:
+            result: Any
+            if args.cas:
+                cas_session = SymbolicSession(number_style)
+                result = cas_session.evaluate(
+                    args.expression,
+                    max_operations=MAX_CAS_OPERATIONS
+                    if max_operations is None
+                    else max_operations,
+                )
+                symbolic_assignment = cas_session.last_assignment
+            elif args.complex:
                 result = evaluate_complex(
                     args.expression, number_style, max_operations=max_operations
                 )
             elif symbolic:
-                result = simplify_polynomial(
+                if args.simplify:
+                    operation = "simplify"
+                elif args.differentiate:
+                    operation = "differentiate"
+                elif args.solve:
+                    operation = "solve"
+                elif args.integrate:
+                    operation = "integrate"
+                elif args.factor:
+                    operation = "factor"
+                elif args.expand:
+                    operation = "expand"
+                elif args.analyze:
+                    operation = "analyze"
+                elif args.limit is not None:
+                    operation = "limit"
+                else:
+                    operation = "series"
+                variable = args.wrt
+                point: str | int = "0"
+                order = args.order
+                if args.limit is not None:
+                    variable, point = args.limit
+                if args.series is not None:
+                    variable, point, order_text = args.series
+                    try:
+                        order = int(order_text)
+                    except ValueError:
+                        parser.error("--series ORDER must be an integer")
+                result = symbolic_operation(
                     args.expression,
+                    operation,
                     number_style,
-                    derivative=args.differentiate,
+                    variable=variable,
+                    point=point,
+                    order=order,
                     max_operations=max_operations,
                 )
             elif args.convert is not None:
@@ -887,7 +1116,7 @@ def _main(
                 )
                 result = convert_units(value, *args.convert, precision=precision)
             else:
-                result = session.evaluate(
+                result = single_session.evaluate(
                     args.expression, raw=args.raw, max_operations=max_operations
                 )
         except ValueError as error:
@@ -897,7 +1126,25 @@ def _main(
                 _print_diagnostic(error, lang, stderr, expr=args.expression)
             sys.exit(1)
         label = "Result" if lang == "en" else "Sonuç"
-        if isinstance(result, complex):
+        if args.cas or symbolic:
+            if args.json:
+                print(
+                    _json_symbolic_success(
+                        result,
+                        precision=precision,
+                        assignment=symbolic_assignment,
+                        latex=args.latex,
+                    )
+                )
+            else:
+                rendered = _format_symbolic_cli(
+                    result, precision=precision, latex=args.latex
+                )
+                if symbolic_assignment is not None:
+                    print(f"{symbolic_assignment} = {rendered}")
+                else:
+                    print(f"{label}: {rendered}")
+        elif isinstance(result, complex):
             if args.json:
                 print(
                     json.dumps(
@@ -927,9 +1174,9 @@ def _main(
             else:
                 print(f"{label}: {result}")
         elif args.json:
-            print(_json_success(result, assignment=session.last_assignment))
-        elif session.last_assignment is not None:
-            print(f"{session.last_assignment} = {_format_result(result)}")
+            print(_json_success(result, assignment=single_session.last_assignment))
+        elif single_session.last_assignment is not None:
+            print(f"{single_session.last_assignment} = {_format_result(result)}")
         else:
             print(f"{label}: {_format_result(result)}")
         return
@@ -947,6 +1194,8 @@ def _main(
                     precision=precision,
                     angle_unit=angle_unit,
                     max_operations=max_operations,
+                    cas=args.cas,
+                    latex=args.latex,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -960,6 +1209,8 @@ def _main(
                     precision=precision,
                     angle_unit=angle_unit,
                     max_operations=max_operations,
+                    cas=args.cas,
+                    latex=args.latex,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -977,7 +1228,19 @@ def _main(
         return
 
     if not args.json:
-        if lang == "en":
+        if args.cas:
+            print("Symbolic CAS" if lang == "en" else "Sembolik CAS")
+            print(
+                "Exact rationals, automatic symbols, calculus, equation solving, and SymPy functions"
+                if lang == "en"
+                else "Tam kesirler, otomatik semboller, kalkülüs, denklem çözümü ve SymPy fonksiyonları"
+            )
+            print(
+                "Append '?' for expression analysis; enter 'q' or 'quit' to exit"
+                if lang == "en"
+                else "İfade analizi için sonuna '?' ekleyin; çıkmak için 'q' veya 'quit' yazın"
+            )
+        elif lang == "en":
             print("Calculator")
             print(
                 "Operators: +, -, *, /, % (remainder or postfix percent), ** or ^ (power); Unicode aliases and implicit multiplication supported"
@@ -1026,9 +1289,13 @@ def _main(
             raise EOFError
         return line
 
-    session = CalculatorSession(
-        number_style, precision=precision, angle_unit=angle_unit
-    )
+    session: CalculatorSession | SymbolicSession
+    if args.cas:
+        session = SymbolicSession(number_style)
+    else:
+        session = CalculatorSession(
+            number_style, precision=precision, angle_unit=angle_unit
+        )
     preview_reader = None
     if (
         not args.json
@@ -1037,9 +1304,14 @@ def _main(
         and _is_tty(stdin)
         and _is_tty(stdout)
     ):
-        preview_reader = _create_preview_reader(
-            session, lang, raw=args.raw, max_operations=max_operations
-        )
+        if isinstance(session, SymbolicSession):
+            preview_reader = _create_symbolic_preview_reader(
+                session, lang, max_operations=max_operations
+            )
+        else:
+            preview_reader = _create_preview_reader(
+                session, lang, raw=args.raw, max_operations=max_operations
+            )
 
     while True:
         expr: str | None = None
@@ -1047,11 +1319,18 @@ def _main(
             if args.json:
                 expr = _read_json_stream()
             else:
-                prompt = (
-                    "\nEnter expression (e.g. 5 + 3): "
-                    if lang == "en"
-                    else "\nİşlem girin (örn: 5 + 3): "
-                )
+                if args.cas:
+                    prompt = (
+                        "\nSymbolic expression: "
+                        if lang == "en"
+                        else "\nSembolik ifade: "
+                    )
+                else:
+                    prompt = (
+                        "\nEnter expression (e.g. 5 + 3): "
+                        if lang == "en"
+                        else "\nİşlem girin (örn: 5 + 3): "
+                    )
                 if preview_reader is not None:
                     expr = _read_interactive_with_preview(prompt, preview_reader)
                 elif custom_streams:
@@ -1062,15 +1341,44 @@ def _main(
                 break
             if not expr.strip():
                 continue
-            result = session.evaluate(expr, raw=args.raw, max_operations=max_operations)
-            if args.json:
-                print(_json_success(result, assignment=session.last_assignment))
-            elif session.last_assignment is not None:
-                print(f"{session.last_assignment} = {_format_result(result)}")
-            else:
-                print(
-                    f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}"
+            if isinstance(session, SymbolicSession):
+                result = session.evaluate(
+                    expr,
+                    max_operations=MAX_CAS_OPERATIONS
+                    if max_operations is None
+                    else max_operations,
                 )
+                if args.json:
+                    print(
+                        _json_symbolic_success(
+                            result,
+                            precision=precision,
+                            assignment=session.last_assignment,
+                            latex=args.latex,
+                        )
+                    )
+                elif session.last_assignment is not None:
+                    print(
+                        f"{session.last_assignment} = "
+                        f"{_format_symbolic_cli(result, precision=precision, latex=args.latex)}"
+                    )
+                else:
+                    print(
+                        f"{'Result' if lang == 'en' else 'Sonuç'}: "
+                        f"{_format_symbolic_cli(result, precision=precision, latex=args.latex)}"
+                    )
+            else:
+                result = session.evaluate(
+                    expr, raw=args.raw, max_operations=max_operations
+                )
+                if args.json:
+                    print(_json_success(result, assignment=session.last_assignment))
+                elif session.last_assignment is not None:
+                    print(f"{session.last_assignment} = {_format_result(result)}")
+                else:
+                    print(
+                        f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}"
+                    )
 
         except ValueError as error:
             if args.json:

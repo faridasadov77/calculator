@@ -115,6 +115,8 @@ def tokenize(
     *,
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
+    allow_unknown_names: bool = False,
+    function_names: frozenset[str] = frozenset(),
 ) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).
 
@@ -124,9 +126,12 @@ def tokenize(
     ``names`` optionally supplies extra constants keyed by lowercase canonical
     name (such as ``{"ans": ...}``); identifiers in ``expr`` match those keys
     case-insensitively. Built-in functions and ``pi``/``e``/``tau`` cannot be
-    shadowed. Set ``precision`` to 2..1000 for Decimal literals. The input is
-    never stripped, so ``Token.position`` indexes ``expr`` directly. Unicode
-    decimal digits and minus signs are normalized without changing that position.
+    shadowed. Set ``precision`` to 2..1000 for Decimal literals.
+    ``allow_unknown_names`` and ``function_names`` are reserved for the safe
+    symbolic parser: they extend the recognized identifiers and functions
+    without changing the default numeric grammar. The input is never stripped,
+    so ``Token.position`` indexes ``expr`` directly. Unicode decimal digits
+    and minus signs are normalized without changing that position.
     """
     _check_length(expr)
     style = coerce_style(style)
@@ -290,6 +295,22 @@ def tokenize(
             j = i
             while j < len(source) and (source[j].isalpha() or source[j] == "\u0307"):
                 j += 1
+            # The symbolic grammar also accepts indexed names such as x_1 and
+            # Greek names. Keep this opt-in so ordinary calculator parsing does
+            # not change its established identifier/implicit-product rules.
+            if (
+                allow_unknown_names
+                and j < len(source)
+                and source[j] == "_"
+                and j + 1 < len(source)
+                and (source[j + 1].isalnum() or source[j + 1] == "\u0307")
+            ):
+                k = j + 1
+                while k < len(source) and (
+                    source[k].isalnum() or source[k] in "_\u0307"
+                ):
+                    k += 1
+                j = k
             # An explicitly bound mixed name (x2y) wins over x * 2 * y.
             # Probe each alphanumeric run only once: repeatedly searching
             # the suffixes of an unbound x2x2... would take quadratic time.
@@ -304,12 +325,20 @@ def tokenize(
                 # Otherwise keep suffixes like log2 and count2, and the
                 # implicit multiplication in pi2 and ans2.
                 candidate = _normalize_word(source[i:k])
-                if candidate in FUNCTIONS or (names is not None and candidate in names):
+                if (
+                    candidate in FUNCTIONS
+                    or candidate in function_names
+                    or (names is not None and candidate in names)
+                ):
                     j = k
             word = _normalize_word(source[i:j])
-            if word in FUNCTIONS:
+            if word in FUNCTIONS or word in function_names:
                 tokens.append(Token(TokenType.FUNCTION, word, position=i))
-            elif word in CONSTANTS or (names is not None and word in names):
+            elif (
+                word in CONSTANTS
+                or (names is not None and word in names)
+                or allow_unknown_names
+            ):
                 tokens.append(Token(TokenType.CONSTANT, word, position=i))
             elif NAN_INF_RE.fullmatch(word):
                 # nan/inf/infinity are not valid numbers in this calculator.

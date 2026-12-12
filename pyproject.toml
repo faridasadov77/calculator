@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "faridasadov-expression-calculator"
 dynamic = ["version"]
-description = "A small expression calculator with Turkish and English CLI support."
+description = "A safe expression calculator and symbolic math system with Turkish and English CLI support."
 readme = "README.md"
 requires-python = ">=3.10"
 # SPDX license expression (PEP 639); the full text is in LICENSE.
@@ -16,7 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
-dependencies = ["prompt-toolkit>=3.0"]
+dependencies = ["prompt-toolkit>=3.0", "sympy>=1.13"]
 
 [project.urls]
 Repository = "https://github.com/faridasadov77/calculator"
@@ -96,5 +96,5 @@ exclude = ["^build/", "^dist/"]
 # mpmath ships no py.typed marker, so its untyped stubs would fail strict
 # mode; the reference tests only need it to compute, not to type-check.
 [[tool.mypy.overrides]]
-module = "mpmath"
+module = ["mpmath", "sympy"]
 ignore_missing_imports = true

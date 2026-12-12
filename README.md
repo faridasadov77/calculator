@@ -494,6 +494,8 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   Sonuç: 33
   $ calculator --unit-prefixes -e '4G / 3.2n'
   Sonuç: 1.2499999999999997e+18
+  $ calculator --unit-prefixes --complex -e '4G / 3.2n'
+  Sonuç: 1.2499999999999997e+18+0i
   ```
 
   Sizes and prefixes are ordinary constants: they can be stored, divided, and
@@ -501,8 +503,8 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   prefix letter such as `k` in `2k` is an unknown name (or a symbol in CAS
   mode); an explicitly bound name always wins over a prefix. The same option
   exists in the Python API as `unit_prefixes=` on `evaluate_expression`,
-  `CalculatorSession`, `SymbolicSession`, `parse_symbolic`, and
-  `symbolic_operation`.
+  `evaluate_complex`, `CalculatorSession`, `SymbolicSession`, `parse_symbolic`,
+  and `symbolic_operation`.
 
 ## Number formats and locale
 

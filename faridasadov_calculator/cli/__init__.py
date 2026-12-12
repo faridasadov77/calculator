@@ -1149,7 +1149,10 @@ def _main(
                 symbolic_assignment = cas_session.last_assignment
             elif args.complex:
                 result = evaluate_complex(
-                    args.expression, number_style, max_operations=max_operations
+                    args.expression,
+                    number_style,
+                    max_operations=max_operations,
+                    unit_prefixes=args.unit_prefixes,
                 )
             elif symbolic:
                 if args.simplify:

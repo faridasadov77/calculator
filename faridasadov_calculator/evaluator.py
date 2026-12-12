@@ -48,6 +48,7 @@ from .tokenizer import (
     _validate_tokens,
     insert_implicit_multiplication,
 )
+from .units import ENGINEERING_PREFIXES, SIZE_ABBREVIATIONS
 
 _PRECEDENCE = {
     "|": 1,
@@ -64,6 +65,11 @@ _PRECEDENCE = {
     "u+": 6,
     "bnot": 6,
     "**": 7,
+    # The prefix radical binds tighter than "**", so "√2**3" is sqrt(2)**3.
+    "sqrt": 8,
+    # Implicit products with size/prefix constants ("1MB") group tighter than
+    # the surrounding arithmetic so "x/1MB" is x / (1 * MB).
+    "*u": 9,
 }
 
 
@@ -116,16 +122,39 @@ def _to_rpn(
                 output.append(
                     _named_value(name, names[name], token.position, precision=precision)
                 )
+            elif name in SIZE_ABBREVIATIONS:
+                output.append(
+                    _number_token_value(
+                        SIZE_ABBREVIATIONS[name], token.position, precision
+                    )
+                )
+            elif name in ENGINEERING_PREFIXES:
+                output.append(
+                    _number_token_value(
+                        ENGINEERING_PREFIXES[name], token.position, precision
+                    )
+                )
             else:
                 # Dropping an unknown constant would silently change the result.
                 raise CalculatorError(
                     "unknown_constant", name=token.value, position=token.position
                 )
-        elif token.type in (TokenType.UNARY_MINUS, TokenType.UNARY_PLUS):
-            if str(token.value) == "bnot":
+        elif token.type in (
+            TokenType.UNARY_MINUS,
+            TokenType.UNARY_PLUS,
+            TokenType.UNARY_SQRT,
+        ):
+            if token.type == TokenType.UNARY_SQRT:
+                operators.append("sqrt")
+            elif str(token.value) == "bnot":
                 operators.append("bnot")
             else:
                 operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
+        elif token.type == TokenType.FACTORIAL:
+            # Postfix operators apply to the operand already in the output.
+            output.append("factorial")
+        elif token.type == TokenType.DEGREE:
+            output.append("degree")
         elif token.type == TokenType.LPAREN:
             is_function_call = i > 0 and tokens[i - 1].type == TokenType.FUNCTION
             function_argument_counts.append(0 if is_function_call else None)
@@ -277,7 +306,7 @@ def _eval_rpn(
             stack.append(_number_token_value(token, None, precision))
         elif not isinstance(token, str):
             raise CalculatorError("invalid_expression")  # noqa: TRY004
-        elif token in ("u-", "u+", "bnot", "percent"):
+        elif token in ("u-", "u+", "bnot", "percent", "degree"):
             if not stack:
                 raise CalculatorError("invalid_expression")
             operand = stack.pop()
@@ -287,6 +316,16 @@ def _eval_rpn(
                     stack.append(_Percentage(_divide(a, 100.0)))  # type: ignore[arg-type]
                 except DecimalUnderflow:
                     raise CalculatorError("underflow") from None
+                continue
+            if token == "degree":
+                # The degree sign converts to radians: value * (pi / 180).
+                factor = _divide(_constant_value("pi", precision), 180.0)
+                degrees_value = _multiply(a, factor)  # type: ignore[arg-type]
+                stack.append(
+                    _Percentage(degrees_value)
+                    if isinstance(operand, _Percentage)
+                    else degrees_value
+                )
                 continue
             if token == "bnot":
                 unary_value = _core()._bitwise_not(a)
@@ -349,7 +388,7 @@ def _eval_rpn(
                 raise
             except ValueError:
                 raise CalculatorError("domain") from None
-        elif token in OPERATORS:
+        elif token in OPERATORS or token == "*u":
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
             right = stack.pop()
@@ -361,7 +400,10 @@ def _eval_rpn(
             try:
                 if token in ("+", "-") and isinstance(right, _Percentage):
                     b = _multiply(a, b)
-                stack.append(OPERATORS[token](a, b))
+                # "*u" only exists to group implicit unit products tighter in
+                # RPN; at evaluation time it is ordinary multiplication.
+                operation = OPERATORS["*" if token == "*u" else token]
+                stack.append(operation(a, b))
             except DecimalOverflow:
                 raise CalculatorError("overflow") from None
             except DecimalUnderflow:
@@ -396,12 +438,20 @@ def evaluate_expression(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Evaluate an expression using binary64 floats or optional Decimal precision.
 
     Numeric syntax includes arithmetic, right-associative ``**``/``^``,
     parentheses, implicit multiplication, Unicode decimal digits and the
-    common Unicode operators ``×``, ``·``, ``÷`` and ``−``. Functions include
+    common Unicode operators ``×``, ``·``, ``⋅``, ``∙``, ``•``, ``÷`` and ``−``.
+    Postfix ``!`` computes factorials, ``√`` is a prefix square root,
+    Unicode superscripts such as ``x²`` and ``10⁻²`` are exponents, and the
+    degree sign ``°`` converts to radians (multiplication by pi/180).
+    The size abbreviations ``KB``, ``MB``, ``GB`` and ``TB`` resolve to
+    numeric constants; ``unit_prefixes=True`` additionally enables the
+    engineering prefixes ``k``, ``M``, ``G``, ``m``, ``u``/``µ``/``μ``, ``n``
+    and ``p`` (for example ``2k`` is 2000). Functions include
     unary math functions plus ``min``/``max`` (two or more arguments),
     ``hypot`` (two or more), ``atan2(y, x)``, ``log(value, base)``, the
     statistics functions ``mean``, ``median``, ``stdev`` and ``variance``
@@ -428,7 +478,13 @@ def evaluate_expression(
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    rpn = _parse_expression(
+        expr,
+        style,
+        names=names,
+        precision=precision,
+        unit_prefixes=unit_prefixes,
+    )
     return cast(
         float | Decimal | str,
         _core().eval_rpn(
@@ -447,6 +503,7 @@ def _parse_expression(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     symbols: frozenset[str] = frozenset(),
+    unit_prefixes: bool = False,
 ) -> list[str | float | Decimal]:
     """Build validated RPN once, shared by raw and display evaluation."""
     _check_length(expr)
@@ -454,7 +511,13 @@ def _parse_expression(
     if not expr or not expr.strip():
         raise CalculatorError("empty_expression")
     tokens = insert_implicit_multiplication(
-        _core().tokenize(expr, style, names=names, precision=precision)
+        _core().tokenize(
+            expr,
+            style,
+            names=names,
+            precision=precision,
+            unit_prefixes=unit_prefixes,
+        )
     )
     _validate_tokens(tokens)
     return _to_rpn(tokens, names=names, precision=precision, symbols=symbols)
@@ -548,6 +611,7 @@ def evaluate_display(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Evaluate with the CLI exact-root convention, parsing the expression once.
 
@@ -557,7 +621,9 @@ def evaluate_display(
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    rpn = _parse_expression(
+        expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
+    )
     return _eval_display_rpn(
         rpn,
         result,
@@ -575,12 +641,15 @@ def evaluate_for_display(
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
     max_operations: int | None = None,
+    unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Apply the CLI convention while parsing once and retaining raw errors."""
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(expr, style, names=names, precision=precision)
+    rpn = _parse_expression(
+        expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
+    )
     return _eval_display_rpn(
         rpn, precision=precision, angle_unit=angle_unit, max_operations=max_operations
     )
@@ -597,6 +666,11 @@ class CalculatorSession:
     ``bit_width`` (default 32) controls the bit width used by display functions
     like ``to_binary`` and ``to_hex``. When a result exceeds the configured
     bit width, ``bit_overflow`` is set to True as a visual warning.
+
+    ``unit_prefixes=True`` enables the engineering prefixes ``k``, ``M``,
+    ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` for expressions in this
+    session. An equation whose left side is not an assignment target, such as
+    ``x + 1 = 0``, is solved symbolically instead of failing.
     """
 
     def __init__(
@@ -606,6 +680,7 @@ class CalculatorSession:
         precision: int | None = None,
         angle_unit: AngleUnit | str = AngleUnit.RADIANS,
         bit_width: int = 32,
+        unit_prefixes: bool = False,
     ) -> None:
         self.style = coerce_style(style)
         self.precision = validate_precision(precision)
@@ -615,6 +690,7 @@ class CalculatorSession:
         self.last_assignment: str | None = None
         self._bit_width: int = 32
         self.bit_overflow: bool = False
+        self._unit_prefixes = bool(unit_prefixes)
         self.set_bit_width(bit_width)
 
     @property
@@ -681,6 +757,7 @@ class CalculatorSession:
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,
+                unit_prefixes=self._unit_prefixes,
             )
             self._ans = result
             self._check_bit_overflow(result)
@@ -696,7 +773,17 @@ class CalculatorSession:
             or not target[0].isalpha()
             or _identifier_end(target, 1) != len(target)
         ):
-            # Let the expression parser point at the actual invalid '=' token.
+            if target:
+                # Not an assignment: treat the input as an equation and solve
+                # it symbolically (calcpy-style automatic equation solving).
+                result = self._solve_equation(
+                    expression, names=names, max_operations=max_operations
+                )
+                self._ans = result
+                self._check_bit_overflow(result)
+                return result
+            # A leading '=' is a character error, not an assignment: the split
+            # point must be strictly greater than zero.
             return evaluator(
                 expression,
                 self.style,
@@ -704,6 +791,7 @@ class CalculatorSession:
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,
+                unit_prefixes=self._unit_prefixes,
             )
         name = _normalize_word(target)
         if name in CONSTANTS or name in FUNCTIONS or name == "ans":
@@ -721,6 +809,7 @@ class CalculatorSession:
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,
+                unit_prefixes=self._unit_prefixes,
             )
         except CalculatorError as error:
             if error.position is None:
@@ -731,6 +820,41 @@ class CalculatorSession:
         self.last_assignment = name
         self._check_bit_overflow(result)
         return result
+
+    def _solve_equation(
+        self,
+        expression: str,
+        *,
+        names: Mapping[str, float | Decimal | str],
+        max_operations: int | None,
+    ) -> str:
+        """Solve ``left = right`` through the safe CAS and render the solutions.
+
+        Session values feed the equation as exact numbers, but string results
+        such as display-function output cannot become symbolic values and are
+        left to the solver as free symbols.
+        """
+        # Imported here because ``cas`` imports this module at import time.
+        from .cas import (
+            MAX_CAS_OPERATIONS,
+            format_symbolic_result,
+            symbolic_operation,
+        )
+
+        equation_names = {
+            name: value for name, value in names.items() if not isinstance(value, str)
+        }
+        solutions = symbolic_operation(
+            expression,
+            "solve",
+            self.style,
+            names=equation_names or None,
+            max_operations=(
+                MAX_CAS_OPERATIONS if max_operations is None else max_operations
+            ),
+            unit_prefixes=self._unit_prefixes,
+        )
+        return format_symbolic_result(solutions)
 
     def _check_bit_overflow(self, result: float | Decimal | str) -> None:
         """Set bit_overflow flag if a numeric result exceeds the bit width.

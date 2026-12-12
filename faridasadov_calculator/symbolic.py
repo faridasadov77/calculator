@@ -125,12 +125,12 @@ def simplify_polynomial(
         if token == "u-":
             stack.append({degree: -value for degree, value in stack.pop().items()})
             continue
-        if token not in {"+", "-", "*", "/", "**"}:
+        if token not in {"+", "-", "*", "*u", "/", "**"}:
             raise CalculatorError("symbolic_unsupported")
         right, left = stack.pop(), stack.pop()
         if token in {"+", "-"}:
             result = _combine(left, right, 1 if token == "+" else -1)
-        elif token == "*":
+        elif token in {"*", "*u"}:
             result = _multiply(left, right)
         else:
             if right and right.keys() != {0}:

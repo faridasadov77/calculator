@@ -102,6 +102,19 @@ assignment, and failed expressions leave both variables and `ans` unchanged.
 Built-ins and `ans` cannot be overwritten. Single-expression mode uses a
 temporary session.
 
+Input that contains `=` but whose left side is not a bare name is solved
+automatically through the safe CAS instead of being rejected: `x + 1 = 0`
+evaluates to `[-1]` and `2*x - 6 = 0` to `[3]`. A valid name on the left
+still performs an assignment (`x = 5`), and an empty left side (`= 1`) stays
+a character error.
+
+```console
+$ calculator --language en -e 'x + 1 = 0'
+Result: [-1]
+$ calculator --language en -e 'x = 5'
+x = 5
+```
+
 ```console
 $ printf 'rate = 0.2\n100 * rate\nans + rate\n' | calculator --language en -
 rate = 0.2
@@ -209,6 +222,12 @@ Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 | Parentheses | `(5 + 3) * 2 ** 2` | `32` |
 | Exponentiation `**` (right-associative) | `2 ** 3 ** 2` | `512` |
 | `^` as an alias for `**` | `2 ^ 3` | `8` |
+| Postfix factorial | `5! - 1` | `119` |
+| Prefix radical `√x` | `√81 + √4` | `11` |
+| Unicode superscript exponents (`²`, `³`, `⁻`) | `2³ + 10⁻²` | `8.01` |
+| Degree sign `°` (converts to radians) | `180°` | `3.141592653589793` |
+| Unicode multiplication dots `⋅`, `∙`, `•` | `2⋅3 + 4∙5 + 1•6` | `32` |
+| Size abbreviations `KB`…`TB` (binary powers of 2) | `4MB - 32KB` | `4161536` |
 | Unary plus and minus (bind looser than `**`) | `-2 ** 2` | `-4` |
 | Modulo (same precedence as multiplication) | `-5 % 3` | `1` |
 | Percentage (increase by 10%) | `200 + 10%` | `220` |
@@ -228,6 +247,10 @@ Decimal parsing in Python use `json.loads(..., parse_float=Decimal)`.
 | Flexible spacing | `(5+3)*2` | `16` |
 
 Unary functions take one argument in parentheses: `sqrt(25)`, not `sqrt 25`.
+`√25` is a prefix spelling of `sqrt(25)` that binds tighter than `**`, so
+`√2 ** 3` is `sqrt(2) ** 3` (while `-2 ** 2` stays `-4`). Postfix `!` is the
+factorial (`5!` is `120`), `x²` is `x ** 2` with `10⁻²` meaning `10 ** -2`,
+and the degree sign `°` converts degrees to radians (`90°` is `π/2`).
 `min` and `max` take at least two arguments, `hypot` takes two or more,
 `atan2(y, x)` takes two, and `log(value, base)` accepts either one argument
 (base 10) or two. Function arguments are comma-separated in `point` and `auto`
@@ -277,6 +300,7 @@ of the divisor. A following `+` or `-` counts as the sign of a remainder operand
 regardless of spacing: `5 % -3` is `-1`. To continue a percentage calculation
 with `+` or `-`, close a parenthesis first: `(200 + 10%) + 5` is `225`, and
 `(10%) + 5` is `5.1`. Postfix `%` binds more tightly than power and unary signs.
+Postfix operators chain from left to right, so `50%°` is `0.5 * π / 180`.
 
 Implicit multiplication has the same precedence and associativity as `*`:
 `2pi`, `2(3 + 4)`, `(1 + 2)(3 + 4)` and `2sin(pi/2)` are accepted.
@@ -292,13 +316,16 @@ means `2 * e`. Inserting whitespace changes the parse, so
 `2e - 3` means `2 * e - 3`. A bare constant followed by digits, such as `e5`,
 means implicit multiplication (`e * 5`). Numeric literals also accept Unicode
 decimal digits (Unicode category `Nd`, such as `١٢` or `１２`) and normalize
-them one-for-one to ASCII; superscript numerals such as `²` are not decimal
-digits in this grammar.
+them one-for-one to ASCII. Superscript numerals are not decimal digits: `²`
+is the exponent operator, so `2²` means `2 ** 2` and `10⁻²` means `10 ** -2`.
 
 ### Common pitfalls
 
 - Implicit multiplication has the same precedence as `*`, so `1 / 2pi` is
-  `(1 / 2) * pi`; write `1 / (2pi)` for the reciprocal of `2pi`.
+  `(1 / 2) * pi`; write `1 / (2pi)` for the reciprocal of `2pi`. Products
+  with a size abbreviation or engineering prefix are the exception: they
+  bind tighter than the surrounding arithmetic, so `1 / 2MB` is
+  `1 / (2 * MB)`.
 - `**` follows Python's real-float power rules, so `(-8) ** (1 / 3)` is
   rejected as a fractional power of a negative base; use `cbrt(-8)` for the
   real cube root.
@@ -354,6 +381,25 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   Result: 1 + x + x^2/2 + x^3/6 + x^4/24 + O(x^5)
   ```
 
+  Sessions also accept limited function definitions written as
+  `name(parameters) := body` (calcpy-style, with `:=` instead of Python's
+  `lambda`). The body is parsed with the same safe grammar as every other
+  expression and stored as a substitution function — never as executable
+  Python — and the parameters are exact symbols bound only inside the body:
+
+  ```console
+  $ printf 'f(a, b) := a^2 + b^2\nf(3, 4)\n' | calculator --language en --cas -
+  f = Lambda((a, b), a^2 + b^2)
+  Result: 25
+  ```
+
+  A definition must match `name(parameters) := body`: the name and every
+  parameter must be ordinary identifiers (not built-ins, constants, or
+  `ans`), parameters must be unique, and the body must be non-empty.
+  Malformed or reserved definitions report `cas_invalid_function_definition`,
+  `cas_invalid_name`, or `cas_reserved_name`; calling a defined function with
+  the wrong number of arguments reports `cas_function_arguments`.
+
   The standalone `--simplify`, `--differentiate`, `--solve`, `--integrate`,
   `--factor`, `--expand`, `--analyze`, `--limit`, and `--series` options use
   this CAS without changing the default numeric evaluator. `--wrt` selects a
@@ -390,6 +436,31 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   | Volume | `mL` (`ml`), `L` (`l`), `m3` (`m³`), `gal_us` |
   | Speed | `m/s`, `km/h`, `mph` |
   | Temperature | `K`, `C` (`°C`), `F` (`°F`) |
+
+  Expressions can also compute with binary size abbreviations directly — no
+  `--convert` needed — and, behind `--unit-prefixes`, with engineering
+  prefixes (calcpy-style):
+
+  | Kind | Names | Value |
+  | --- | --- | --- |
+  | Size (always enabled) | `KB`, `MB`, `GB`, `TB` | 2¹⁰, 2²⁰, 2³⁰, 2⁴⁰ |
+  | Prefix (`--unit-prefixes`) | `k`, `M`, `G` | 10³, 10⁶, 10⁹ |
+  | Prefix (`--unit-prefixes`) | `m`, `u` (`µ`, `μ`), `n`, `p` | 10⁻³, 10⁻⁶, 10⁻⁹, 10⁻¹² |
+
+  ```console
+  $ calculator -e '(34MB - 1024KB) / 1MB'
+  Sonuç: 33
+  $ calculator --unit-prefixes -e '4G / 3.2n'
+  Sonuç: 1.2499999999999997e+18
+  ```
+
+  Sizes and prefixes are ordinary constants: they can be stored, divided, and
+  used in `--complex` and `--cas` expressions. Without `--unit-prefixes` a
+  prefix letter such as `k` in `2k` is an unknown name (or a symbol in CAS
+  mode); an explicitly bound name always wins over a prefix. The same option
+  exists in the Python API as `unit_prefixes=` on `evaluate_expression`,
+  `CalculatorSession`, `SymbolicSession`, `parse_symbolic`, and
+  `symbolic_operation`.
 
 ## Number formats and locale
 
@@ -589,6 +660,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | --- | --- |
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
 | `tests/test_cas.py` | safe symbolic parsing, SymPy operations, matrices, limits, rendering, and CLI CAS modes |
+| `tests/test_calcpy_features.py` | postfix/Unicode math symbols, safe `:=` function definitions, automatic equation solving, and size/prefix arithmetic |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_cli_preview.py` | live preview results and session-state isolation |

@@ -76,9 +76,9 @@ def test_unicode_decimal_digits_and_operator_aliases_keep_source_positions() -> 
     tokens = tokenize(" ١ + ٢")
     assert [token.position for token in tokens] == [1, 3, 5]
     assert evaluate_expression("−6 ÷ 2") == -3.0
-    with pytest.raises(CalculatorError) as error:
-        evaluate_expression("2²")
-    assert error.value.code == "invalid_character"
+    # Superscript exponents are the Unicode form of "**".
+    assert evaluate_expression("2²") == 4.0
+    assert evaluate_expression("10⁻²") == 0.01
 
 
 @pytest.mark.parametrize(

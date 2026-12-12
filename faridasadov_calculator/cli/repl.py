@@ -31,6 +31,7 @@ def _run_batch(
     max_operations: int | None = None,
     cas: bool = False,
     latex: bool = False,
+    unit_prefixes: bool = False,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -50,10 +51,13 @@ def _run_batch(
     had_error = False
     session: CalculatorSession | SymbolicSession
     if cas:
-        session = SymbolicSession(number_style)
+        session = SymbolicSession(number_style, unit_prefixes=unit_prefixes)
     else:
         session = CalculatorSession(
-            number_style, precision=precision, angle_unit=angle_unit
+            number_style,
+            precision=precision,
+            angle_unit=angle_unit,
+            unit_prefixes=unit_prefixes,
         )
     line_number = 0
     while True:
@@ -143,6 +147,7 @@ def _run_batch_file(
     max_operations: int | None = None,
     cas: bool = False,
     latex: bool = False,
+    unit_prefixes: bool = False,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -167,6 +172,7 @@ def _run_batch_file(
             max_operations=max_operations,
             cas=cas,
             latex=latex,
+            unit_prefixes=unit_prefixes,
             stdout=stdout,
             stderr=stderr,
         )

@@ -306,11 +306,10 @@ class TestEvaluateExpression:
         with pytest.raises(ValueError, match="Boş ifade"):
             evaluate_expression("   ")
 
-    def test_unicode_decimal_digits_and_superscript_rejection(self) -> None:
+    def test_unicode_decimal_digits_and_superscript_exponent(self) -> None:
         assert evaluate_expression("١٢ + 1") == 13.0
         assert evaluate_expression("２ × 3") == 6.0
-        with pytest.raises(ValueError):
-            evaluate_expression("2²")
+        assert evaluate_expression("2²") == 4.0
 
     def test_invalid_format(self) -> None:
         with pytest.raises(ValueError, match="Geçersiz karakter"):

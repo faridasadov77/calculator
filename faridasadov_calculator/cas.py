@@ -29,6 +29,11 @@ from .tokenizer import (
     insert_implicit_multiplication,
     tokenize,
 )
+from .units import ENGINEERING_PREFIXES, SIZE_ABBREVIATIONS
+
+# The CAS emits "sqrt#1" for the prefix radical, which needs the same
+# tighter-than-power precedence as the numeric "sqrt" operator token.
+_CAS_PRECEDENCE = {**_PRECEDENCE, "sqrt#1": 8}
 
 MAX_CAS_EXPRESSION_LENGTH = 4096
 MAX_CAS_OPERATIONS = 512
@@ -342,11 +347,18 @@ def _symbol(
     return cache[name]
 
 
-def _to_cas_rpn(tokens: list[Token]) -> list[str | Decimal]:
-    """Convert validated symbolic tokens to RPN without evaluating Python."""
+def _to_cas_rpn(
+    tokens: list[Token], *, callable_names: frozenset[str] = frozenset()
+) -> list[str | Decimal]:
+    """Convert validated symbolic tokens to RPN without evaluating Python.
+
+    ``callable_names`` adds session functions defined with ``:=`` to the
+    registry names that may be applied to their parsed arguments.
+    """
     output: list[str | Decimal] = []
     operators: list[str] = []
     argument_counts: list[int | None] = []
+    apply_names = _CAS_FUNCTION_NAMES | callable_names
 
     for index, token in enumerate(tokens):
         if token.type == TokenType.NUMBER:
@@ -355,8 +367,19 @@ def _to_cas_rpn(tokens: list[Token]) -> list[str | Decimal]:
             output.append(token.value)
         elif token.type == TokenType.CONSTANT:
             output.append(str(token.value))
-        elif token.type in (TokenType.UNARY_MINUS, TokenType.UNARY_PLUS):
-            operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
+        elif token.type in (
+            TokenType.UNARY_MINUS,
+            TokenType.UNARY_PLUS,
+            TokenType.UNARY_SQRT,
+        ):
+            if token.type == TokenType.UNARY_SQRT:
+                operators.append("sqrt#1")
+            else:
+                operators.append("u-" if token.type == TokenType.UNARY_MINUS else "u+")
+        elif token.type == TokenType.FACTORIAL:
+            output.append("factorial#1")
+        elif token.type == TokenType.DEGREE:
+            output.append("degree")
         elif token.type == TokenType.FUNCTION:
             operators.append(str(token.value))
         elif token.type == TokenType.LPAREN:
@@ -376,7 +399,7 @@ def _to_cas_rpn(tokens: list[Token]) -> list[str | Decimal]:
                 raise CalculatorError("parenthesis", position=token.position)
             operators.pop()
             separators = argument_counts.pop()
-            if operators and operators[-1] in _CAS_FUNCTION_NAMES:
+            if operators and operators[-1] in apply_names:
                 function = operators.pop()
                 actual = (
                     0
@@ -386,17 +409,17 @@ def _to_cas_rpn(tokens: list[Token]) -> list[str | Decimal]:
                 output.append(f"{function}#{actual}")
         elif token.type == TokenType.OPERATOR:
             operator = str(token.value)
-            if operator not in _PRECEDENCE:
+            if operator not in _CAS_PRECEDENCE:
                 raise CalculatorError("invalid_expression", position=token.position)
-            precedence = _PRECEDENCE[operator]
+            precedence = _CAS_PRECEDENCE[operator]
             while (
                 operators
                 and operators[-1] != "("
                 and (
-                    _PRECEDENCE.get(operators[-1], 0) > precedence
+                    _CAS_PRECEDENCE.get(operators[-1], 0) > precedence
                     or (
                         operator != "**"
-                        and _PRECEDENCE.get(operators[-1], 0) == precedence
+                        and _CAS_PRECEDENCE.get(operators[-1], 0) == precedence
                     )
                 )
             ):
@@ -419,13 +442,19 @@ def _cas_tokens(
     style: NumberStyle | str,
     *,
     names: Mapping[str, Any] | None = None,
+    unit_prefixes: bool = False,
 ) -> list[str | Decimal]:
     _check_length(expression)
     if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
     normalized_style = coerce_style(style)
-    name_hints = (
-        {name: 0 for name in _normalise_names(names)} if names is not None else None
+    normalized_names = _normalise_names(names) if names is not None else {}
+    name_hints = {name: 0 for name in normalized_names}
+    # Session functions defined with "f(x) := ..." are callable names too.
+    user_functions = frozenset(
+        name
+        for name, value in normalized_names.items()
+        if isinstance(value, _sympy().Lambda)
     )
     tokens = tokenize(
         expression,
@@ -433,11 +462,12 @@ def _cas_tokens(
         names=name_hints,
         precision=MAX_DECIMAL_PRECISION,
         allow_unknown_names=True,
-        function_names=_CAS_FUNCTION_NAMES,
+        function_names=_CAS_FUNCTION_NAMES | user_functions,
+        unit_prefixes=unit_prefixes,
     )
     tokens = insert_implicit_multiplication(tokens)
     _validate_tokens(tokens)
-    return _to_cas_rpn(tokens)
+    return _to_cas_rpn(tokens, callable_names=user_functions)
 
 
 def _split_top_level(source: str, separator: str) -> list[str]:
@@ -488,6 +518,7 @@ def _replace_matrix_literals(
     names: Mapping[str, Any] | None,
     assumptions: Mapping[str, Mapping[str, bool]] | None,
     max_operations: int,
+    unit_prefixes: bool = False,
 ) -> tuple[str, dict[str, Any]]:
     normalized_style = coerce_style(style)
     candidates: list[tuple[int, int, list[list[str]]]] = []
@@ -514,6 +545,7 @@ def _replace_matrix_literals(
                     names=names,
                     assumptions=assumptions,
                     max_operations=max_operations,
+                    unit_prefixes=unit_prefixes,
                 )
                 for cell in row
             ]
@@ -808,7 +840,8 @@ def _validate_arity(name: str, arity: int) -> None:
 
 def _operation_count(token: str) -> bool:
     return (
-        token in {"u+", "u-", "percent", "+", "-", "*", "/", "%", "**"} or "#" in token
+        token in {"u+", "u-", "percent", "degree", "+", "-", "*", "*u", "/", "%", "**"}
+        or "#" in token
     )
 
 
@@ -837,6 +870,7 @@ def _evaluate_rpn(
     names: Mapping[str, Any] | None,
     assumptions: Mapping[str, Mapping[str, bool]] | None,
     max_operations: int,
+    unit_prefixes: bool = False,
 ) -> Any:
     sympy = _sympy()
     values = _normalise_names(names)
@@ -857,7 +891,7 @@ def _evaluate_rpn(
             operations += 1
             if operations > max_operations:
                 raise CalculatorError("resource_limit", limit=max_operations)
-        if token in {"u+", "u-", "percent"}:
+        if token in {"u+", "u-", "percent", "degree"}:
             if not stack:
                 raise CalculatorError("invalid_expression")
             value = stack.pop()
@@ -865,10 +899,13 @@ def _evaluate_rpn(
                 stack.append(-value)
             elif token == "percent":
                 stack.append(value / 100)
+            elif token == "degree":
+                # The degree sign converts to radians: value * (pi / 180).
+                stack.append(value * constants["pi"] / 180)
             else:
                 stack.append(value)
             continue
-        if token in {"+", "-", "*", "/", "%", "**"}:
+        if token in {"+", "-", "*", "*u", "/", "%", "**"}:
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
             right = stack.pop()
@@ -877,7 +914,8 @@ def _evaluate_rpn(
                 stack.append(left + right)
             elif token == "-":
                 stack.append(left - right)
-            elif token == "*":
+            elif token in ("*", "*u"):
+                # "*u" grouped implicit unit products; it multiplies here.
                 stack.append(left * right)
             elif token == "/":
                 stack.append(left / right)
@@ -892,10 +930,20 @@ def _evaluate_rpn(
             if not separator or not arity_text.isascii() or not arity_text.isdigit():
                 raise CalculatorError("invalid_expression")
             arity = int(arity_text)
-            _validate_arity(name, arity)
-            function = functions.get(name)
-            if function is None:
-                raise CalculatorError("cas_unknown_function", function=name)
+            user_function = values.get(name)
+            if isinstance(user_function, _sympy().Lambda):
+                # A session function defined with "f(x) := ..." is applied by
+                # substitution into its already-parsed body; the arity must
+                # match the definition exactly.
+                if arity != len(user_function.variables):
+                    raise CalculatorError("cas_function_arguments", function=name)
+                function: Callable[..., Any] = user_function
+            else:
+                _validate_arity(name, arity)
+                registry_function = functions.get(name)
+                if registry_function is None:
+                    raise CalculatorError("cas_unknown_function", function=name)
+                function = registry_function
             if len(stack) < arity:
                 raise CalculatorError("invalid_expression")
             arguments = stack[-arity:] if arity else []
@@ -911,6 +959,12 @@ def _evaluate_rpn(
             stack.append(constants[token])
         elif token in values:
             stack.append(_exact_number(sympy, values[token], token))
+        elif token in SIZE_ABBREVIATIONS:
+            stack.append(sympy.Integer(SIZE_ABBREVIATIONS[token]))
+        elif unit_prefixes and token in ENGINEERING_PREFIXES:
+            # Prefixes resolve only when the tokenizer was allowed to emit
+            # them; otherwise the name stays a free symbol ("2*k").
+            stack.append(_exact_number(sympy, ENGINEERING_PREFIXES[token], token))
         else:
             stack.append(_symbol(sympy, token, symbol_assumptions, symbols))
             if len(symbols) > MAX_CAS_SYMBOLS:
@@ -950,6 +1004,7 @@ def parse_symbolic(
     names: Mapping[str, Any] | None = None,
     assumptions: Mapping[str, Mapping[str, bool]] | None = None,
     max_operations: int = MAX_CAS_OPERATIONS,
+    unit_prefixes: bool = False,
 ) -> Any:
     """Parse a calculator expression into an exact SymPy expression safely.
 
@@ -957,6 +1012,8 @@ def parse_symbolic(
     rationals. Only the allow-listed SymPy functions listed in the docs can be
     called. Python source, attribute access, keywords, imports, and statements
     are not accepted. ``max_operations`` bounds arithmetic/function work.
+    ``unit_prefixes=True`` resolves the engineering prefixes ``k``, ``M``,
+    ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` to numeric constants.
     """
     if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
@@ -968,12 +1025,19 @@ def parse_symbolic(
         names=names,
         assumptions=assumptions,
         max_operations=limit,
+        unit_prefixes=unit_prefixes,
     )
     combined_names = dict(names or {})
     combined_names.update(matrices)
-    rpn = _cas_tokens(prepared, style, names=combined_names)
+    rpn = _cas_tokens(
+        prepared, style, names=combined_names, unit_prefixes=unit_prefixes
+    )
     return _evaluate_rpn(
-        rpn, names=combined_names, assumptions=assumptions, max_operations=limit
+        rpn,
+        names=combined_names,
+        assumptions=assumptions,
+        max_operations=limit,
+        unit_prefixes=unit_prefixes,
     )
 
 
@@ -1008,6 +1072,11 @@ def _valid_name(name: str) -> bool:
         and name[0].isalpha()
         and all(character.isalnum() or character in "_\u0307" for character in name[1:])
     )
+
+
+# "f(a, b) := a^2 + b^2" style definitions: a name, a parenthesis parameter
+# list, then ":=" and a non-empty body that does not itself start with "=".
+_FUNCTION_DEFINITION = re.compile(r"^\s*([^\W\d]\w*)\s*\(([^()]*)\)\s*:=\s*(?!=)(.+)$")
 
 
 def _find_variable(sympy: Any, expression: Any, name: str) -> Any:
@@ -1092,6 +1161,7 @@ def _solve_expression(
     names: Mapping[str, Any] | None,
     assumptions: Mapping[str, Mapping[str, bool]] | None,
     max_operations: int,
+    unit_prefixes: bool = False,
 ) -> Any:
     equality = _split_equation(expression)
     if equality is None:
@@ -1101,6 +1171,7 @@ def _solve_expression(
             names=names,
             assumptions=assumptions,
             max_operations=max_operations,
+            unit_prefixes=unit_prefixes,
         )
     else:
         left, right = equality
@@ -1110,6 +1181,7 @@ def _solve_expression(
             names=names,
             assumptions=assumptions,
             max_operations=max_operations,
+            unit_prefixes=unit_prefixes,
         )
         right_expression = parse_symbolic(
             right,
@@ -1117,6 +1189,7 @@ def _solve_expression(
             names=names,
             assumptions=assumptions,
             max_operations=max_operations,
+            unit_prefixes=unit_prefixes,
         )
         equation = sympy.Eq(left_expression, right_expression)
     _guard_expansion(sympy, equation, "solve")
@@ -1186,6 +1259,7 @@ def symbolic_operation(
     names: Mapping[str, Any] | None = None,
     assumptions: Mapping[str, Mapping[str, bool]] | None = None,
     max_operations: int = MAX_CAS_OPERATIONS,
+    unit_prefixes: bool = False,
 ) -> Any:
     """Apply a bounded symbolic/CAS operation to a safe calculator expression.
 
@@ -1193,7 +1267,8 @@ def symbolic_operation(
     ``cancel``, ``apart``, ``trigsimp``, ``differentiate``, ``integrate``,
     ``solve``, ``limit``, ``series``, and ``analyze``. The syntax parser is
     independent of Python evaluation; only explicitly allow-listed SymPy
-    functions are callable from an expression.
+    functions are callable from an expression. ``unit_prefixes=True``
+    resolves the engineering prefixes to numeric constants.
     """
     if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
@@ -1230,6 +1305,7 @@ def symbolic_operation(
             names=names,
             assumptions=assumptions,
             max_operations=limit,
+            unit_prefixes=unit_prefixes,
         )
     parsed = parse_symbolic(
         expression,
@@ -1237,6 +1313,7 @@ def symbolic_operation(
         names=names,
         assumptions=assumptions,
         max_operations=limit,
+        unit_prefixes=unit_prefixes,
     )
     if normalized_operation == "analyze":
         return _analyse(sympy, parsed)
@@ -1371,19 +1448,29 @@ def format_symbolic_latex(result: Any) -> str:
 
 
 class SymbolicSession:
-    """Isolated CAS session with automatic symbols, assignments, and ``ans``."""
+    """Isolated CAS session with automatic symbols, assignments, and ``ans``.
+
+    Besides assignments and equations, the session accepts safe function
+    definitions written as ``f(a, b) := a^2 + b^2``: the body is parsed with
+    the safe symbolic grammar and stored as a substitution function, never as
+    executable Python. ``unit_prefixes=True`` resolves the engineering
+    prefixes (``k``, ``M``, ``G``, ``m``, ``u``/``µ``/``μ``, ``n``, ``p``)
+    to numeric constants in this session.
+    """
 
     def __init__(
         self,
         style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
         *,
         assumptions: Mapping[str, Mapping[str, bool]] | None = None,
+        unit_prefixes: bool = False,
     ) -> None:
         self.style = coerce_style(style)
         self.assumptions = _normalise_assumptions(assumptions)
         self._variables: dict[str, Any] = {}
         self._ans: Any = None
         self.last_assignment: str | None = None
+        self._unit_prefixes = bool(unit_prefixes)
 
     @property
     def variables(self) -> Mapping[str, Any]:
@@ -1407,6 +1494,62 @@ class SymbolicSession:
             scope["ans"] = self._ans
         return scope
 
+    def _define_function(self, source: str, *, max_operations: int) -> Any:
+        """Store a safe ``name(parameters) := body`` function definition.
+
+        The body is parsed through the same allow-listed grammar as any other
+        symbolic expression; parameters become symbols and the stored value is
+        a SymPy substitution function, so nothing here executes Python.
+        """
+        match = _FUNCTION_DEFINITION.match(source)
+        if match is None:
+            raise CalculatorError("cas_invalid_function_definition")
+        name_raw, parameters_raw, body = match.groups()
+        if not _valid_name(name_raw):
+            raise CalculatorError("cas_invalid_name", name=name_raw)
+        name = _normalize_word(name_raw)
+        if name in _RESERVED_CONSTANTS or name in _CAS_FUNCTION_NAMES or name == "ans":
+            raise CalculatorError("cas_reserved_name", name=name)
+        parameters: list[str] = []
+        if parameters_raw.strip():
+            for text in parameters_raw.split(","):
+                text = text.strip()
+                if not _valid_name(text):
+                    raise CalculatorError("cas_invalid_name", name=text)
+                parameter = _normalize_word(text)
+                if (
+                    parameter in _RESERVED_CONSTANTS
+                    or parameter in _CAS_FUNCTION_NAMES
+                    or parameter == "ans"
+                ):
+                    raise CalculatorError("cas_reserved_name", name=parameter)
+                if parameter in parameters:
+                    raise CalculatorError("cas_invalid_function_definition")
+                parameters.append(parameter)
+        # Parameters are local: a same-named session value must not replace
+        # them inside the body.
+        scope = {
+            key: value for key, value in self._scope().items() if key not in parameters
+        }
+        body_expression = parse_symbolic(
+            body,
+            self.style,
+            names=scope,
+            assumptions=self.assumptions,
+            max_operations=max_operations,
+            unit_prefixes=self._unit_prefixes,
+        )
+        sympy = _sympy()
+        assumption_map = _normalise_assumptions(self.assumptions)
+        symbols = tuple(
+            _symbol(sympy, parameter, assumption_map, {}) for parameter in parameters
+        )
+        function = sympy.Lambda(symbols, body_expression)
+        self._variables[name] = function
+        self._ans = function
+        self.last_assignment = name
+        return function
+
     def evaluate(
         self, expression: str, *, max_operations: int = MAX_CAS_OPERATIONS
     ) -> Any:
@@ -1418,6 +1561,8 @@ class SymbolicSession:
         if not source.strip():
             raise CalculatorError("empty_expression")
         names = self._scope()
+        if ":=" in source:
+            return self._define_function(source, max_operations=max_operations)
         if query:
             result = symbolic_operation(
                 source,
@@ -1426,6 +1571,7 @@ class SymbolicSession:
                 names=names,
                 assumptions=self.assumptions,
                 max_operations=max_operations,
+                unit_prefixes=self._unit_prefixes,
             )
         else:
             equality = _split_equation(source)
@@ -1439,6 +1585,7 @@ class SymbolicSession:
                     names=names,
                     assumptions=self.assumptions,
                     max_operations=max_operations,
+                    unit_prefixes=self._unit_prefixes,
                 )
                 self._variables[name] = result
                 self._ans = result
@@ -1452,6 +1599,7 @@ class SymbolicSession:
                     names=names,
                     assumptions=self.assumptions,
                     max_operations=max_operations,
+                    unit_prefixes=self._unit_prefixes,
                 )
             else:
                 result = symbolic_operation(
@@ -1461,6 +1609,7 @@ class SymbolicSession:
                     names=names,
                     assumptions=self.assumptions,
                     max_operations=max_operations,
+                    unit_prefixes=self._unit_prefixes,
                 )
         self._ans = result
         return result

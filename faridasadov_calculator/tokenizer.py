@@ -17,6 +17,7 @@ from .number import (
     parse_number,
     validate_precision,
 )
+from .units import ENGINEERING_PREFIXES, SIZE_ABBREVIATIONS
 
 MAX_EXPRESSION_LENGTH = 100_000
 
@@ -34,6 +35,9 @@ class TokenType(str, Enum):
     CONSTANT = "CONSTANT"
     ARGSEP = "ARGSEP"
     PERCENT = "PERCENT"
+    FACTORIAL = "FACTORIAL"
+    DEGREE = "DEGREE"
+    UNARY_SQRT = "UNARY_SQRT"
 
 
 @dataclass
@@ -50,7 +54,22 @@ class Token:
     position: int | None = field(default=None, compare=False)
 
 
-_OPERATOR_ALIASES = {"×": "*", "·": "*", "÷": "/"}
+_OPERATOR_ALIASES = {"×": "*", "·": "*", "⋅": "*", "∙": "*", "•": "*", "÷": "/"}
+
+# Unicode superscript exponents: "x²" is "x**2", "10⁻²" is "10**-2".
+_SUPERSCRIPT_DIGITS = {
+    "⁰": "0",
+    "¹": "1",
+    "²": "2",
+    "³": "3",
+    "⁴": "4",
+    "⁵": "5",
+    "⁶": "6",
+    "⁷": "7",
+    "⁸": "8",
+    "⁹": "9",
+}
+_SUPERSCRIPT_MINUS = "⁻"
 
 
 def _check_length(expr: str) -> None:
@@ -103,10 +122,11 @@ def _relocate(
 
 def _is_postfix_percent(source: str, index: int) -> bool:
     # A possible remainder RHS (including a unary sign) keeps its old meaning.
+    # The degree sign continues a postfix chain ("50%°").
     index += 1
     while index < len(source) and source[index].isspace():
         index += 1
-    return index == len(source) or source[index] in "),;*/^×·÷&|<>"
+    return index == len(source) or source[index] in "),;*/^×·÷&|<>°"
 
 
 def tokenize(
@@ -117,6 +137,7 @@ def tokenize(
     precision: int | None = None,
     allow_unknown_names: bool = False,
     function_names: frozenset[str] = frozenset(),
+    unit_prefixes: bool = False,
 ) -> list[Token]:
     """Convert expression string into tokens (numbers, operators, parentheses, functions).
 
@@ -129,9 +150,14 @@ def tokenize(
     shadowed. Set ``precision`` to 2..1000 for Decimal literals.
     ``allow_unknown_names`` and ``function_names`` are reserved for the safe
     symbolic parser: they extend the recognized identifiers and functions
-    without changing the default numeric grammar. The input is never stripped,
-    so ``Token.position`` indexes ``expr`` directly. Unicode decimal digits
-    and minus signs are normalized without changing that position.
+    without changing the default numeric grammar.
+    Case-sensitive size abbreviations (``KB``, ``MB``, ``GB``, ``TB``) always
+    resolve to numeric constants; ``unit_prefixes=True`` additionally enables
+    the engineering prefixes ``k``, ``M``, ``G``, ``m``, ``u``/``µ``/``μ``,
+    ``n`` and ``p`` (a bound name still wins over a prefix).
+    The input is never stripped, so ``Token.position`` indexes ``expr``
+    directly. Unicode decimal digits and minus signs are normalized without
+    changing that position.
     """
     _check_length(expr)
     style = coerce_style(style)
@@ -176,7 +202,8 @@ def tokenize(
         elif ch in "+-*/%&|()" or ch in _OPERATOR_ALIASES:
             operator_char = _OPERATOR_ALIASES.get(ch, ch)
             # Unary signs are accepted at the start, after another operator,
-            # after an opening parenthesis, or after a function argument comma.
+            # after an opening parenthesis, after a function argument comma,
+            # and after the prefix radical ("√-4").
             if operator_char in "+-" and (
                 not tokens
                 or tokens[-1].type
@@ -186,6 +213,7 @@ def tokenize(
                     TokenType.ARGSEP,
                     TokenType.UNARY_MINUS,
                     TokenType.UNARY_PLUS,
+                    TokenType.UNARY_SQRT,
                 )
             ):
                 tokens.append(
@@ -339,6 +367,51 @@ def tokenize(
                 raise _relocate(error, i, literal=num_str) from None
             tokens.append(Token(TokenType.NUMBER, number, position=i))
             i = j
+        elif ch == "!" and (i + 1 >= len(source) or source[i + 1] != "="):
+            # Postfix factorial; "! " before "=" stays rejected as before.
+            tokens.append(Token(TokenType.FACTORIAL, "!", position=i))
+            i += 1
+        elif ch == "°":
+            # Degree sign: converts to radians (multiplication by pi/180).
+            tokens.append(Token(TokenType.DEGREE, "°", position=i))
+            i += 1
+        elif ch == "√":
+            # Prefix square root binding to the following primary.
+            tokens.append(Token(TokenType.UNARY_SQRT, "√", position=i))
+            i += 1
+        elif ch in _SUPERSCRIPT_DIGITS or ch == _SUPERSCRIPT_MINUS:
+            # Superscript exponents tokenize in place so positions stay exact:
+            # "x⁻¹" becomes x ** -1 and "2²³" becomes 2 ** 23.
+            start = i
+            negative = ch == _SUPERSCRIPT_MINUS
+            if negative:
+                i += 1
+                if i >= len(source) or source[i] not in _SUPERSCRIPT_DIGITS:
+                    raise CalculatorError(
+                        "invalid_character",
+                        character=_SUPERSCRIPT_MINUS,
+                        position=start,
+                    )
+            exponent = 0
+            digit_position = i
+            while i < len(source) and source[i] in _SUPERSCRIPT_DIGITS:
+                exponent = exponent * 10 + int(_SUPERSCRIPT_DIGITS[source[i]])
+                i += 1
+            tokens.append(Token(TokenType.OPERATOR, "**", position=start))
+            if negative:
+                tokens.append(Token(TokenType.UNARY_MINUS, "-", position=start))
+            # Match regular literals: Decimal under ``precision``, float
+            # otherwise (an oversized exponent overflows like parse_number).
+            # The symbolic evaluator tokenizes with precision, so it always
+            # receives the Decimal form it requires.
+            if precision is not None:
+                value: float | Decimal = Decimal(exponent)
+            else:
+                try:
+                    value = float(exponent)
+                except OverflowError:
+                    raise CalculatorError("overflow", position=digit_position) from None
+            tokens.append(Token(TokenType.NUMBER, value, position=digit_position))
         elif ch.isalpha():
             # Functions and constants. Include U+0307 (combining dot above) so
             # decomposed Turkish 'I\u0307' / 'i\u0307' stays attached to the
@@ -394,13 +467,36 @@ def tokenize(
                 ):
                     j = k
             word = _normalize_word(source[i:j])
-            if word in FUNCTIONS or word in function_names:
-                tokens.append(Token(TokenType.FUNCTION, word, position=i))
-            elif (
-                word in CONSTANTS
-                or (names is not None and word in names)
-                or allow_unknown_names
+            raw = source[i:j]
+            # A prefix-like word in call position ("n(1)") keeps its function
+            # meaning when it names a function; elsewhere it is the prefix
+            # ("2n", "n + 1", and even "k(3)" = 2000 * 3).
+            call_position = False
+            if unit_prefixes and raw in ENGINEERING_PREFIXES:
+                probe = j
+                while probe < len(source) and source[probe].isspace():
+                    probe += 1
+                call_position = probe < len(source) and source[probe] == "("
+            if (
+                unit_prefixes
+                and raw in ENGINEERING_PREFIXES
+                and not (call_position and word in function_names)
+                and word not in CONSTANTS
+                and not (names is not None and word in names)
             ):
+                # Engineering prefixes are opt-in and case-sensitive ("m"/"M").
+                # They win over function names so that, with the flag on, "n"
+                # is 1e-9 rather than the CAS function name "n"; an explicitly
+                # bound name still wins over a prefix.
+                tokens.append(Token(TokenType.CONSTANT, raw, position=i))
+            elif word in FUNCTIONS or word in function_names:
+                tokens.append(Token(TokenType.FUNCTION, word, position=i))
+            elif word in CONSTANTS or (names is not None and word in names):
+                tokens.append(Token(TokenType.CONSTANT, word, position=i))
+            elif raw in SIZE_ABBREVIATIONS:
+                # Size abbreviations are case-sensitive and always available.
+                tokens.append(Token(TokenType.CONSTANT, raw, position=i))
+            elif allow_unknown_names:
                 tokens.append(Token(TokenType.CONSTANT, word, position=i))
             elif NAN_INF_RE.fullmatch(word):
                 # nan/inf/infinity are not valid numbers in this calculator.
@@ -439,12 +535,15 @@ def _validate_tokens(tokens: list[Token]) -> None:
         TokenType.CONSTANT,
         TokenType.RPAREN,
         TokenType.PERCENT,
+        TokenType.FACTORIAL,
+        TokenType.DEGREE,
     }
     operand_start = {
         TokenType.NUMBER,
         TokenType.CONSTANT,
         TokenType.FUNCTION,
         TokenType.LPAREN,
+        TokenType.UNARY_SQRT,
     }
     argument_start = operand_start | {TokenType.UNARY_MINUS, TokenType.UNARY_PLUS}
     open_parens: list[tuple[int | None, bool]] = []
@@ -469,55 +568,37 @@ def _validate_tokens(tokens: list[Token]) -> None:
     # Every token type lists the token kinds that may precede it. Argument
     # separators are handled separately because they are legal only between
     # complete arguments in a direct function-call parenthesis.
+    _unary_start = {
+        TokenType.OPERATOR,
+        TokenType.LPAREN,
+        TokenType.ARGSEP,
+        TokenType.UNARY_MINUS,
+        TokenType.UNARY_PLUS,
+    }
     allowed_predecessors = {
-        TokenType.NUMBER: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-        },
-        TokenType.CONSTANT: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-        },
-        TokenType.FUNCTION: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-        },
-        TokenType.UNARY_PLUS: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.ARGSEP,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-        },
-        TokenType.UNARY_MINUS: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.ARGSEP,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-        },
-        TokenType.LPAREN: {
-            TokenType.OPERATOR,
-            TokenType.LPAREN,
-            TokenType.UNARY_MINUS,
-            TokenType.UNARY_PLUS,
-            TokenType.FUNCTION,
-        },
+        TokenType.NUMBER: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.CONSTANT: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.FUNCTION: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.UNARY_PLUS: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.UNARY_MINUS: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.UNARY_SQRT: _unary_start | {TokenType.UNARY_SQRT},
+        TokenType.LPAREN: _unary_start | {TokenType.FUNCTION, TokenType.UNARY_SQRT},
         TokenType.OPERATOR: operand_end,
         TokenType.RPAREN: operand_end,
         TokenType.PERCENT: operand_end - {TokenType.PERCENT},
+        TokenType.FACTORIAL: {
+            TokenType.NUMBER,
+            TokenType.CONSTANT,
+            TokenType.RPAREN,
+        },
+        TokenType.DEGREE: operand_end - {TokenType.DEGREE},
     }
     valid_first = {
         TokenType.NUMBER,
         TokenType.CONSTANT,
         TokenType.UNARY_MINUS,
         TokenType.UNARY_PLUS,
+        TokenType.UNARY_SQRT,
         TokenType.LPAREN,
         TokenType.FUNCTION,
     }
@@ -537,6 +618,14 @@ def _validate_tokens(tokens: list[Token]) -> None:
             continue
         if previous_type in operand_end and token.type in operand_start:
             raise CalculatorError("missing_operator", position=token.position)
+        if (
+            token.type == TokenType.RPAREN
+            and previous_type == TokenType.LPAREN
+            and i >= 2
+            and tokens[i - 2].type == TokenType.FUNCTION
+        ):
+            # An empty argument list: "f()" for zero-parameter definitions.
+            continue
         if previous_type not in allowed_predecessors[token.type]:
             if token.type == TokenType.RPAREN and previous_type in {
                 TokenType.LPAREN,
@@ -557,15 +646,36 @@ def _validate_tokens(tokens: list[Token]) -> None:
         raise CalculatorError("missing_operand", position=tokens[-1].position)
 
 
+def _is_unit_constant(token: Token) -> bool:
+    """True for size abbreviations and engineering prefix constants."""
+    if token.type != TokenType.CONSTANT:
+        return False
+    name = str(token.value)
+    return name in SIZE_ABBREVIATIONS or name in ENGINEERING_PREFIXES
+
+
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
-    """Insert multiplication between adjacent operands, except two numbers."""
+    """Insert multiplication between adjacent operands, except two numbers.
+
+    Products with a size abbreviation or engineering prefix use the
+    tighter-binding ``"*u"`` operator so ``x/1MB`` is ``x / (1 * MB)`` and
+    ``4G/3.2n`` divides by the prefixed value, matching calcpy's grouping.
+    """
     result: list[Token] = []
-    ends = {TokenType.NUMBER, TokenType.CONSTANT, TokenType.RPAREN, TokenType.PERCENT}
+    ends = {
+        TokenType.NUMBER,
+        TokenType.CONSTANT,
+        TokenType.RPAREN,
+        TokenType.PERCENT,
+        TokenType.FACTORIAL,
+        TokenType.DEGREE,
+    }
     starts = {
         TokenType.NUMBER,
         TokenType.CONSTANT,
         TokenType.FUNCTION,
         TokenType.LPAREN,
+        TokenType.UNARY_SQRT,
     }
     for token in tokens:
         if (
@@ -574,6 +684,7 @@ def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:
             and token.type in starts
             and not (result[-1].type == token.type == TokenType.NUMBER)
         ):
-            result.append(Token(TokenType.OPERATOR, "*", position=token.position))
+            operator = "*u" if _is_unit_constant(token) else "*"
+            result.append(Token(TokenType.OPERATOR, operator, position=token.position))
         result.append(token)
     return result

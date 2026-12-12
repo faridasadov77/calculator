@@ -760,9 +760,7 @@ class CalculatorSession:
             if target:
                 # Not an assignment: treat the input as an equation and solve
                 # it symbolically (calcpy-style automatic equation solving).
-                result = self._solve_equation(
-                    expression, names=names, max_operations=max_operations
-                )
+                result = self._solve_equation(expression, max_operations=max_operations)
                 self._ans = result
                 self._check_bit_overflow(result)
                 return result
@@ -809,14 +807,22 @@ class CalculatorSession:
         self,
         expression: str,
         *,
-        names: Mapping[str, float | Decimal | str],
         max_operations: int | None,
     ) -> str:
         """Solve ``left = right`` through the safe CAS and render the solutions.
 
-        Session values feed the equation as exact numbers, but string results
-        such as display-function output cannot become symbolic values and are
-        left to the solver as free symbols.
+        This is equation solving, not substitution: a session variable is a
+        *name to solve for*, not a constant to plug in. Binding ``x = 5`` and
+        then asking ``x + 1 = 0`` must still produce ``[-1]`` rather than
+        substituting 5 into both sides and reporting "no solutions". Session
+        values are therefore deliberately **not** forwarded to the solver —
+        only their names matter, and the safe CAS grammar treats any unknown
+        identifier as a free symbol. String results from display functions are
+        skipped for the same reason (they were already only symbols).
+
+        Numeric constants outside the session (``pi``, ``e``, ``MB``, ...) are
+        still resolved by the CAS parser, and equations are bounded by the
+        same operation budget as evaluation.
         """
         # Imported here because ``cas`` imports this module at import time.
         from .cas import (
@@ -825,14 +831,10 @@ class CalculatorSession:
             symbolic_operation,
         )
 
-        equation_names = {
-            name: value for name, value in names.items() if not isinstance(value, str)
-        }
         solutions = symbolic_operation(
             expression,
             "solve",
             self.style,
-            names=equation_names or None,
             max_operations=(
                 MAX_CAS_OPERATIONS if max_operations is None else max_operations
             ),

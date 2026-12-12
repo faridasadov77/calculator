@@ -40,6 +40,11 @@ subtotal = evaluate_expression(
 
 ## Structured errors
 
+Every failure raises `CalculatorError` (a `ValueError` subclass) with a stable
+`code`, an optional zero-based `position` into the input, and a `details`
+mapping whose keys depend on the code. Never parse the human-readable message;
+branch on `code` and read the documented detail keys.
+
 ```python
 from faridasadov_calculator import CalculatorError, evaluate_expression
 
@@ -53,6 +58,31 @@ except CalculatorError as error:
         "position": error.position,
     }
 ```
+
+The most useful detail keys, by code:
+
+| Code | `details` keys |
+| --- | --- |
+| `resource_limit` | `limit` (the `max_operations` value) |
+| `expression_too_long` | `limit` (characters) |
+| `precision_range` | `minimum`, `maximum` |
+| `bit_width_range` | `minimum`, `maximum` |
+| `function_arity` | `name`, `expected`, `actual` |
+| `unknown_name`, `unknown_constant`, `reserved_name`, `unknown_unit` | `name` |
+| `invalid_number` | `literal` |
+| `grouping`, `separator` | `literal`, `separator` (separator only), `hint`, `hint_en` |
+| `ambiguous` | `literal`, `thousands`, `decimal` |
+| `invalid_character` | `character` |
+| `invalid_encoding` | `byte` (hex, e.g. `"ff"`) |
+| `incompatible_units` | `source`, `target` |
+| `cas_limit` | `limit` |
+| `cas_operation_error` | `operation` |
+| `cas_unknown_function` | `function` |
+
+`error.localized("en")` and `error.localized("tr")` render the message in the
+requested language; `str(error)` is always Turkish for backward compatibility.
+`position` is `None` when the failure has no single offending character (for
+example, division by zero).
 
 ## Numeric precision and resource budgets
 

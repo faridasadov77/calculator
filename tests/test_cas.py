@@ -954,3 +954,116 @@ def test_direct_symbolic_statistic_and_result_size_guards() -> None:
             HugeExpression(),
         )
     assert caught.value.code == "cas_limit"
+
+
+# ---------------------------------------------------------------------------
+# Infinite solution sets and the Set-aware result-size guard.
+# ---------------------------------------------------------------------------
+
+
+def test_infinite_set_renderer_handles_recognised_families() -> None:
+    from faridasadov_calculator.cas import _render_infinite_set
+
+    assert (
+        _render_infinite_set(
+            sympy,
+            sympy.solveset(
+                sympy.Eq(sympy.sin(sympy.Symbol("x")), 0),
+                sympy.Symbol("x"),
+                domain=sympy.S.Reals,
+            ),
+        )
+        == "{2*n*pi or 2*n*pi + pi | n in Z}"
+    )
+    assert _render_infinite_set(sympy, sympy.S.Integers) is None
+
+
+def test_infinite_set_renderer_returns_none_for_unrecognised_sets() -> None:
+    from faridasadov_calculator.cas import _render_infinite_set
+
+    n = sympy.Symbol("n", integer=True)
+    x = sympy.Symbol("x")
+    # Not a Set at all.
+    assert _render_infinite_set(sympy, x) is None
+    # A finite set is not an infinite family.
+    assert _render_infinite_set(sympy, sympy.FiniteSet(1, 2)) is None
+    # A union containing a non-ImageSet member.
+    mixed = sympy.Union(
+        sympy.FiniteSet(1), sympy.ImageSet(sympy.Lambda(n, n), sympy.S.Integers)
+    )
+    assert _render_infinite_set(sympy, mixed) is None
+    # An ImageSet over a non-integer base set.
+    real_family = sympy.ImageSet(sympy.Lambda(n, n * sympy.pi), sympy.S.Reals)
+    assert _render_infinite_set(sympy, real_family) is None
+    # A lambda with two parameters (two base sets keep the signature valid).
+    m, k = sympy.symbols("m k", integer=True)
+    two_param = sympy.ImageSet(
+        sympy.Lambda((m, k), m + k), sympy.S.Integers, sympy.S.Integers
+    )
+    assert _render_infinite_set(sympy, two_param) is None
+    # The empty set has no members to render.
+    assert _render_infinite_set(sympy, sympy.S.EmptySet) is None
+
+
+def test_complete_solution_set_falls_back_to_solve_on_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faridasadov_calculator.cas import _complete_solution_set
+
+    x = sympy.Symbol("x")
+    equation = sympy.Eq(x**2, 4)
+    monkeypatch.setattr(
+        sympy, "solveset", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    assert _complete_solution_set(sympy, equation, x, [-2, 2]) == [-2, 2]
+
+
+def test_complete_solution_set_ignores_condition_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faridasadov_calculator.cas import _complete_solution_set
+
+    x = sympy.Symbol("x")
+    equation = sympy.Eq(x**2, 4)
+    monkeypatch.setattr(
+        sympy, "solveset", lambda *_a, **_k: sympy.ConditionSet(x, x > 0, sympy.S.Reals)
+    )
+    assert _complete_solution_set(sympy, equation, x, [-2, 2]) == [-2, 2]
+
+
+def test_complete_solution_set_requires_a_single_free_symbol() -> None:
+    from faridasadov_calculator.cas import _complete_solution_set
+
+    x, y = sympy.symbols("x y")
+    assert _complete_solution_set(sympy, sympy.Eq(x + y, 0), x, [0]) == [0]
+
+
+def test_check_result_size_counts_sets_without_count_ops() -> None:
+    """A ``Union(ImageSet(...))`` hangs ``count_ops``; the guard must not."""
+    x = sympy.Symbol("x")
+    solution = sympy.solveset(sympy.Eq(sympy.sin(x), 0), x, domain=sympy.S.Reals)
+    # Completing (and not raising) proves count_ops never sees the set.
+    _check_result_size(sympy, solution)
+    _check_result_size(sympy, sympy.Lambda(x, x + 1))
+
+
+def test_complete_solution_set_maps_empty_set_to_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An empty complete set is normalised to the ``[]`` list shape."""
+    from faridasadov_calculator.cas import _complete_solution_set
+
+    x = sympy.Symbol("x")
+    equation = sympy.Eq(x**2, 4)
+    monkeypatch.setattr(sympy, "solveset", lambda *_a, **_k: sympy.S.EmptySet)
+    assert _complete_solution_set(sympy, equation, x, [-2, 2]) == []
+
+
+def test_infinite_set_renderer_rejects_a_two_parameter_lambda() -> None:
+    from faridasadov_calculator.cas import _render_infinite_set
+
+    n, m = sympy.symbols("n m", integer=True)
+    image = sympy.ImageSet(
+        sympy.Lambda((n, m), n + m), sympy.S.Integers, sympy.S.Integers
+    )
+    assert _render_infinite_set(sympy, image) is None

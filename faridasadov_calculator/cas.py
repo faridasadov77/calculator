@@ -986,14 +986,33 @@ def _evaluate_rpn(
 
 
 def _check_result_size(sympy: Any, result: Any) -> None:
+    """Reject results whose expression tree or rendered form exceeds the budget.
+
+    ``sympy.count_ops`` is undefined (and effectively hangs) for the ``Set``
+    objects a ``solve`` returns for infinite solution families, so sets are
+    measured by their finite argument structure and bounded by the length of
+    their rendered form instead.
+    """
+
+    # ``sympy`` may be a stand-in namespace in tests, so resolve the set types
+    # defensively; a missing attribute just means "not a set".
+    set_type = getattr(sympy, "Set", None)
+    lambda_type = getattr(sympy, "Lambda", None)
+
     def operation_count(value: Any) -> int:
         if isinstance(value, Mapping):
             return sum(
                 operation_count(key) + operation_count(item)
                 for key, item in value.items()
             )
-        if isinstance(value, (list, tuple, set)):
+        if isinstance(value, (list, tuple, set, frozenset)):
             return sum(operation_count(item) for item in value)
+        if set_type is not None and isinstance(value, set_type):
+            # A set's complexity lives in its finite base sets and lambda
+            # bodies; recursing into those avoids count_ops' set hang.
+            return sum(operation_count(argument) for argument in value.args)
+        if lambda_type is not None and isinstance(value, lambda_type):
+            return sum(operation_count(argument) for argument in value.args)
         return int(sympy.count_ops(value))
 
     try:
@@ -1223,8 +1242,51 @@ def _solve_expression(
             result = sympy.solve(equation, solve_variables, dict=True)
     except Exception:
         raise CalculatorError("cas_operation_error", operation="solve") from None
+    if len(solve_variables) == 1:
+        # ``solve`` returns a finite sample of periodic (or otherwise
+        # infinite) solution families: ``sin(x) = 0`` yields ``[0, pi]``
+        # instead of the real solution set ``n*pi``. Reporting that sample as
+        # if it were the whole answer is silently wrong, so check the set
+        # solver for a complete description and prefer it when it is infinite.
+        result = _complete_solution_set(sympy, equation, solve_variables[0], result)
     _check_result_size(sympy, result)
     return result
+
+
+def _complete_solution_set(
+    sympy: Any, equation: Any, variable: Any, finite_result: Any
+) -> Any:
+    """Replace a truncated finite sample with a complete infinite solution set.
+
+    ``sympy.solve`` is the primary solver because it covers the cases the
+    calculator documents (polynomials, rational equations, small systems) and
+    is what existing callers and tests pin. It returns only a *sample* for
+    periodic equations, though: ``sin(x) = 0`` gives ``[0, pi]`` and hides the
+    ``2*n*pi`` family. When ``solveset`` over the reals reports a solution
+    object that is not a ``FiniteSet`` (an ``ImageSet``, a ``Union`` of them,
+    ``Reals``, or an ``EmptySet``), that description is complete and is used
+    instead. Every failure falls back to the ``solve`` result: ``solveset`` is
+    slower and less reliable for systems and transcendental equations, so it
+    only overrides when it has something better to say.
+    """
+    free: Any = getattr(equation, "free_symbols", set())
+    if len(free) != 1:
+        return finite_result
+    try:
+        complete = sympy.solveset(equation, variable, domain=sympy.S.Reals)
+    except Exception:
+        return finite_result
+    if isinstance(complete, sympy.FiniteSet):
+        # A finite complete set already agrees with ``solve`` (or is a better
+        # answer for rational equations); render it in the familiar list form.
+        return list(complete)
+    if isinstance(complete, sympy.ConditionSet):
+        # Conditions such as ``x != 0`` add nothing over ``solve`` here.
+        return finite_result
+    if complete is sympy.S.EmptySet or complete.is_empty:
+        # ``solve`` already reports [] for a contradiction; keep that shape.
+        return []
+    return complete
 
 
 def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
@@ -1400,6 +1462,38 @@ def _needs_approximation(sympy: Any, result: Any) -> bool:
     return not (result.is_Rational or result.is_Float or result in (sympy.I, -sympy.I))
 
 
+def _render_infinite_set(sympy: Any, value: Any) -> str | None:
+    """Render a solution ``Set`` in calculator-friendly set-builder notation.
+
+    SymPy's default ``Union(ImageSet(Lambda(_n, 2*_n*pi), Integers), ...)`` is
+    accurate but unreadable in a calculator. Recognisable unions of integer
+    families are rendered as a brace-delimited set-builder expression, e.g.
+    ``sin(x) = 0`` becomes ``{n*pi | n ∈ Z}``. Anything unrecognisable, and
+    every finite or empty set, returns ``None`` so the caller falls back to
+    SymPy's own formatting.
+    """
+    if not isinstance(value, sympy.Set):
+        return None
+    members = value.args if value.is_Union else (value,)
+    if not members or not all(isinstance(item, sympy.ImageSet) for item in members):
+        return None
+    rendered: list[str] = []
+    for member in members:
+        if len(member.args) != 2:
+            return None
+        lamda, base = member.args
+        if not isinstance(lamda, sympy.Lambda) or base is not sympy.S.Integers:
+            return None
+        # ``member.args`` has exactly one Lambda and one base set here, so the
+        # Lambda necessarily has a single integer parameter; ImageSet rejects
+        # any other signature at construction time.
+        # SymPy prints the bound integer variable as ``_n`` regardless of its
+        # stored name (usually ``n``); normalise both spellings to ``n``.
+        printed = sympy.sstr(lamda.expr).replace("**", "^")
+        rendered.append(re.sub(r"\b_?n\b", "n", printed))
+    return "{" + " or ".join(rendered) + " | n in Z}"
+
+
 def format_symbolic_result(result: Any, precision: int = 15) -> str:
     """Render a SymPy value in calculator notation, with a useful numeric view."""
     sympy = _sympy()
@@ -1413,6 +1507,9 @@ def format_symbolic_result(result: Any, precision: int = 15) -> str:
         if isinstance(value, (list, tuple, set)):
             left, right = ("[", "]") if isinstance(value, list) else ("(", ")")
             return left + ", ".join(render(item) for item in value) + right
+        infinite = _render_infinite_set(sympy, value)
+        if infinite is not None:
+            return infinite
         text = sympy.sstr(value).replace("**", "^")
         return re.sub(r"\bI\b", "i", text)
 
@@ -1438,6 +1535,9 @@ def symbolic_json_result(result: Any, *, precision: int = 15) -> dict[str, Any]:
         if isinstance(value, (list, tuple, set)):
             return [encode(item) for item in value]
         if isinstance(value, sympy.Basic):
+            infinite = _render_infinite_set(sympy, value)
+            if infinite is not None:
+                return infinite
             return re.sub(r"\bI\b", "i", sympy.sstr(value).replace("**", "^"))
         return str(value)
 

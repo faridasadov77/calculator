@@ -87,7 +87,7 @@ addopts = "-q"
 source_paths = ["faridasadov_calculator", "calculator.py"]
 # The tests read these from the repository root; mutmut runs tests inside
 # mutants/, so they have to be copied next to the mutated source.
-also_copy = ["README.md"]
+also_copy = ["README.md", "docs"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 
 [tool.mypy]

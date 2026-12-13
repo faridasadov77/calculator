@@ -7,11 +7,15 @@ functions, so names, attributes, imports, and Python statements are not executab
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date as _date
+from datetime import datetime as _datetime
+from datetime import timedelta as _timedelta
 from decimal import Decimal
 from fractions import Fraction
 from types import MappingProxyType
@@ -46,16 +50,19 @@ MAX_CAS_EXPANSION_POWER = 64
 MAX_CAS_MATRIX_DIMENSION = 32
 MAX_CAS_NUMERIC_EXPONENT = 10_000
 MAX_CAS_FACTORIAL_ARGUMENT = 5_000
+# Factoring stays predictable: factorint rejects integers needing more bits
+# than this (a 256-bit semiprime cannot be factored in bounded time).
+MAX_CAS_FACTORINT_BITS = 256
 
 _SYMPY_FUNCTION_NAMES_TEXT = """
 acot acsc asec acosh acoth acsch asech asinh atanh airyai airybi arg
 assoc_legendre besselj besseli besselk bessely beta bernoulli binomial
 cancel catalan ceiling chebyshevt chebyshevu collect conjugate cosh coth
 csc csch cot diff derivative digamma diracdelta erf erfc erfi exp expand
-expand_trig factor factor_terms factorial2 fibonacci gamma gcd hermite hyper
-harmonic integrate integral lcm legendre limit logcombine loggamma lucas
+expand_trig factor factor_terms factorial2 factorint fibonacci gamma gcd hermite
+harmonic integrate integral lcm legendre limit logcombine loggamma lucas periodicity
 meijerg min max nonlinsolve nsolve nsimplify polygamma powdenest product
-powsimp radsimp re real_root resultant rf root sec sech sign sinc solveset
+powsimp radsimp re im real_root resultant rf root sec sech sign sinc solveset
 solve sqrtdenest stieltjes summation sum trigsimp together transpose zeta
 """
 _SYMPY_FUNCTION_NAMES = frozenset(_SYMPY_FUNCTION_NAMES_TEXT.split())
@@ -68,6 +75,17 @@ _CAS_FUNCTION_NAMES = (
         "mod",
         "derivative",
         "integral",
+        # Internal bound-call targets produced by _replace_bound_calls for
+        # Sum/Product/Integral/Derivative with tuple limits.
+        "casbound_summation",
+        "casbound_product",
+        "casbound_integral",
+        "casbound_derivative",
+        # ``symbols(...)`` is intercepted by SymbolicSession before parsing;
+        # permutation/cycle are ordinary allow-listed CAS functions.
+        "symbols",
+        "permutation",
+        "cycle",
         "series",
         "ncr",
         "npr",
@@ -136,6 +154,7 @@ _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     "atan2": (2, 2),
     "hypot": (2, None),
     "ncr": (2, 2),
+    "choose": (2, 2),
     "npr": (2, 2),
     "xor": (2, 2),
     "to_signed": (2, 2),
@@ -150,7 +169,16 @@ _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     "lcm": (2, None),
     "sum": (1, None),
     "product": (1, None),
+    "summation": (2, 2),
+    "casbound_summation": (2, 2),
+    "casbound_product": (2, 2),
+    "casbound_integral": (2, 2),
+    "casbound_derivative": (2, 2),
+    "chop": (1, 2),
+    "permutation": (2, None),
+    "cycle": (2, None),
     "diff": (1, None),
+    "derivative": (1, None),
     "differentiate": (1, None),
     "integrate": (1, None),
     "integral": (1, None),
@@ -189,6 +217,7 @@ _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     "harmonic": (1, 2),
     "stieltjes": (1, 2),
     "bernoulli": (1, 2),
+    "periodicity": (2, 2),
     "collect": (2, 5),
     "diracdelta": (1, 2),
     "resultant": (2, 3),
@@ -328,8 +357,13 @@ def _exact_number(sympy: Any, value: Any, name: str = "value") -> Any:
         return _exact_decimal(sympy, Decimal(str(value)))
     if isinstance(value, sympy.MatrixBase):
         return sympy.ImmutableMatrix(value)
+    if isinstance(value, (_datetime, _date, _timedelta)):
+        # Date/time literals (d"...") participate in +- arithmetic only;
+        # they pass through untouched instead of becoming symbols.
+        return value
     if isinstance(value, sympy.Basic):
         return value
+    # Permutation values are Basic expressions and returned above.
     raise CalculatorError("cas_invalid_value", name=name)
 
 
@@ -489,6 +523,666 @@ def _split_top_level(source: str, separator: str) -> list[str]:
     return parts
 
 
+# --- inserted into cas.py before _matrix_rows ---
+_LATEX_GREEK = {
+    "alpha": "alpha",
+    "beta": "beta",
+    "gamma": "gamma",
+    "delta": "delta",
+    "epsilon": "epsilon",
+    "varepsilon": "epsilon",
+    "zeta": "zeta",
+    "eta": "eta",
+    "theta": "theta",
+    "vartheta": "theta",
+    "iota": "iota",
+    "kappa": "kappa",
+    "lambda": "lambda",
+    "mu": "mu",
+    "nu": "nu",
+    "xi": "xi",
+    "omicron": "omicron",
+    "pi": "pi",
+    "varpi": "pi",
+    "rho": "rho",
+    "varrho": "rho",
+    "sigma": "sigma",
+    "varsigma": "sigma",
+    "tau": "tau",
+    "upsilon": "upsilon",
+    "phi": "phi",
+    "varphi": "phi",
+    "chi": "chi",
+    "psi": "psi",
+    "omega": "omega",
+    "infty": "oo",
+    "infin": "oo",
+}
+
+_LATEX_FUNCTIONS = {
+    "sin": "sin",
+    "cos": "cos",
+    "tan": "tan",
+    "csc": "csc",
+    "sec": "sec",
+    "cot": "cot",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "csch": "csch",
+    "sech": "sech",
+    "coth": "coth",
+    "arcsin": "asin",
+    "arccos": "acos",
+    "arctan": "atan",
+    "asin": "asin",
+    "acos": "acos",
+    "atan": "atan",
+    "ln": "ln",
+    "log": "log",
+    "lg": "log",
+    "exp": "exp",
+    "abs": "abs",
+    "sqrt": "sqrt",
+    "min": "min",
+    "max": "max",
+    "gcd": "gcd",
+    "lcm": "lcm",
+    "gamma": "gamma",
+    "beta": "beta",
+}
+
+# Plain (no backslash) words that mean a function in "$sin(x)$" style input.
+_LATEX_PLAIN_FUNCTIONS = frozenset(
+    {
+        "sin",
+        "cos",
+        "tan",
+        "csc",
+        "sec",
+        "cot",
+        "sinh",
+        "cosh",
+        "tanh",
+        "asin",
+        "acos",
+        "atan",
+        "ln",
+        "log",
+        "exp",
+        "sqrt",
+        "abs",
+        "min",
+        "max",
+        "gcd",
+        "lcm",
+    }
+)
+
+_LATEX_BINARY_COMMANDS = frozenset(
+    {"cdot", "times", "div", "pm", "mp", "oplus", "otimes"}
+)
+_LATEX_TRANSPARENT_COMMANDS = frozenset(
+    {"displaystyle", "limits", "nolimits", "limits", "textstyle", "scriptstyle"}
+)
+
+
+def _latex_tokens(source: str) -> list[tuple[str, str]]:
+    """Tokenize LaTeX into (kind, value) pairs: num/cmd/char/eof."""
+    tokens: list[tuple[str, str]] = []
+    index = 0
+    while index < len(source):
+        character = source[index]
+        if character.isspace():
+            index += 1
+        elif character == "\\":
+            index += 1
+            if index >= len(source):
+                raise CalculatorError("invalid_expression")
+            if source[index].isalpha():
+                start = index
+                while index < len(source) and source[index].isalpha():
+                    index += 1
+                tokens.append(("cmd", source[start:index]))
+            else:
+                tokens.append(("cmd", source[index]))
+                index += 1
+        elif character.isdigit() or (
+            character == "." and index + 1 < len(source) and source[index + 1].isdigit()
+        ):
+            start = index
+            seen_dot = False
+            while index < len(source) and (
+                source[index].isdigit() or (source[index] == "." and not seen_dot)
+            ):
+                seen_dot = seen_dot or source[index] == "."
+                index += 1
+            tokens.append(("num", source[start:index]))
+        elif character.isalpha():
+            start = index
+            while index < len(source) and source[index].isalpha():
+                index += 1
+            run = source[start:index]
+            if run.casefold() in _LATEX_PLAIN_FUNCTIONS:
+                tokens.append(("cmd", run.casefold()))
+            else:
+                tokens.extend(("char", letter) for letter in run)
+        else:
+            tokens.append(("char", character))
+            index += 1
+    tokens.append(("eof", ""))
+    return tokens
+
+
+class _LatexParser:
+    """Recursive-descent conversion of LaTeX tokens to calculator syntax."""
+
+    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self._bar_depth = 0
+
+    def _peek(self) -> tuple[str, str]:
+        return self.tokens[self.pos]
+
+    def _next(self) -> tuple[str, str]:
+        token = self.tokens[self.pos]
+        self.pos += 1
+        return token
+
+    def _error(self) -> CalculatorError:
+        return CalculatorError("invalid_expression")
+
+    def _expect_char(self, character: str) -> None:
+        kind, value = self._next()
+        if (kind, value) != ("char", character):
+            raise self._error()
+
+    def parse(self) -> str:
+        result = self._parse_expr()
+        if self._peek()[0] != "eof":
+            raise self._error()
+        return result
+
+    def _parse_expr(self) -> str:
+        result = self._parse_term()
+        while self._peek()[0] == "char" and self._peek()[1] in "+-":
+            operator = self._next()[1]
+            result = f"({result}{operator}{self._parse_term()})"
+        return result
+
+    def _starts_factor(self) -> bool:
+        kind, value = self._peek()
+        if kind == "num":
+            return True
+        if kind == "char":
+            if value == "|":
+                # An opening bar starts a factor only outside an absolute
+                # value; inside one, "|" is the closing bar.
+                return self._bar_depth == 0
+            return value.isalpha() or value in "([{"
+        if kind == "cmd":
+            return value not in _LATEX_BINARY_COMMANDS and value not in {
+                "right",
+                "end",
+                "\\",
+                ",",
+                ";",
+                ":",
+                "!",
+            }
+        return False
+
+    def _parse_term(self) -> str:
+        result = self._parse_factor()
+        while True:
+            kind, value = self._peek()
+            if kind == "char" and value in "*/":
+                self._next()
+                operator = value
+            elif kind == "cmd" and value in {"cdot", "times"}:
+                self._next()
+                operator = "*"
+            elif kind == "cmd" and value == "div":
+                self._next()
+                operator = "/"
+            elif self._starts_factor():
+                operator = "*"
+            else:
+                break
+            result = f"({result}{operator}{self._parse_factor()})"
+        return result
+
+    def _parse_factor(self) -> str:
+        kind, value = self._peek()
+        if kind == "char" and value in "+-":
+            self._next()
+            operand = self._parse_factor()
+            return f"({value}{operand})" if value == "-" else operand
+        return self._parse_power()
+
+    def _parse_power(self) -> str:
+        result = self._parse_postfix()
+        while self._peek()[0] == "char" and self._peek()[1] in "^_":
+            operator = self._next()[1]
+            if operator == "^":
+                if self._peek() == ("cmd", "circ"):
+                    self._next()
+                    result = f"({result}°)"
+                    continue
+                exponent = self._parse_script_atom()
+                result = f"({result}**({exponent}))"
+            else:
+                subscript = self._parse_subscript_text()
+                if not _NAME_LIKE_RE.fullmatch(result):
+                    raise self._error()
+                result = f"{result}_{subscript}"
+        return result
+
+    def _parse_script_atom(self) -> str:
+        sign = ""
+        if self._peek()[0] == "char" and self._peek()[1] in "+-":
+            sign = self._next()[1]
+        atom = self._parse_atom()
+        return f"({sign}{atom})" if sign == "-" else atom
+
+    def _parse_subscript_text(self) -> str:
+        """Subscript content flattened to an identifier-safe string."""
+        if self._peek() == ("char", "{"):
+            self._next()
+            parts: list[str] = []
+            while self._peek() != ("char", "}"):
+                kind, value = self._next()
+                if kind == "eof":
+                    raise self._error()
+                if kind == "cmd":
+                    parts.append(_LATEX_GREEK.get(value, value))
+                elif kind == "num" or (kind == "char" and value.isalnum()):
+                    parts.append(value)
+                # Operators inside a subscript are flattened away:
+                # x_{n+1} becomes the symbol x_n_1.
+            self._next()
+            if not parts:
+                raise self._error()
+            return "_".join(parts)
+        kind, value = self._next()
+        if kind == "cmd":
+            return _LATEX_GREEK.get(value, value)
+        if kind in {"num", "char"} and value:
+            return value
+        raise self._error()
+
+    def _parse_postfix(self) -> str:
+        result = self._parse_atom()
+        while True:
+            kind, value = self._peek()
+            if (kind, value) in {("char", "!"), ("char", "%"), ("cmd", "%")}:
+                self._next()
+                result = f"({result}{value})"
+            else:
+                return result
+
+    def _parse_group_expr(self) -> str:
+        """A ``{expr}`` group, or a single atom as a shorthand argument."""
+        if self._peek() == ("char", "{"):
+            self._next()
+            result = self._parse_expr()
+            self._expect_char("}")
+            return result
+        return self._parse_atom()
+
+    def _parse_atom(self) -> str:
+        kind, value = self._peek()
+        if kind == "num":
+            self._next()
+            return value
+        if kind == "char":
+            if value.isalpha():
+                self._next()
+                return value
+            if value in "([{":
+                self._next()
+                result = self._parse_expr()
+                self._expect_char({"(": ")", "[": "]", "{": "}"}[value])
+                return f"({result})"
+            if value == "|":
+                self._next()
+                self._bar_depth += 1
+                try:
+                    result = self._parse_expr()
+                finally:
+                    self._bar_depth -= 1
+                self._expect_char("|")
+                return f"abs({result})"
+            raise self._error()
+        if kind != "cmd":
+            raise self._error()
+        self._next()
+        if value == "left":
+            return self._parse_left()
+        if value in {"frac", "dfrac", "tfrac"}:
+            numerator = self._parse_group_expr()
+            denominator = self._parse_group_expr()
+            return f"(({numerator})/({denominator}))"
+        if value == "sqrt":
+            if self._peek() == ("char", "["):
+                self._next()
+                root = self._parse_expr()
+                self._expect_char("]")
+                radicand = self._parse_group_expr()
+                return f"(({radicand})**(1/({root})))"
+            radicand = self._parse_group_expr()
+            return f"sqrt(({radicand}))"
+        if value in _LATEX_GREEK:
+            return _LATEX_GREEK[value]
+        if value in _LATEX_FUNCTIONS:
+            return self._parse_function(_LATEX_FUNCTIONS[value])
+        if value == "begin":
+            return self._parse_environment()
+        if value in {"mathrm", "mathbf", "mathit", "mathbb", "mathcal"}:
+            # A styled letter/name: \mathrm{d} is just d, \mathbb{R} keeps R.
+            text = self._parse_group_raw()
+            if _NAME_LIKE_RE.fullmatch(text):
+                return text
+            raise self._error()
+        if value in _LATEX_TRANSPARENT_COMMANDS:
+            return self._parse_atom()
+        raise self._error()
+
+    def _parse_group_raw(self) -> str:
+        if self._peek() != ("char", "{"):
+            raise self._error()
+        self._next()
+        parts: list[str] = []
+        while self._peek() != ("char", "}"):
+            kind, value = self._next()
+            if kind == "eof":
+                raise self._error()
+            parts.append(value)
+        self._next()
+        return "".join(parts)
+
+    def _parse_function(self, name: str) -> str:
+        base: str | None = None
+        if name == "log" and self._peek() == ("char", "_"):
+            self._next()
+            if self._peek() == ("char", "{"):
+                self._next()
+                base = self._parse_expr()
+                self._expect_char("}")
+            else:
+                base = self._parse_atom()
+        exponent: str | None = None
+        if self._peek() == ("char", "^"):
+            self._next()
+            exponent = self._parse_script_atom()
+        kind, value = self._peek()
+        if kind == "char" and value in "([{":
+            self._next()
+            argument = self._parse_expr()
+            self._expect_char({"(": ")", "[": "]", "{": "}"}[value])
+        elif kind == "cmd" and value == "left":
+            argument = self._parse_atom()
+        else:
+            argument = self._parse_power()
+        if base is not None:
+            result = f"log({argument},{base})"
+        else:
+            result = f"{name}({argument})"
+        if exponent is not None:
+            result = f"(({result})**({exponent}))"
+        return result
+
+    def _parse_left(self) -> str:
+        kind, delimiter = self._next()
+        if kind != "char" or delimiter not in "([{|.":
+            raise self._error()
+        result = self._parse_expr()
+        closer_kind, closer = self._next()
+        if (closer_kind, closer) != ("cmd", "right"):
+            raise self._error()
+        _close_kind, _close_value = self._next()
+        if delimiter == "|":
+            return f"abs({result})"
+        return f"({result})"
+
+    def _parse_environment(self) -> str:
+        """Matrix environments: \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}."""
+        environment = self._parse_group_raw()
+        if environment not in {"matrix", "pmatrix", "bmatrix", "vmatrix", "Bmatrix"}:
+            raise self._error()
+        rows: list[list[str]] = []
+        row: list[str] = []
+        while True:
+            row.append(self._parse_expr())
+            kind, value = self._peek()
+            if (kind, value) == ("char", "&"):
+                self._next()
+                continue
+            rows.append(row)
+            row = []
+            if (kind, value) == ("cmd", "\\"):
+                self._next()
+                if self._peek()[0] == "cmd" and self._peek()[1] == "end":
+                    break
+                continue
+            if (kind, value) == ("cmd", "end"):
+                break
+            raise self._error()
+        self._next()  # \end
+        self._parse_group_raw()
+        return "(" + ",".join("(" + ",".join(cells) + ")" for cells in rows) + ")"
+
+
+_NAME_LIKE_RE = re.compile(r"^[^\W\d][\w]*$", re.UNICODE)
+
+
+def _latex_to_expression(source: str) -> str:
+    """Convert a LaTeX math string to calculator expression syntax.
+
+    Supports fractions, roots, powers/subscripts, Greek names, common
+    functions (including ``\\log_2 x`` and ``\\sin^2 x``), ``\\left(..\\right)``
+    and ``|..|`` absolutes, factorial/percent postfixes, ``^\\circ`` degrees,
+    and matrix environments. Conversion is purely textual; the result is
+    parsed by the safe calculator grammar, never evaluated as Python.
+    """
+    if not isinstance(source, str) or not source.strip():
+        raise CalculatorError("invalid_expression")
+    return _LatexParser(_latex_tokens(source)).parse()
+
+
+def parse_latex(
+    expression: str,
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
+    *,
+    names: Mapping[str, Any] | None = None,
+    assumptions: Mapping[str, Mapping[str, bool]] | None = None,
+    max_operations: int = MAX_CAS_OPERATIONS,
+    unit_prefixes: bool = False,
+) -> Any:
+    """Parse a LaTeX math string into an exact SymPy expression safely.
+
+    This is the offline counterpart of ``sympy.parsing.latex.parse_latex``
+    (which needs the antlr4 runtime): a small recursive-descent converter
+    turns the LaTeX into calculator syntax and the result goes through
+    ``parse_symbolic``, so unknown names become symbols and decimal
+    literals are exact rationals, with ``i`` as the imaginary unit.
+    """
+    return parse_symbolic(
+        _latex_to_expression(expression),
+        style,
+        names=names,
+        assumptions=assumptions,
+        max_operations=max_operations,
+        unit_prefixes=unit_prefixes,
+    )
+
+
+def _replace_datetime_literals(
+    expression: str,
+    *,
+    names: Mapping[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Replace ``d"..."`` literals with placeholders bound to datetimes.
+
+    Off-line natural-language dates (``d"15 Jan 2026"``) and durations
+    (``d"3 days"``) are parsed by the dates module's dictionary parser —
+    never evaluated — and bound to ``casdatetime_N`` placeholders, exactly
+    like LaTeX segments. Arithmetic on the resulting values (adding days,
+    subtracting dates) happens in :func:`_evaluate_rpn`.
+    """
+    from .dates import parse_datetime_text, parse_duration_text
+
+    normalized_names = _normalise_names(names)
+    values: dict[str, Any] = {}
+    pieces: list[str] = []
+    cursor = 0
+    index = 0
+    while index < len(expression):
+        is_literal = (
+            expression[index] in "dD"
+            and index + 1 < len(expression)
+            and expression[index + 1] == '"'
+            and (
+                index == 0
+                or not (expression[index - 1].isalnum() or expression[index - 1] == "_")
+            )
+        )
+        if not is_literal:
+            index += 1
+            continue
+        content_start = index + 2
+        content_end = index + 2
+        while content_end < len(expression) and expression[content_end] != '"':
+            content_end += 2 if expression[content_end] == "\\" else 1
+        if content_end >= len(expression):
+            break
+        content = expression[content_start:content_end]
+        value: _datetime | _timedelta
+        try:
+            value = parse_datetime_text(content)
+        except CalculatorError:
+            try:
+                value = parse_duration_text(content)
+            except CalculatorError:
+                raise CalculatorError(
+                    "calculator_input",
+                    parameter="date",
+                    expected="a date, datetime, or duration",
+                ) from None
+        placeholder_index = 0
+        placeholder = f"casdatetime_{placeholder_index}"
+        while (
+            placeholder in normalized_names
+            or placeholder in values
+            or (placeholder in expression.casefold())
+        ):
+            placeholder_index += 1
+            placeholder = f"casdatetime_{placeholder_index}"
+        values[placeholder] = value
+        pieces.append(expression[cursor:index])
+        pieces.append(placeholder)
+        index = content_end + 1
+        cursor = index
+    pieces.append(expression[cursor:])
+    return "".join(pieces), values
+
+
+def _datetime_binary(sympy: Any, operator: str, left: Any, right: Any) -> Any | None:
+    """Datetime/timedelta arithmetic for ``+``/``-``; None means "not dates"."""
+    left_is_dt = isinstance(left, (_datetime, _timedelta))
+    right_is_dt = isinstance(right, (_datetime, _timedelta))
+    if not (left_is_dt or right_is_dt):
+        return None
+    try:
+        if operator == "+":
+            if isinstance(left, _datetime) and isinstance(right, _timedelta):
+                return left + right
+            if isinstance(left, _timedelta) and isinstance(right, _datetime):
+                return left + right
+            if isinstance(left, _datetime) and isinstance(right, sympy.Basic):
+                return left + _timedelta(days=float(right.evalf()))
+            if isinstance(right, _datetime) and isinstance(left, sympy.Basic):
+                return right + _timedelta(days=float(left.evalf()))
+            if isinstance(left, _timedelta) and isinstance(right, _timedelta):
+                return left + right
+        elif operator == "-":
+            if isinstance(left, _datetime) and isinstance(right, _datetime):
+                delta = left - right
+                numerator = (
+                    delta.days * 86_400_000_000
+                    + delta.seconds * 1_000_000
+                    + delta.microseconds
+                )
+                return sympy.Rational(numerator, 86_400_000_000)
+            if isinstance(left, _datetime) and isinstance(right, _timedelta):
+                return left - right
+            if isinstance(left, _datetime) and isinstance(right, sympy.Basic):
+                return left - _timedelta(days=float(right.evalf()))
+            if isinstance(left, _timedelta) and isinstance(right, _timedelta):
+                return left - right
+    except (OverflowError, ValueError, TypeError):
+        raise CalculatorError("overflow") from None
+    raise CalculatorError("invalid_expression")
+
+
+def _replace_latex_segments(
+    expression: str,
+    *,
+    names: Mapping[str, Any] | None,
+    parse_cell: Callable[[str], Any],
+) -> tuple[str, dict[str, Any]]:
+    """Replace ``$...$`` / ``$$...$$`` segments with parsed placeholders."""
+    normalized_names = _normalise_names(names)
+    latex_values: dict[str, Any] = {}
+    pieces: list[str] = []
+    cursor = 0
+    index = 0
+    while index < len(expression):
+        character = expression[index]
+        if character == '"':
+            # Skip datetime string spans.
+            index += 1
+            while index < len(expression) and expression[index] != '"':
+                index += 2 if expression[index] == "\\" else 1
+            index += 1
+            continue
+        if (
+            character == "\\"
+            and index + 1 < len(expression)
+            and (expression[index + 1] == "$")
+        ):
+            index += 2
+            continue
+        if character != "$":
+            index += 1
+            continue
+        double = expression.startswith("$$", index)
+        delimiter = "$$" if double else "$"
+        content_start = index + len(delimiter)
+        content_end = expression.find(delimiter, content_start)
+        if content_end < 0:
+            break
+        content = expression[content_start:content_end]
+        converted = _latex_to_expression(content)
+        placeholder_index = 0
+        placeholder = f"caslatex_{placeholder_index}"
+        while (
+            placeholder in normalized_names
+            or placeholder in latex_values
+            or (placeholder in expression.casefold())
+        ):
+            placeholder_index += 1
+            placeholder = f"caslatex_{placeholder_index}"
+        latex_values[placeholder] = parse_cell(converted)
+        pieces.append(expression[cursor:index])
+        pieces.append(placeholder)
+        index = content_end + len(delimiter)
+        cursor = index
+    pieces.append(expression[cursor:])
+    return "".join(pieces), latex_values
+
+
 def _matrix_rows(source: str, style: NumberStyle) -> list[list[str]] | None:
     stripped = source.strip()
     if len(stripped) < 6 or stripped[0] != "(" or stripped[-1] != ")":
@@ -561,14 +1255,293 @@ def _replace_matrix_literals(
     return prepared, matrices
 
 
+def _matching_paren(source: str, open_index: int) -> int | None:
+    """Index of the paren matching ``source[open_index]``, or None.
+
+    Double-quoted spans (datetime literals) are skipped so parentheses or
+    commas inside them never affect nesting.
+    """
+    depth = 0
+    index = open_index
+    while index < len(source):
+        character = source[index]
+        if character == '"':
+            index += 1
+            while index < len(source) and source[index] != '"':
+                index += 2 if source[index] == "\\" else 1
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return None
+
+
+def _split_top_level_spans(source: str, separator: str) -> list[tuple[int, int]]:
+    """``(start, end)`` spans of top-level segments split by ``separator``."""
+    spans: list[tuple[int, int]] = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(source):
+        character = source[index]
+        if character == '"':
+            index += 1
+            while index < len(source) and source[index] != '"':
+                index += 2 if source[index] == "\\" else 1
+        elif character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif character == separator and depth == 0:
+            spans.append((start, index))
+            start = index + 1
+        index += 1
+    spans.append((start, len(source)))
+    return spans
+
+
+_BOUND_CALL_RE = re.compile(
+    r"\b(summation|sum|product|integral|integrate|derivative)\s*\(", re.IGNORECASE
+)
+
+
+def _replace_bound_calls(
+    expression: str,
+    style: NumberStyle,
+    *,
+    names: Mapping[str, Any] | None,
+    assumptions: Mapping[str, Mapping[str, bool]] | None,
+    parse_cell: Callable[[str], Any],
+) -> tuple[str, dict[str, Any]]:
+    """Rewrite ``Sum(f, (n, 1, 4))`` style calls to placeholder form.
+
+    The calculator grammar has no tuple values, so the limits tuple is
+    parsed separately (bound variable directly, limits through
+    ``parse_cell``) into a SymPy ``Tuple`` bound to a placeholder name, and
+    the call is retargeted at an internal bound function. Occurrences of
+    the bound variable inside the body ``f`` are renamed to a placeholder
+    bound to the dummy symbol, so a session variable or function of the
+    same name (``n`` is also the numeric-evaluation function) can neither
+    leak into nor break the body. Capitalized SymPy class names (``Sum``,
+    ``Product``, ``Integral``, ``Derivative``) also accept the flat
+    ``f, var, lo, hi`` form, as does lowercase ``summation``/``integrate``;
+    lowercase ``sum``/``product`` keep their established aggregate meanings
+    unless a tuple limit is present.
+    """
+    sympy = _sympy()
+    separator = (
+        ";"
+        if style
+        in (
+            NumberStyle.DECIMAL_COMMA,
+            NumberStyle.GROUPED_POINT,
+            NumberStyle.GROUPED_COMMA,
+        )
+        else ","
+    )
+    normalized_names = _normalise_names(names)
+    assumption_map = _normalise_assumptions(assumptions)
+    bounds: dict[str, Any] = {}
+
+    def fresh_placeholder(prefix: str) -> str:
+        index = 0
+        placeholder = f"{prefix}_{index}"
+        while (
+            placeholder in normalized_names
+            or placeholder in bounds
+            or (placeholder in expression.casefold())
+        ):
+            index += 1
+            placeholder = f"{prefix}_{index}"
+        return placeholder
+
+    def bound_variable(text: str) -> tuple[str, Any] | None:
+        stripped = text.strip()
+        if _valid_name(stripped):
+            normalized = _normalize_word(stripped)
+            return normalized, _symbol(sympy, normalized, assumption_map, {})
+        return None
+
+    def render_body(body: str, var_name: str, variable: Any) -> str:
+        """Rename dummy-variable occurrences in ``body`` to a placeholder."""
+        placeholder = fresh_placeholder("casvar")
+        bounds[placeholder] = variable
+        pattern = re.compile(rf"(?<!\w){re.escape(var_name)}(?!\w)", re.IGNORECASE)
+        return pattern.sub(placeholder, body)
+
+    pieces: list[str] = []
+    cursor = 0
+    search_pos = 0
+    while True:
+        match = _BOUND_CALL_RE.search(expression, search_pos)
+        if match is None:
+            break
+        open_index = match.end() - 1
+        close_index = _matching_paren(expression, open_index)
+        if close_index is None:
+            break
+        inner = expression[open_index + 1 : close_index]
+        spans = _split_top_level_spans(inner, separator)
+        args = [inner[start:end] for start, end in spans]
+        raw_name = match.group(1)
+        lowered = raw_name.casefold()
+        capitalized = raw_name[:1].isupper()
+        new_name: str | None = None
+        value: Any = None
+        var_info: tuple[str, Any] | None = None
+        replace_start = replace_end = -1
+
+        last_text = args[-1].strip() if args else ""
+        tuple_form = (
+            len(args) >= 2
+            and last_text.startswith("(")
+            and last_text.endswith(")")
+            and _matching_paren(last_text, 0) == len(last_text) - 1
+        )
+        if tuple_form:
+            parts = [
+                part.strip() for part in _split_top_level(last_text[1:-1], separator)
+            ]
+            if len(parts) > 1 and parts[-1] == "":
+                # A trailing comma, as in Derivative(f, (x,)).
+                parts.pop()
+            var_info = bound_variable(parts[0]) if parts else None
+            if var_info is not None:
+                variable = var_info[1]
+                if lowered in {"sum", "summation"} and len(parts) == 3:
+                    value = sympy.Tuple(
+                        variable, parse_cell(parts[1]), parse_cell(parts[2])
+                    )
+                    new_name = "casbound_summation"
+                elif lowered == "product" and len(parts) == 3:
+                    value = sympy.Tuple(
+                        variable, parse_cell(parts[1]), parse_cell(parts[2])
+                    )
+                    new_name = "casbound_product"
+                elif lowered in {"integral", "integrate"} and len(parts) == 3:
+                    value = sympy.Tuple(
+                        variable, parse_cell(parts[1]), parse_cell(parts[2])
+                    )
+                    new_name = (
+                        "casbound_integral" if lowered == "integral" else "integrate"
+                    )
+                elif lowered == "derivative" and len(parts) in (1, 2):
+                    if len(parts) == 2:
+                        value = sympy.Tuple(variable, parse_cell(parts[1]))
+                    else:
+                        value = variable
+                    new_name = "casbound_derivative" if capitalized else "derivative"
+            if value is not None:
+                replace_start, replace_end = spans[-1]
+        elif len(args) == 4 and (var_info := bound_variable(args[1])) is not None:
+            variable = var_info[1]
+            if lowered == "summation" or (lowered == "sum" and capitalized):
+                value = sympy.Tuple(variable, parse_cell(args[2]), parse_cell(args[3]))
+                new_name = "casbound_summation"
+            elif lowered == "product" and capitalized:
+                value = sympy.Tuple(variable, parse_cell(args[2]), parse_cell(args[3]))
+                new_name = "casbound_product"
+            elif lowered == "integral" and capitalized:
+                value = sympy.Tuple(variable, parse_cell(args[2]), parse_cell(args[3]))
+                new_name = "casbound_integral"
+            elif lowered == "integrate":
+                value = sympy.Tuple(variable, parse_cell(args[2]), parse_cell(args[3]))
+                new_name = "integrate"
+            if value is not None:
+                replace_start, replace_end = spans[1][0], spans[-1][1]
+        elif (
+            lowered == "derivative"
+            and capitalized
+            and len(args) == 2
+            and (var_info := bound_variable(args[1])) is not None
+        ):
+            value = var_info[1]
+            new_name = "casbound_derivative"
+            replace_start, replace_end = spans[1][0], spans[-1][1]
+
+        if new_name is None or value is None or var_info is None:
+            search_pos = match.end()
+            continue
+        placeholder = fresh_placeholder("casbounds")
+        bounds[placeholder] = value
+        body_start, body_end = spans[0]
+        new_inner = (
+            inner[:body_start]
+            + render_body(args[0], var_info[0], var_info[1])
+            + inner[body_end:replace_start]
+            + placeholder
+            + inner[replace_end:]
+        )
+        pieces.append(expression[cursor : match.start(1)])
+        pieces.append(f"{new_name}({new_inner})")
+        cursor = close_index + 1
+        search_pos = cursor
+    pieces.append(expression[cursor:])
+    return "".join(pieces), bounds
+
+
+_CYCLE_LITERAL_RE = re.compile(r"\(\d+(?:\s+\d+)+\)")
+
+
+def _replace_permutation_cycles(
+    expression: str,
+    *,
+    names: Mapping[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Replace permutation cycle literals ``(0 1)`` with placeholder names.
+
+    Pure integer cycles in parentheses (calcpy's ``auto_permutation``, on
+    by default here in CAS mode only) become ``Permutation`` objects; adjacent
+    cycles are joined with ``*`` (composition), so ``(0 1)(2 3)`` is the
+    product of the two disjoint swaps. Parentheses containing anything but
+    whitespace-separated integers are left to the normal grammar.
+    """
+    combinatorics = _combinatorics()
+    normalized_names = _normalise_names(names)
+    permutations: dict[str, Any] = {}
+    pieces: list[str] = []
+    cursor = 0
+    previous_end = -1
+    for match in _CYCLE_LITERAL_RE.finditer(expression):
+        numbers = [int(part) for part in match.group().strip("()").split()]
+        if len(set(numbers)) != len(numbers):
+            raise CalculatorError("cas_function_error", function="permutation")
+        index = 0
+        placeholder = f"casperm_{index}"
+        while (
+            placeholder in normalized_names
+            or placeholder in permutations
+            or (placeholder in expression.casefold())
+        ):
+            index += 1
+            placeholder = f"casperm_{index}"
+        try:
+            permutations[placeholder] = combinatorics.Permutation(*numbers)
+        except Exception:
+            raise CalculatorError(
+                "cas_function_error", function="permutation"
+            ) from None
+        pieces.append(expression[cursor : match.start()])
+        if match.start() == previous_end:
+            pieces.append("*")
+        pieces.append(placeholder)
+        cursor = match.end()
+        previous_end = match.end()
+    pieces.append(expression[cursor:])
+    return "".join(pieces), permutations
+
+
 _SYMPY_REGISTRY_NAMES = """
 acot acsc asec acosh acoth acsch asech asinh atanh airyai airybi arg
 assoc_legendre besselj besseli besselk bessely beta bernoulli binomial cancel
 catalan ceiling chebyshevt chebyshevu collect conjugate cosh coth csc csch cot
 digamma DiracDelta erf erfc erfi exp expand expand_trig factor factor_terms
-factorial factorial2 fibonacci gamma gcd hermite harmonic hyper integrate lcm
-legendre limit log logcombine loggamma lucas meijerg nonlinsolve nsolve nsimplify
-polygamma powdenest powsimp radsimp re resultant rf root sec sech sign sinc
+factorial factorial2 factorint fibonacci gamma gcd hermite harmonic hyper integrate lcm
+legendre limit log logcombine loggamma lucas meijerg nonlinsolve nsolve nsimplify periodicity
+polygamma powdenest powsimp radsimp re im resultant rf root sec sech sign sinc
 solveset solve sqrtdenest stieltjes summation trigsimp together transpose zeta
 sin cos tan asin acos atan atan2 sinh tanh floor Min Max Mod Eq Ne Lt Le Gt Ge
 Integral Derivative Sum Product Rational
@@ -583,6 +1556,17 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
     registry.update(
         {
             "abs": sympy.Abs,
+            # SymbolicSession intercepts symbols(...) before parsing (it
+            # needs the session); this registry entry only satisfies the
+            # allow-list completeness invariant for direct parse calls.
+            "chop": lambda *values: _cas_chop(sympy, *values),
+            "symbols": lambda *values: sympy.symbols(*[str(value) for value in values]),
+            "permutation": lambda *values: _cas_permutation(sympy, values),
+            "cycle": lambda *values: _cas_cycle(sympy, values),
+            "casbound_summation": sympy.summation,
+            "casbound_product": sympy.Product,
+            "casbound_integral": sympy.Integral,
+            "casbound_derivative": sympy.Derivative,
             "matrix": lambda *values: _matrix(sympy, values),
             "det": lambda matrix: matrix.det(),
             "trace": lambda matrix: matrix.trace(),
@@ -627,7 +1611,11 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
             "sum": sympy.Add,
             "variance": lambda *values: _sample_variance(sympy, values),
             "sqrt": sympy.sqrt,
-            "log": sympy.log,
+            "log": lambda *values: (
+                sympy.log(values[0])
+                if len(values) == 1
+                else sympy.simplify(sympy.log(values[0]) / sympy.log(values[1]))
+            ),
             "limit": sympy.limit,
             "integrate": sympy.integrate,
             "solve": sympy.solve,
@@ -647,9 +1635,13 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
             "factor_terms": sympy.factor_terms,
             "nsimplify": sympy.nsimplify,
             "mod": sympy.Mod,
-            "popcount": lambda value: sympy.Function("popcount")(value),
+            "im": sympy.im,
+            "choose": sympy.binomial,
+            "popcount": lambda value: _cas_popcount(sympy, value),
+            "ctz": lambda value: _cas_ctz(sympy, value),
+            "bin2int": lambda value: _cas_bin2int(sympy, value),
             "trailing_zeros": lambda value: sympy.Function("trailing_zeros")(value),
-            "xor": lambda a, b: sympy.Function("xor")(a, b),
+            "xor": lambda a, b: _cas_xor(sympy, a, b),
             "to_signed": lambda value, width: sympy.Function("to_signed")(value, width),
             "twos_complement": lambda value, width: sympy.Function("twos_complement")(
                 value, width
@@ -678,6 +1670,7 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
         "factor_terms",
         "factorial",
         "factorial2",
+        "factorint",
         "fibonacci",
         "gamma",
         "integrate",
@@ -689,6 +1682,7 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
         "nonlinsolve",
         "npr",
         "nsimplify",
+        "periodicity",
         "powsimp",
         "powdenest",
         "radsimp",
@@ -699,6 +1693,11 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
         "sqrtdenest",
         "together",
         "trigsimp",
+        "summation",
+        "casbound_summation",
+        "casbound_product",
+        "casbound_integral",
+        "casbound_derivative",
     }
     for name in guarded_names:
         function = registry.get(name)
@@ -713,6 +1712,104 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
 
             registry[name] = guarded
     return registry
+
+
+def _combinatorics() -> Any:
+    return importlib.import_module("sympy.combinatorics")
+
+
+def _cycle_values(sympy: Any, values: Sequence[Any], function: str) -> list[int]:
+    """Validate cycle elements: distinct non-negative exact integers."""
+    numbers: list[int] = []
+    for value in values:
+        if not getattr(value, "is_Integer", False) or int(value) < 0:
+            raise CalculatorError("cas_function_error", function=function)
+        numbers.append(int(value))
+    if len(set(numbers)) != len(numbers):
+        raise CalculatorError("cas_function_error", function=function)
+    return numbers
+
+
+def _cas_permutation(sympy: Any, values: Sequence[Any]) -> Any:
+    numbers = _cycle_values(sympy, values, "permutation")
+    try:
+        return _combinatorics().Permutation(*numbers)
+    except Exception:
+        raise CalculatorError("cas_function_error", function="permutation") from None
+
+
+def _cas_cycle(sympy: Any, values: Sequence[Any]) -> Any:
+    numbers = _cycle_values(sympy, values, "cycle")
+    try:
+        return _combinatorics().Permutation(*numbers)
+    except Exception:
+        raise CalculatorError("cas_function_error", function="cycle") from None
+
+
+def _cas_chop(sympy: Any, value: Any, epsilon: Any = None) -> Any:
+    """Snap near-zero (real/imaginary) parts to zero, then rationalize."""
+    try:
+        threshold = float(epsilon.evalf()) if epsilon is not None else 1e-10
+    except Exception:
+        raise CalculatorError("cas_function_error", function="chop") from None
+    try:
+        numeric = sympy.N(value, 30)
+        real, imag = numeric.as_real_imag()
+    except Exception:
+        raise CalculatorError("cas_function_error", function="chop") from None
+
+    def snap(part: Any) -> Any:
+        try:
+            return sympy.S.Zero if abs(float(part.evalf())) < threshold else part
+        except (TypeError, ValueError):
+            return part
+
+    chopped = snap(real) + snap(imag) * sympy.I
+    try:
+        rationalized = sympy.nsimplify(
+            chopped, rational=True, tolerance=max(threshold, 1e-12)
+        )
+        # Only keep the rationalized form when it is genuinely close;
+        # nsimplify can otherwise invent misleading fractions.
+        if abs(float((rationalized - chopped).evalf())) <= max(threshold, 1e-12):
+            return rationalized
+    except Exception:
+        pass
+    return chopped
+
+
+def _cas_xor(sympy: Any, a: Any, b: Any) -> Any:
+    """Evaluate xor for exact integers; keep an unevaluated form otherwise."""
+    if getattr(a, "is_Integer", False) and getattr(b, "is_Integer", False):
+        return sympy.Integer(int(a) ^ int(b))
+    return sympy.Function("xor")(a, b)
+
+
+def _cas_popcount(sympy: Any, value: Any) -> Any:
+    if getattr(value, "is_Integer", False):
+        return sympy.Integer(int(value).bit_count())
+    return sympy.Function("popcount")(value)
+
+
+def _cas_ctz(sympy: Any, value: Any) -> Any:
+    """Trailing zero bits of an exact integer (``ctz``), else unevaluated."""
+    if getattr(value, "is_Integer", False):
+        number = int(value)
+        if number == 0:
+            return sympy.Integer(0)
+        return sympy.Integer((number & -number).bit_length() - 1)
+    return sympy.Function("trailing_zeros")(value)
+
+
+def _cas_bin2int(sympy: Any, value: Any) -> Any:
+    """Read an exact integer's decimal digits as binary, else unevaluated."""
+    if getattr(value, "is_Integer", False):
+        number = int(value)
+        digits = str(number)
+        if number < 0 or any(character not in "01" for character in digits):
+            raise CalculatorError("domain")
+        return sympy.Integer(int(digits, 2) if digits else 0)
+    return sympy.Function("bin2int")(value)
 
 
 def _median(sympy: Any, values: Sequence[Any]) -> Any:
@@ -768,6 +1865,12 @@ def _guarded_function(
             "solve",
             "solveset",
             "nonlinsolve",
+            "periodicity",
+            "summation",
+            "casbound_summation",
+            "casbound_product",
+            "casbound_integral",
+            "casbound_derivative",
         }
         and arguments
         and isinstance(arguments[0], sympy.Basic)
@@ -807,8 +1910,17 @@ def _guarded_function(
         value = arguments[0]
         if getattr(value, "is_Integer", False) and int(value) > 80_000:
             raise CalculatorError("cas_limit", limit=80_000)
+    elif name == "factorint" and arguments:
+        value = arguments[0]
+        if getattr(value, "is_Integer", False) and abs(int(value)).bit_length() > (
+            MAX_CAS_FACTORINT_BITS
+        ):
+            raise CalculatorError("cas_limit", limit=MAX_CAS_FACTORINT_BITS)
 
     result = function(*arguments)
+    if name == "periodicity" and result is None:
+        # No period was found; an expression-level call cannot return None.
+        raise CalculatorError("cas_function_error", function=name)
     _check_result_size(sympy, result)
     return result
 
@@ -851,7 +1963,8 @@ class _OperationBudget:
 
 def _is_operation(token: str) -> bool:
     return (
-        token in {"u+", "u-", "percent", "degree", "+", "-", "*", "*u", "/", "%", "**"}
+        token
+        in {"u+", "u-", "percent", "degree", "+", "-", "*", "*u", "/", "%", "**", "^^"}
         or "#" in token
     )
 
@@ -913,22 +2026,40 @@ def _evaluate_rpn(
             else:
                 stack.append(value)
             continue
-        if token in {"+", "-", "*", "*u", "/", "%", "**"}:
+        if token in {"+", "-", "*", "*u", "/", "%", "**", "^^"}:
             if len(stack) < 2:
                 raise CalculatorError("invalid_expression")
             right = stack.pop()
             left = stack.pop()
-            if token == "+":
-                stack.append(left + right)
+            if token == "^^":
+                # Bitwise xor, mirroring the numeric evaluator; stays an
+                # unevaluated xor function for non-integer operands.
+                stack.append(functions["xor"](left, right))
+            elif token == "+":
+                dated = _datetime_binary(sympy, "+", left, right)
+                stack.append(dated if dated is not None else left + right)
             elif token == "-":
-                stack.append(left - right)
+                dated = _datetime_binary(sympy, "-", left, right)
+                stack.append(dated if dated is not None else left - right)
             elif token in ("*", "*u"):
+                if isinstance(left, (_datetime, _timedelta)) or isinstance(
+                    right, (_datetime, _timedelta)
+                ):
+                    raise CalculatorError("invalid_expression")
                 # "*u" grouped implicit unit products; it multiplies here.
                 stack.append(left * right)
             elif token == "/":
+                if isinstance(left, (_datetime, _timedelta)) or isinstance(
+                    right, (_datetime, _timedelta)
+                ):
+                    raise CalculatorError("invalid_expression")
                 stack.append(left / right)
             elif token == "%":
                 stack.append(sympy.Mod(left, right))
+            elif isinstance(left, (_datetime, _timedelta)) or isinstance(
+                right, (_datetime, _timedelta)
+            ):
+                raise CalculatorError("invalid_expression")
             else:
                 _check_power_size(left, right)
                 stack.append(left**right)
@@ -967,6 +2098,10 @@ def _evaluate_rpn(
             stack.append(constants[token])
         elif token in values:
             stack.append(_exact_number(sympy, values[token], token))
+        elif token == "deg":
+            # Named degree factor (pi/180); a bound session value named deg
+            # was resolved through ``values`` above.
+            stack.append(constants["pi"] / 180)
         elif token in SIZE_ABBREVIATIONS:
             stack.append(sympy.Integer(SIZE_ABBREVIATIONS[token]))
         elif unit_prefixes and token in ENGINEERING_PREFIXES:
@@ -985,6 +2120,23 @@ def _evaluate_rpn(
     return result
 
 
+def _format_datetime_value(value: Any) -> str:
+    """Human-readable date/duration rendering for CAS results."""
+    if isinstance(value, _timedelta):
+        return str(value)
+    if isinstance(value, _datetime):
+        if (
+            value.hour == 0
+            and value.minute == 0
+            and value.second == 0
+            and value.microsecond == 0
+            and value.tzinfo is None
+        ):
+            return value.date().isoformat()
+        return value.isoformat(sep=" ")
+    return str(value.isoformat())
+
+
 def _check_result_size(sympy: Any, result: Any) -> None:
     """Reject results whose expression tree or rendered form exceeds the budget.
 
@@ -1000,6 +2152,8 @@ def _check_result_size(sympy: Any, result: Any) -> None:
     lambda_type = getattr(sympy, "Lambda", None)
 
     def operation_count(value: Any) -> int:
+        if isinstance(value, (_datetime, _date, _timedelta)):
+            return 0
         if isinstance(value, Mapping):
             return sum(
                 operation_count(key) + operation_count(item)
@@ -1017,7 +2171,11 @@ def _check_result_size(sympy: Any, result: Any) -> None:
 
     try:
         count = operation_count(result)
-        rendered = sympy.sstr(result)
+        rendered = (
+            _format_datetime_value(result)
+            if isinstance(result, (_datetime, _date, _timedelta))
+            else sympy.sstr(result)
+        )
     except Exception:
         raise CalculatorError("cas_result_error") from None
     if count > MAX_CAS_RESULT_OPERATIONS or len(rendered) > MAX_CAS_RESULT_LENGTH:
@@ -1052,11 +2210,35 @@ def parse_symbolic(
     normalized_style = coerce_style(style)
 
     def parse_part(source: str) -> Any:
+        prepared, latex_values = _replace_latex_segments(
+            source, names=names, parse_cell=parse_part
+        )
+        prepared, datetime_values = _replace_datetime_literals(prepared, names=names)
+        bound_names = dict(names or {})
+        bound_names.update(latex_values)
+        bound_names.update(datetime_values)
+        prepared, bounds = _replace_bound_calls(
+            prepared,
+            normalized_style,
+            names=bound_names,
+            assumptions=assumptions,
+            parse_cell=parse_part,
+        )
+        matrix_names = dict(names or {})
+        matrix_names.update(bounds)
+        prepared, permutations = _replace_permutation_cycles(
+            prepared, names=matrix_names
+        )
+        matrix_names.update(permutations)
         prepared, matrices = _replace_matrix_literals(
-            source, normalized_style, names=names, parse_cell=parse_part
+            prepared, normalized_style, names=matrix_names, parse_cell=parse_part
         )
         combined_names = dict(names or {})
+        combined_names.update(datetime_values)
+        combined_names.update(latex_values)
         combined_names.update(matrices)
+        combined_names.update(bounds)
+        combined_names.update(permutations)
         rpn = _cas_tokens(
             prepared,
             normalized_style,
@@ -1111,6 +2293,9 @@ def _valid_name(name: str) -> bool:
 # list, then ":=" and a non-empty body that does not itself start with "=".
 _FUNCTION_DEFINITION = re.compile(r"^\s*([^\W\d]\w*)\s*\(([^()]*)\)\s*:=\s*(?!=)(.+)$")
 
+# ``symbols(x y, real=True)`` calls intercepted by SymbolicSession.evaluate.
+_SYMBOLS_CALL_RE = re.compile(r"^symbols\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
+
 
 def _find_variable(sympy: Any, expression: Any, name: str) -> Any:
     if not isinstance(name, str) or not _valid_name(name):
@@ -1123,6 +2308,12 @@ def _find_variable(sympy: Any, expression: Any, name: str) -> Any:
 
 
 def _auto_simplify(sympy: Any, expression: Any) -> Any:
+    if getattr(expression, "is_Permutation", False):
+        # simplify() would mangle Cycle objects into Dicts.
+        return expression
+    if isinstance(expression, (_datetime, _date, _timedelta)):
+        # Dates/durations are already canonical Python values.
+        return expression
     try:
         if expression.is_polynomial():
             return sympy.expand(expression)
@@ -1290,6 +2481,16 @@ def _complete_solution_set(
 
 
 def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
+    """Build the ``?`` analysis report (calcpy's ``info`` extended).
+
+    Beyond the core simplified/expanded/factored views, the report adds —
+    only when they differ or apply — prime factorization for integers,
+    a Gaussian-integer factorization for polynomials, periodicity, partial
+    fractions and trigonometric simplifications, ``doit()``, and a matrix
+    branch (det/trace/inverse/charpoly/eigen/diagonalize-or-jordan, or
+    rank/pinv, or norm for vectors). Every extra is best-effort: a failing
+    or oversized candidate is simply omitted.
+    """
     _guard_expansion(sympy, expression, "analyze")
     symbols = sorted(expression.free_symbols, key=lambda symbol: symbol.name)
     analysis: dict[str, Any] = {
@@ -1299,13 +2500,16 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
         "factored": sympy.factor(expression),
         "variables": tuple(symbols),
     }
-    try:
+    with contextlib.suppress(Exception):
         approximation = sympy.N(expression, 16)
         if approximation != expression:
             analysis["approximation"] = approximation
-    except Exception:
-        pass
-    if symbols:
+    if isinstance(expression, sympy.Integer):
+        # Mirror calcpy's ``234?`` output: show the prime factorization.
+        if abs(int(expression)).bit_length() <= MAX_CAS_FACTORINT_BITS:
+            with contextlib.suppress(Exception):
+                analysis["factorint"] = sympy.factorint(int(expression))
+    elif symbols:
         analysis["derivatives"] = {
             symbol.name: sympy.diff(expression, symbol) for symbol in symbols
         }
@@ -1317,9 +2521,110 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
                 analysis["solutions"] = sympy.solve(expression, symbols[0])
             except Exception:
                 analysis["solutions"] = []
-            analysis["series"] = sympy.series(expression, symbols[0], 0, 6)
+            try:
+                with _suppress_pole_error(sympy):
+                    analysis["series"] = sympy.series(expression, symbols[0], 0, 6)
+            except Exception:
+                pass
+            try:
+                period = sympy.periodicity(expression, symbols[0])
+                if period is not None:
+                    analysis["periodicity"] = period
+            except Exception:
+                pass
+        # Optional simplifications, reported only when they change anything
+        # (calcpy's info job applies the same rule).
+        try:
+            if expression.is_polynomial():
+                gaussian = sympy.factor(expression, gaussian=True)
+                if gaussian != analysis["factored"]:
+                    analysis["factored_gaussian"] = gaussian
+        except Exception:
+            pass
+        for key, candidate in (
+            ("apart", _safe_call(sympy.apart, expression)),
+            ("trigsimp", _safe_call(sympy.trigsimp, expression)),
+            ("expand_trig", _safe_call(sympy.expand_trig, expression)),
+        ):
+            if candidate is not None and candidate != expression:
+                analysis[key] = candidate
+        try:
+            doit_result = expression.doit()
+            if doit_result != expression:
+                analysis["doit"] = doit_result
+        except Exception:
+            pass
+    if isinstance(expression, sympy.MatrixBase):
+        _analyse_matrix(sympy, expression, analysis)
     _check_result_size(sympy, analysis)
     return analysis
+
+
+def _safe_call(function: Callable[..., Any], *arguments: Any) -> Any:
+    """Call ``function`` and return None instead of raising (best-effort)."""
+    try:
+        return function(*arguments)
+    except Exception:
+        return None
+
+
+class _suppress_pole_error:
+    """Temporarily swallow ``PoleError`` raised by a series at the point."""
+
+    def __init__(self, sympy: Any) -> None:
+        self.sympy = sympy
+
+    def __enter__(self) -> "_suppress_pole_error":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        pole_error = getattr(self.sympy, "PoleError", None)
+        return (
+            pole_error is not None
+            and exc_type is not None
+            and issubclass(exc_type, pole_error)
+        )
+
+
+def _analyse_matrix(sympy: Any, expression: Any, analysis: dict[str, Any]) -> None:
+    """Add the matrix branch of the ``?`` report in place (det, eigen, ...)."""
+    rows, cols = expression.rows, expression.cols
+    if rows == cols:
+        analysis["det"] = _safe_call(expression.det)
+        analysis["trace"] = _safe_call(expression.trace)
+        inverse = _safe_call(lambda: expression**-1)
+        if inverse is not None:
+            analysis["inverse"] = inverse
+        # charpoly/eigen decompositions are bounded to small matrices so a
+        # 32x32 symbolic matrix cannot make the analysis hang.
+        if rows <= 12:
+            charpoly = _safe_call(lambda: expression.charpoly().as_expr())
+            if charpoly is not None:
+                analysis["charpoly"] = charpoly
+        if rows <= 10:
+            eigenvects = _safe_call(expression.eigenvects)
+            if eigenvects is not None:
+                analysis["eigenvects"] = eigenvects
+            diagonalized = _safe_call(expression.diagonalize)
+            if diagonalized is not None:
+                analysis["diagonalize"] = diagonalized
+            else:
+                jordan = _safe_call(expression.jordan_form)
+                if jordan is not None:
+                    analysis["jordan_form"] = jordan
+    elif rows > 1 and cols > 1:
+        analysis["rank"] = _safe_call(expression.rank)
+        analysis["pinv"] = _safe_call(expression.pinv)
+    else:
+        norm = _safe_call(expression.norm)
+        if norm is not None:
+            analysis["norm"] = norm
+            normalized = _safe_call(lambda: expression / norm) if norm != 0 else None
+            if normalized is not None:
+                analysis["normalized"] = normalized
+    for key in ("det", "trace", "rank", "pinv", "norm"):
+        if analysis.get(key) is None and key in analysis:
+            del analysis[key]
 
 
 def symbolic_operation(
@@ -1393,6 +2698,13 @@ def symbolic_operation(
     )
     if normalized_operation == "analyze":
         return _analyse(sympy, parsed)
+    if isinstance(
+        parsed, (_datetime, _date, _timedelta)
+    ) and normalized_operation not in {
+        "evaluate",
+        "simplify",
+    }:
+        raise CalculatorError("invalid_expression")
     _guard_expansion(sympy, parsed, normalized_operation)
     if normalized_operation in {"evaluate", "simplify"}:
         result = _auto_simplify(sympy, parsed)
@@ -1499,6 +2811,12 @@ def format_symbolic_result(result: Any, precision: int = 15) -> str:
     sympy = _sympy()
 
     def render(value: Any) -> str:
+        if isinstance(value, (_datetime, _date, _timedelta)):
+            return _format_datetime_value(value)
+        if getattr(value, "is_Permutation", False):
+            # Cycle/Permutation objects satisfy the Mapping protocol but
+            # render in cycle notation, e.g. "(0 1)(2 3)".
+            return str(sympy.sstr(value))
         if isinstance(value, Mapping):
             body = ", ".join(
                 f"{render(key)}: {render(item)}" for key, item in value.items()
@@ -1530,6 +2848,10 @@ def symbolic_json_result(result: Any, *, precision: int = 15) -> dict[str, Any]:
     sympy = _sympy()
 
     def encode(value: Any) -> Any:
+        if isinstance(value, (_datetime, _date, _timedelta)):
+            return _format_datetime_value(value)
+        if getattr(value, "is_Permutation", False):
+            return sympy.sstr(value)
         if isinstance(value, Mapping):
             return {str(encode(key)): encode(item) for key, item in value.items()}
         if isinstance(value, (list, tuple, set)):
@@ -1583,6 +2905,7 @@ class SymbolicSession:
         self.assumptions = _normalise_assumptions(assumptions)
         self._variables: dict[str, Any] = {}
         self._ans: Any = None
+        self._history: list[Any] = []
         self.last_assignment: str | None = None
         self._unit_prefixes = bool(unit_prefixes)
 
@@ -1596,17 +2919,62 @@ class SymbolicSession:
         """Most recent successful symbolic result, if any."""
         return self._ans
 
+    @property
+    def history(self) -> tuple[Any, ...]:
+        """Every successful result in order (``_1`` is the first, ``_`` the last)."""
+        return tuple(self._history)
+
+    def save_to(self, path: Any) -> Any:
+        """Persist variables, assumptions, ``ans``, and history as JSON.
+
+        Values round-trip through the allow-listed encoding in
+        :mod:`faridasadov_calculator.persistence` (no pickle, no eval);
+        unsupported value types raise instead of being dropped.
+        """
+        from .persistence import save_session
+
+        return save_session(self, path)
+
+    def load_from(self, path: Any) -> None:
+        """Restore a symbolic session previously written with :meth:`save_to`."""
+        from .persistence import load_session
+
+        load_session(self, path)
+
     def reset(self) -> None:
         """Clear symbolic variables and the previous result."""
         self._variables.clear()
         self._ans = None
+        self._history.clear()
         self.last_assignment = None
 
     def _scope(self) -> dict[str, Any]:
         scope = self._variables.copy()
         if self._ans is not None:
             scope["ans"] = self._ans
+        for index, value in enumerate(self._history, start=1):
+            scope[f"_{index}"] = value
+        if self._history:
+            scope["_"] = self._history[-1]
         return scope
+
+    def _record(self, result: Any) -> None:
+        """Record a successful result as ``ans`` and in the history."""
+        self._ans = result
+        self._history.append(result)
+
+    def delete(self, name: str) -> Any:
+        """Remove a symbolic session variable (or ``ans``), returning its value."""
+        normalized = _normalize_word(name)
+        if normalized == "ans":
+            if self._ans is None:
+                raise CalculatorError("unknown_name", name=normalized)
+            removed = self._ans
+            self._ans = None
+            return removed
+        if normalized not in self._variables:
+            raise CalculatorError("unknown_name", name=normalized)
+        return self._variables.pop(normalized)
 
     def _define_function(self, source: str, *, max_operations: int) -> Any:
         """Store a safe ``name(parameters) := body`` function definition.
@@ -1660,9 +3028,99 @@ class SymbolicSession:
         )
         function = sympy.Lambda(symbols, body_expression)
         self._variables[name] = function
-        self._ans = function
+        self._record(function)
         self.last_assignment = name
         return function
+
+    def _define_symbols(self, source: str) -> Any:
+        """Handle ``symbols(x y, real=True)`` (calcpy-style, session-only).
+
+        Names are space- or comma-separated identifiers; keyword arguments
+        set SymPy assumptions (``real=True``, ``integer=False``, ...). The
+        created symbols replace same-named free symbols in stored values,
+        ``ans``, and history — calcpy's uniform-assumption behavior — and
+        are stored as session variables so later expressions pick the new
+        assumptions up. Bound ``Lambda`` parameters are left alone.
+        """
+        match = _SYMBOLS_CALL_RE.match(source.strip())
+        if match is None:
+            raise CalculatorError("cas_invalid_name", name=source.strip())
+        separator = (
+            ";"
+            if self.style
+            in (
+                NumberStyle.DECIMAL_COMMA,
+                NumberStyle.GROUPED_POINT,
+                NumberStyle.GROUPED_COMMA,
+            )
+            else ","
+        )
+        names_list: list[str] = []
+        properties: dict[str, bool] = {}
+        for part in _split_top_level(match.group(1), separator):
+            text = part.strip()
+            if not text:
+                continue
+            if "=" in text:
+                key, _, value = text.partition("=")
+                property_name = _normalize_word(key.strip())
+                flag = value.strip().casefold()
+                if property_name not in _ALLOWED_ASSUMPTIONS or flag not in {
+                    "true",
+                    "false",
+                }:
+                    raise CalculatorError("cas_invalid_assumptions")
+                properties[property_name] = flag == "true"
+                continue
+            for token in text.split():
+                if not _valid_name(token):
+                    raise CalculatorError("cas_invalid_name", name=token)
+                normalized = _normalize_word(token)
+                if normalized not in names_list:
+                    names_list.append(normalized)
+        if not names_list:
+            raise CalculatorError("cas_invalid_name", name="")
+        sympy = _sympy()
+        assumption_map = {key: dict(value) for key, value in self.assumptions.items()}
+        created: dict[str, Any] = {}
+        for name in names_list:
+            if name in _RESERVED_CONSTANTS or name in _CAS_FUNCTION_NAMES:
+                raise CalculatorError("cas_reserved_name", name=name)
+            merged = dict(assumption_map.get(name, {}))
+            merged.update(properties)
+            try:
+                created[name] = sympy.Symbol(name, **merged)
+            except (TypeError, ValueError):
+                raise CalculatorError("cas_invalid_assumptions") from None
+            assumption_map[name] = merged
+        self.assumptions = assumption_map
+
+        def replaced(value: Any) -> Any:
+            if not isinstance(value, sympy.Basic):
+                return value
+            skip: set[str] = set()
+            if isinstance(value, sympy.Lambda):
+                skip = {symbol.name for symbol in value.variables}
+            substitutions = {
+                old: created[old.name]
+                for old in value.free_symbols
+                if old.name in created and old.name not in skip
+            }
+            return value.subs(substitutions) if substitutions else value
+
+        for key in list(self._variables):
+            self._variables[key] = replaced(self._variables[key])
+        self._ans = replaced(self._ans)
+        self._history = [replaced(value) for value in self._history]
+        for name, symbol in created.items():
+            self._variables[name] = symbol
+        result: Any = (
+            created[names_list[0]]
+            if len(names_list) == 1
+            else tuple(created[name] for name in names_list)
+        )
+        self._record(result)
+        return result
 
     def evaluate(
         self, expression: str, *, max_operations: int = MAX_CAS_OPERATIONS
@@ -1670,6 +3128,21 @@ class SymbolicSession:
         """Evaluate a symbolic expression, assignment, equation, or ``?`` query."""
         _check_length(expression)
         self.last_assignment = None
+        # Session statements: ``del name`` and ``who`` (see CalculatorSession).
+        statement = expression.strip()
+        words = statement.split()
+        if (
+            words
+            and _normalize_word(words[0]) == "del"
+            and len(words) == 2
+            and (_valid_name(words[1]) or _normalize_word(words[1]) == "ans")
+        ):
+            return self.delete(words[1])
+        if _normalize_word(statement) in {"who", "who_ls"}:
+            listed = sorted(self._variables)
+            if self._ans is not None:
+                listed.append("ans")
+            return ", ".join(listed)
         query = expression.rstrip().endswith("?")
         source = expression.rstrip()[:-1].rstrip() if query else expression
         if not source.strip():
@@ -1677,6 +3150,13 @@ class SymbolicSession:
         names = self._scope()
         if ":=" in source:
             return self._define_function(source, max_operations=max_operations)
+        if _SYMBOLS_CALL_RE.match(source.strip()):
+            return self._define_symbols(source)
+        if source.strip().startswith("\\") and "$" not in source:
+            # Bare LaTeX input (no $...$ delimiters): convert textually and
+            # let the normal safe grammar parse the result.
+            with contextlib.suppress(CalculatorError):
+                source = _latex_to_expression(source.strip())
         if query:
             result = symbolic_operation(
                 source,
@@ -1689,9 +3169,18 @@ class SymbolicSession:
             )
         else:
             equality = _split_equation(source)
+            if equality is not None and equality[0].startswith("_"):
+                # History names (_12) are read-only session references.
+                raise CalculatorError(
+                    "cas_reserved_name", name=_normalize_word(equality[0])
+                )
             if equality is not None and _valid_name(equality[0]):
                 name = _normalize_word(equality[0])
-                if name in _RESERVED_CONSTANTS or name in _CAS_FUNCTION_NAMES:
+                if (
+                    name in _RESERVED_CONSTANTS
+                    or name in _CAS_FUNCTION_NAMES
+                    or name in {"who", "who_ls"}
+                ):
                     raise CalculatorError("cas_reserved_name", name=name)
                 result = parse_symbolic(
                     equality[1],
@@ -1702,7 +3191,7 @@ class SymbolicSession:
                     unit_prefixes=self._unit_prefixes,
                 )
                 self._variables[name] = result
-                self._ans = result
+                self._record(result)
                 self.last_assignment = name
                 return result
             if equality is not None:
@@ -1725,7 +3214,7 @@ class SymbolicSession:
                     max_operations=max_operations,
                     unit_prefixes=self._unit_prefixes,
                 )
-        self._ans = result
+        self._record(result)
         return result
 
 

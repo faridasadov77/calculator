@@ -572,6 +572,52 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   `evaluate_complex`, `CalculatorSession`, `SymbolicSession`, `parse_symbolic`,
   and `symbolic_operation`.
 
+### Sessions, analysis and persistence
+
+Both sessions keep IPython-style history: `_` is the last result, `_n` is
+the n-th result, `who` lists defined names, and `del name` removes one
+(`del ans` clears only `ans`). Appending `?` to an expression returns a
+report instead of the bare value — in CAS mode the full analysis
+(factorization, periodicity, matrix eigen-data when applicable), in numeric
+mode a compact summary (type, sign, bit length, hex/octal/binary, and
+`factorint` for integers when SymPy is available).
+
+More calcpy-compatible conveniences are built in, all offline and without
+evaluating Python:
+
+- `^^` is bitwise xor; `π` aliases `pi` and `ⅈ` aliases `i`; `deg` is
+  `pi/180`; curly quotes are ignored. `choose`, `ctz` (trailing zero bits)
+  and `bin2int` work in numeric and CAS modes.
+- Tuple limits work in calculus calls: `Sum(1/k^2, (k, 1, 4))`,
+  `Integral(x^2, (x, 0, 1))`, `Derivative(x^2, (x, 2))`, plus the flat
+  `Sum(f, k, 1, 4)` form for the capitalized names. `factorint(n)` and
+  `periodicity(f, x)` are available as functions.
+- `symbols(x y, real=True)` creates session symbols with assumptions and
+  rewrites same-named free symbols in stored values.
+- Permutation cycles: `(0 1)(3 4)`, `cycle(0, 1, 2)`, `permutation(0, 1)`.
+- LaTeX input (CAS): a small dedicated parser handles fractions, roots,
+  Greek names, functions, matrix environments and `|x|` absolutes, either
+  as a bare expression (`\frac{1}{2}`) or inside `$...$` segments
+  (`$\frac{1}{2}$ + 1`), and via the `parse_latex` API. Nothing is passed
+  to Python's evaluator.
+- Date literals (CAS): `d"2026-01-15"`, `d"15 Jan 2026"`, `d"tomorrow"`,
+  `d"in 3 days"` are parsed locally (English and Turkish month/weekday
+  names included). Dates add/subtract day counts, durations such as
+  `d"3 days"` work as offsets, and date differences give day counts.
+  `parse_datetime_text` / `parse_duration_text` expose the same parser.
+- `chop(x)` (and `chop(x, eps)`) snaps below-epsilon residuals to zero,
+  in both numeric and CAS modes.
+- `--bases` prints integer results as `dec = 0xhex = 0bBinary`;
+  `--bit-width N` pads the binary part and marks out-of-range values
+  with `≠`.
+
+Sessions persist locally as JSON (no pickle): `session.save_to(path)` /
+`session.load_from(path)`, or the CLI `--session-file PATH` flag, which
+loads variables at startup and saves them back at exit. Defaults can be
+stored in a JSON config file selected with `--config PATH`
+(`load_config` / `save_config`, see `CalculatorConfig`); command-line
+flags always win over the config file.
+
 ## Number formats and locale
 
 The default is `point`: `.` is the decimal separator and `1.000` means
@@ -819,6 +865,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_calculator.py` | `parse_number`, expression evaluation and CLI behavior |
 | `tests/test_cas.py` | safe symbolic parsing, SymPy operations, matrices, limits, rendering, and CLI CAS modes |
 | `tests/test_calcpy_features.py` | postfix/Unicode math symbols, safe `:=` function definitions, automatic equation solving, and size/prefix arithmetic |
+| `tests/test_calcpy_parity.py` | `^^` xor, Unicode aliases, session history, tuple-bound calculus, LaTeX input, date literals, persistence and config |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_offline_calculators.py` | Finance, health, date, geometry, unit, and secure offline utility calculators |
 | `tests/test_tools_cli.py` | JSON CLI subcommands and the installed-style module entry point |

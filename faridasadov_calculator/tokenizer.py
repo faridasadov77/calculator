@@ -99,6 +99,65 @@ def _identifier_end(source: str, start: int) -> int:
     return end
 
 
+# Greek letter names calcpy treats as automatic symbols (its list spells
+# lambda as "lamda"; both spellings are accepted here).
+_GREEK_SYMBOL_BASES = frozenset(
+    [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "iota",
+        "kappa",
+        "lamda",
+        "lambda",
+        "mu",
+        "nu",
+        "xi",
+        "omicron",
+        "pi",
+        "rho",
+        "sigma",
+        "tau",
+        "upsilon",
+        "phi",
+        "chi",
+        "psi",
+        "omega",
+    ]
+)
+
+
+def _is_auto_symbol_candidate(
+    candidate: str, names: Mapping[str, object] | None
+) -> bool:
+    """True for ``z2`` / ``alpha1`` style symbolic names (CAS grammar only).
+
+    A trailing digit run is part of the symbol when what remains is a single
+    letter or a Greek name, matching calcpy's ``is_auto_symbol``. Digit runs
+    after built-in constants (``pi2``, ``e5``) keep their established
+    implicit-multiplication meaning, and a bound variable named like the
+    base (``z = 3``) wins over the symbol reading.
+    """
+    base = candidate.rstrip("0123456789")
+    if not base or base == candidate or base in CONSTANTS:
+        return False
+    if names is not None and base in names:
+        return False
+    return len(base) == 1 or base in _GREEK_SYMBOL_BASES
+
+
+def _next_is_call(source: str, index: int) -> bool:
+    """True when the next non-whitespace character opens a call ``(``."""
+    while index < len(source) and source[index].isspace():
+        index += 1
+    return index < len(source) and source[index] == "("
+
+
 def _normalize_word(raw: str) -> str:
     """Case-fold identifiers, keeping precomposed and decomposed Turkish İ equal."""
     return (
@@ -173,13 +232,22 @@ def tokenize(
     while i < len(source):
         ch = source[i]
 
-        if ch.isspace():
+        if ch.isspace() or ch in "“”":
+            # Curly quotation marks are ignored, as in calcpy's
+            # fix_lr_quotation_marks: “x” tokenizes like x. Positions are
+            # preserved because each mark is a single character.
             i += 1
             continue
 
         if ch == "*" and i + 1 < len(source) and source[i + 1] == "*":
             # Exponentiation operator ** (must be checked before single-char operators)
             tokens.append(Token(TokenType.OPERATOR, "**", position=i))
+            i += 2
+        elif ch == "^" and i + 1 < len(source) and source[i + 1] == "^":
+            # '^^' is bitwise XOR (calcpy's caret_power convention: a single
+            # '^' is exponentiation, '^^' is xor). Python's precedence for
+            # xor sits between '&' and '|'; the precedence table mirrors it.
+            tokens.append(Token(TokenType.OPERATOR, "^^", position=i))
             i += 2
         elif ch == "^":
             # '^' is the exponent key on most calculator keypads: alias for '**'.
@@ -415,6 +483,21 @@ def tokenize(
                 except OverflowError:
                     raise CalculatorError("overflow", position=digit_position) from None
             tokens.append(Token(TokenType.NUMBER, value, position=digit_position))
+        elif ch == "_":
+            # History names: "_" (last result) and "_12" (the 12th result),
+            # supplied through ``names`` by stateful sessions. Without a
+            # matching bound name this stays the historical invalid character.
+            j = i + 1
+            while j < len(source) and "0" <= source[j] <= "9":
+                j += 1
+            candidate = source[i:j]
+            if names is not None and candidate in names:
+                tokens.append(Token(TokenType.CONSTANT, candidate, position=i))
+            elif names is not None or allow_unknown_names:
+                raise CalculatorError("unknown_name", name=candidate, position=i)
+            else:
+                raise CalculatorError("invalid_character", character=ch, position=i)
+            i = j
         elif ch.isalpha():
             # Functions and constants. Include U+0307 (combining dot above) so
             # decomposed Turkish 'I\u0307' / 'i\u0307' stays attached to the
@@ -456,6 +539,26 @@ def tokenize(
                 k = j
                 while k < len(source) and "0" <= source[k] <= "9":
                     k += 1
+                # Names with a digit in the middle ("bin2int") are single
+                # identifiers when the whole alphanumeric run is a known
+                # function; otherwise the digit run stays a separate operand
+                # ("log2x" is log2(x) by implicit multiplication, "x2" stays
+                # x*2 in the numeric grammar).
+                run_end = k
+                while run_end < len(source) and (
+                    source[run_end].isalpha()
+                    or source[run_end] == "\u0307"
+                    or "0" <= source[run_end] <= "9"
+                ):
+                    run_end += 1
+                run_candidate = _normalize_word(source[i:run_end])
+                if run_candidate in FUNCTIONS or run_candidate in function_names:
+                    j = run_end
+                    word = run_candidate
+                    raw = source[i:j]
+                    tokens.append(Token(TokenType.FUNCTION, word, position=i))
+                    i = j
+                    continue
                 if names and i >= checked_name_end:
                     checked_name_end = _identifier_end(source, k)
                     if _normalize_word(source[i:checked_name_end]) in names:
@@ -467,10 +570,20 @@ def tokenize(
                     candidate in FUNCTIONS
                     or candidate in function_names
                     or (names is not None and candidate in names)
+                    or (
+                        allow_unknown_names
+                        and _is_auto_symbol_candidate(candidate, names)
+                    )
                 ):
                     j = k
             word = _normalize_word(source[i:j])
             raw = source[i:j]
+            # Single-character aliases: π is pi, ⅈ (U+2148) is the imaginary
+            # unit i, as in calcpy's user namespace.
+            if raw == "π":
+                word = "pi"
+            elif raw == "ⅈ":
+                word = "i"
             # A prefix-like word in call position ("n(1)") keeps its function
             # meaning when it names a function; elsewhere it is the prefix
             # ("2n", "n + 1", and even "k(3)" = 2000 * 3).
@@ -492,10 +605,23 @@ def tokenize(
                 # is 1e-9 rather than the CAS function name "n"; an explicitly
                 # bound name still wins over a prefix.
                 tokens.append(Token(TokenType.CONSTANT, raw, position=i))
+            elif (
+                allow_unknown_names
+                and word in {"beta", "gamma"}
+                and not _next_is_call(source, j)
+            ):
+                # calcpy deletes beta/gamma from its namespace so the Greek
+                # names work as automatic symbols; the gamma/beta functions
+                # stay available in call position ("gamma(3)").
+                tokens.append(Token(TokenType.CONSTANT, word, position=i))
             elif word in FUNCTIONS or word in function_names:
                 tokens.append(Token(TokenType.FUNCTION, word, position=i))
             elif word in CONSTANTS or (names is not None and word in names):
                 tokens.append(Token(TokenType.CONSTANT, word, position=i))
+            elif raw == "deg":
+                # Degree factor (pi/180) as a named constant, always on,
+                # matching calcpy's ``deg``: "30deg", "30/3deg".
+                tokens.append(Token(TokenType.CONSTANT, raw, position=i))
             elif raw in SIZE_ABBREVIATIONS:
                 # Size abbreviations are case-sensitive and always available.
                 tokens.append(Token(TokenType.CONSTANT, raw, position=i))
@@ -650,11 +776,11 @@ def _validate_tokens(tokens: list[Token]) -> None:
 
 
 def _is_unit_constant(token: Token) -> bool:
-    """True for size abbreviations and engineering prefix constants."""
+    """True for size abbreviations, engineering prefixes, and ``deg``."""
     if token.type != TokenType.CONSTANT:
         return False
     name = str(token.value)
-    return name in SIZE_ABBREVIATIONS or name in ENGINEERING_PREFIXES
+    return name in SIZE_ABBREVIATIONS or name in ENGINEERING_PREFIXES or name == "deg"
 
 
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:

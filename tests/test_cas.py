@@ -529,7 +529,7 @@ def test_rpn_evaluator_errors_and_function_guards() -> None:
         (("--integrate", "-e", "x^2"), "Result: x^3/3"),
         (("--factor", "-e", "x^2-1"), "Result: (x - 1)*(x + 1)"),
         (("--expand", "-e", "(x+1)^2"), "Result: x^2 + 2*x + 1"),
-        (("--analyze", "-e", "x^2"), "Result: {"),
+        (("--analyze", "-e", "x^2"), "Result: expression: x^2"),
         (("--series", "x", "0", "4", "-e", "exp(x)"), "O(x^4)"),
     ],
 )

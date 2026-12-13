@@ -785,6 +785,8 @@ def test_config_error_paths_and_defaults(
     assert written.exists()
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Windows resolves Path.home() via USERPROFILE, POSIX via HOME.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     assert (
         default_config_path()
         == tmp_path / "home" / ".config" / "calculator" / "config.json"

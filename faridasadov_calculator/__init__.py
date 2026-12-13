@@ -8,6 +8,7 @@ from .cas import (
     evaluate_symbolic,
     format_symbolic_latex,
     format_symbolic_result,
+    parse_latex,
     parse_symbolic,
     symbolic_json_result,
     symbolic_operation,
@@ -28,10 +29,19 @@ from .core import (
     evaluate_display,
     evaluate_expression,
     evaluate_for_display,
+    describe_number,
+    format_integer_bases,
     to_rpn,
     tokenize,
 )
-from .dates import AgeResult, add_date_interval, age_on, days_between
+from .dates import (
+    AgeResult,
+    add_date_interval,
+    age_on,
+    days_between,
+    parse_datetime_text,
+    parse_duration_text,
+)
 from .errors import AmbiguousNumberError, CalculatorError
 from .finance import (
     CompoundInterestResult,
@@ -61,6 +71,14 @@ from .health import (
     body_mass_index,
     estimate_bmr,
     estimate_calorie_needs,
+)
+from .persistence import (
+    CalculatorConfig,
+    default_config_path,
+    load_config,
+    load_session,
+    save_config,
+    save_session,
 )
 from .number import MAX_DECIMAL_PRECISION, NumberStyle, parse_number
 from .symbolic import simplify_polynomial
@@ -129,10 +147,21 @@ __all__ = [
     "evaluate_symbolic",
     "format_symbolic_latex",
     "format_symbolic_result",
+    "format_integer_bases",
+    "describe_number",
     "generate_password",
     "loan_amortization",
     "main",
     "monthly_loan_payment",
+    "parse_latex",
+    "parse_datetime_text",
+    "save_session",
+    "save_config",
+    "load_session",
+    "load_config",
+    "default_config_path",
+    "CalculatorConfig",
+    "parse_duration_text",
     "parse_number",
     "parse_style",
     "parse_symbolic",

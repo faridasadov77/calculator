@@ -49,24 +49,27 @@ from .units import ENGINEERING_PREFIXES, SIZE_ABBREVIATIONS
 
 _PRECEDENCE = {
     "|": 1,
-    "&": 2,
-    "<<": 3,
-    ">>": 3,
-    "+": 4,
-    "-": 4,
-    "*": 5,
-    "/": 5,
-    "//": 5,
-    "%": 5,
-    "u-": 6,
-    "u+": 6,
-    "bnot": 6,
-    "**": 7,
+    # Bitwise XOR ("^^", calcpy's caret convention) sits between '|' and '&',
+    # mirroring Python's operator precedence.
+    "^^": 2,
+    "&": 3,
+    "<<": 4,
+    ">>": 4,
+    "+": 5,
+    "-": 5,
+    "*": 6,
+    "/": 6,
+    "//": 6,
+    "%": 6,
+    "u-": 7,
+    "u+": 7,
+    "bnot": 7,
+    "**": 8,
     # The prefix radical binds tighter than "**", so "√2**3" is sqrt(2)**3.
-    "sqrt": 8,
+    "sqrt": 9,
     # Implicit products with size/prefix constants ("1MB") group tighter than
     # the surrounding arithmetic so "x/1MB" is x / (1 * MB).
-    "*u": 9,
+    "*u": 10,
 }
 
 
@@ -131,6 +134,10 @@ def _to_rpn(
                         ENGINEERING_PREFIXES[name], token.position, precision
                     )
                 )
+            elif name == "deg":
+                # The degree factor pi/180 as a named constant ("30deg").
+                # A bound session variable named deg was resolved above.
+                output.append(_divide(_constant_value("pi", precision), 180.0))
             else:
                 # Dropping an unknown constant would silently change the result.
                 raise CalculatorError(
@@ -638,6 +645,95 @@ def evaluate_for_display(
     )
 
 
+def describe_number(value: float | Decimal | str) -> dict[str, Any]:
+    """Descriptive report for a numeric result (the numeric-mode ``?``).
+
+    Integers gain sign, bit length, base renderings, and — when SymPy is
+    available and the value fits the CAS factor budget — a prime
+    factorization. Everything is best-effort: missing optional pieces are
+    simply absent from the report.
+    """
+    report: dict[str, Any] = {"value": value}
+    if isinstance(value, str):
+        report["type"] = "string"
+        return report
+    if isinstance(value, Decimal):
+        report["type"] = "decimal"
+        integral = value == value.to_integral_value()
+        report["is_integer"] = integral
+        report["is_finite"] = value.is_finite()
+        if not value.is_finite():
+            return report
+    else:
+        report["type"] = "float"
+        integral = float(value).is_integer()
+        report["is_integer"] = integral
+        report["is_finite"] = value == value and value not in (float("inf"), float("-inf"))
+        if not report["is_finite"]:
+            return report
+        if integral:
+            report.setdefault("bit_length", abs(int(value)).bit_length())
+    if integral:
+        integer = int(value)  # type: ignore[arg-type]
+        report["sign"] = (integer > 0) - (integer < 0)
+        report["bit_length"] = abs(integer).bit_length()
+        report["hex"] = format(abs(integer), "x")
+        report["octal"] = format(abs(integer), "o")
+        report["binary"] = format(abs(integer), "b")
+        if integer != 1 and integer != -1:
+            try:
+                import sympy as _sympy_module
+
+                if abs(integer).bit_length() <= 256:
+                    factors = _sympy_module.factorint(integer)
+                    report["factorint"] = {int(k): int(v) for k, v in factors.items()}
+            except Exception:
+                pass
+    return report
+
+
+def format_integer_bases(
+    value: float | Decimal | int, *, bit_width: int | None = None
+) -> str:
+    """Render an integer in decimal, hex, and binary on one line.
+
+    With ``bit_width`` (1–64) the binary part is zero-padded to that width
+    and a trailing ``≠`` marks values outside the signed range, mirroring
+    calcpy's triple display. Non-integral values raise ``integer_expected``.
+    """
+    if isinstance(value, bool):
+        raise CalculatorError("integer_expected")
+    if isinstance(value, Decimal):
+        if value != value.to_integral_value():
+            raise CalculatorError("integer_expected")
+        integer = int(value)
+    elif isinstance(value, int):
+        integer = value
+    elif isinstance(value, float):
+        if not float(value).is_integer():
+            raise CalculatorError("integer_expected")
+        integer = int(value)
+    else:
+        raise CalculatorError("integer_expected")
+    if bit_width is not None and (
+        not isinstance(bit_width, int)
+        or isinstance(bit_width, bool)
+        or not 1 <= bit_width <= 64
+    ):
+        raise CalculatorError("bit_width_range", minimum=1, maximum=64)
+    sign = "-" if integer < 0 else ""
+    magnitude = abs(integer)
+    binary = format(magnitude, "b")
+    overflow = ""
+    if bit_width is not None:
+        binary = binary.rjust(bit_width, "0")
+        low = -(1 << (bit_width - 1))
+        high = (1 << (bit_width - 1)) - 1
+        if not low <= integer <= high:
+            overflow = " ≠"
+    return f"{sign}{magnitude} = {sign}0x{magnitude:x} = {sign}0b{binary}{overflow}"
+
+
 class CalculatorSession:
     """An isolated stateful calculator with assignment and previous-result memory.
 
@@ -655,6 +751,11 @@ class CalculatorSession:
     ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` for expressions in this
     session. An equation whose left side is not an assignment target, such as
     ``x + 1 = 0``, is solved symbolically instead of failing.
+
+    Successful results are recorded in ``history``: ``_`` is the most recent
+    result (like ``ans``) and ``_n`` is the n-th result, as in IPython's
+    ``Out``. The statements ``del name`` (also :meth:`delete`) and ``who``
+    are session-only.
     """
 
     def __init__(
@@ -671,6 +772,7 @@ class CalculatorSession:
         self.angle_unit = _coerce_angle_unit(angle_unit)
         self._variables: dict[str, float | Decimal] = {}
         self._ans: float | Decimal | str | None = None
+        self._history: list[float | Decimal | str] = []
         self.last_assignment: str | None = None
         self._bit_width: int = 32
         self.bit_overflow: bool = False
@@ -702,12 +804,83 @@ class CalculatorSession:
         """Most recent successful expression or assignment result, if any."""
         return self._ans
 
+    @property
+    def history(self) -> tuple[float | Decimal | str, ...]:
+        """Every successful result in order (``_1`` is the first, ``_`` the last)."""
+        return tuple(self._history)
+
+    def save_to(self, path: Any) -> Any:
+        """Persist this session's variables, ``ans``, and history as JSON.
+
+        The format is the eval-free encoding from
+        :mod:`faridasadov_calculator.persistence`; only numeric values
+        (float/Decimal/display strings) are supported here.
+        """
+        from .persistence import save_session
+
+        return save_session(self, path)
+
+    def load_from(self, path: Any) -> None:
+        """Restore a numeric session previously written with :meth:`save_to`."""
+        from .persistence import load_session
+
+        load_session(self, path)
+
     def reset(self) -> None:
         """Clear session variables and the previous result."""
         self._variables.clear()
         self._ans = None
+        self._history.clear()
         self.last_assignment = None
         self.bit_overflow = False
+
+    def _names(self) -> dict[str, float | Decimal | str]:
+        """Scope for evaluation: variables, ``ans``, and result history.
+
+        ``_`` mirrors ``ans`` (the most recent result) and ``_n`` is the
+        n-th successful result of this session, as in IPython's ``Out``.
+        """
+        names: dict[str, float | Decimal | str] = dict(self._variables)
+        if self._ans is not None:
+            names["ans"] = self._ans
+        for index, value in enumerate(self._history, start=1):
+            names[f"_{index}"] = value
+        if self._history:
+            names["_"] = self._history[-1]
+        return names
+
+    def _commit(self, result: float | Decimal | str) -> float | Decimal | str:
+        """Record a successful result as ``ans`` and history, then return it."""
+        self._ans = result
+        self._history.append(result)
+        self._check_bit_overflow(result)
+        return result
+
+    def delete(self, name: str) -> float | Decimal | str:
+        """Remove a session variable (or ``ans``), returning its old value."""
+        normalized = _normalize_word(name)
+        if normalized == "ans":
+            if self._ans is None:
+                raise CalculatorError("unknown_name", name=normalized)
+            removed = self._ans
+            self._ans = None
+            return removed
+        if normalized not in self._variables:
+            raise CalculatorError("unknown_name", name=normalized)
+        return self._variables.pop(normalized)
+
+    # Syntax problems in a "?"" query expression are reported against the
+    # "?" itself, preserving the pre-query tokenizer diagnostic.
+    _QUERY_SYNTAX_CODES = frozenset(
+        {
+            "empty_expression",
+            "function_parenthesis",
+            "invalid_assignment",
+            "invalid_expression",
+            "missing_operand",
+            "missing_operator",
+        }
+    )
 
     def evaluate(
         self,
@@ -722,30 +895,78 @@ class CalculatorSession:
         for the same unadjusted numerical semantics as ``evaluate_expression``.
         ``max_operations`` applies the same per-evaluation resource budget as
         the stateless API. A failed assignment leaves variables and ``ans``
-        unchanged. Display functions like ``to_binary`` return strings.
+        unchanged. Display functions like ``to_binary`` return strings. A
+        trailing ``?`` returns a :func:`describe_number` report instead.
         """
+        query_position = (
+            expression.index("?") if expression.rstrip().endswith("?") else -1
+        )
+        if query_position >= 0 and not expression.rstrip()[:-1].strip():
+            # A bare "?" is not a query; keep the tokenizer's error.
+            raise CalculatorError(
+                "invalid_character", character="?", position=query_position
+            )
+        stripped = (
+            expression.rstrip()[:-1] if query_position >= 0 else expression
+        )
+        try:
+            return self._evaluate_inner(
+                stripped,
+                raw=raw,
+                max_operations=max_operations,
+                query=query_position >= 0,
+            )
+        except CalculatorError as error:
+            if query_position >= 0 and error.code in self._QUERY_SYNTAX_CODES:
+                raise CalculatorError(
+                    "invalid_character", character="?", position=query_position
+                ) from None
+            raise
+
+    def _evaluate_inner(
+        self,
+        expression: str,
+        *,
+        raw: bool,
+        max_operations: int | None,
+        query: bool,
+    ) -> float | Decimal | str:
+        """Evaluate one (already query-stripped) session statement."""
         _check_length(expression)
         _validate_operation_limit(max_operations)
         self.last_assignment = None
         self.bit_overflow = False
+        # Session statements (calcpy/IPython style): ``del name`` removes a
+        # variable and ``who`` lists the defined names. Neither creates a
+        # history entry nor changes ``ans`` (except ``del ans`` itself).
+        statement = expression.strip()
+        words = statement.split()
+        if words and _normalize_word(words[0]) == "del" and len(words) == 2:
+            target_word = words[1]
+            if target_word[0].isalpha() and _identifier_end(target_word, 1) == len(
+                target_word
+            ):
+                return self.delete(target_word)
+        if _normalize_word(statement) in {"who", "who_ls"}:
+            listed = sorted(self._variables)
+            if self._ans is not None:
+                listed.append("ans")
+            return ", ".join(listed)
         equals = expression.find("=")
-        names = dict(self._variables)
-        if self._ans is not None:
-            names["ans"] = self._ans  # type: ignore[assignment]
+        names = self._names()
         evaluator = evaluate_expression if raw else evaluate_for_display
         if equals < 0:
             result = evaluator(
                 expression,
                 self.style,
-                names=names or None,
+                names=names or None,  # type: ignore[arg-type]
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,
                 unit_prefixes=self._unit_prefixes,
             )
-            self._ans = result
-            self._check_bit_overflow(result)
-            return result
+            committed = self._commit(result)
+            return describe_number(committed) if query else committed
 
         if expression.find("=", equals + 1) >= 0:
             raise CalculatorError(
@@ -757,13 +978,18 @@ class CalculatorSession:
             or not target[0].isalpha()
             or _identifier_end(target, 1) != len(target)
         ):
+            if target.startswith("_"):
+                # History names (_12) are read-only session references.
+                raise CalculatorError(
+                    "reserved_name",
+                    name=_normalize_word(target),
+                    position=expression.find(target),
+                )
             if target:
                 # Not an assignment: treat the input as an equation and solve
                 # it symbolically (calcpy-style automatic equation solving).
                 result = self._solve_equation(expression, max_operations=max_operations)
-                self._ans = result
-                self._check_bit_overflow(result)
-                return result
+                return self._commit(result)
             # A leading '=' is a character error, not an assignment: the split
             # point must be strictly greater than zero.
             return evaluator(
@@ -776,7 +1002,11 @@ class CalculatorSession:
                 unit_prefixes=self._unit_prefixes,
             )
         name = _normalize_word(target)
-        if name in CONSTANTS or name in FUNCTIONS or name == "ans":
+        if (
+            name in CONSTANTS
+            or name in FUNCTIONS
+            or name in {"ans", "who", "who_ls"}
+        ):
             target_start = expression.find(target)
             raise CalculatorError("reserved_name", name=name, position=target_start)
         right_start = equals + 1
@@ -798,10 +1028,8 @@ class CalculatorSession:
                 raise
             raise _relocate(error, error.position + right_start) from None
         self._variables[name] = result  # type: ignore[assignment]
-        self._ans = result
         self.last_assignment = name
-        self._check_bit_overflow(result)
-        return result
+        return self._commit(result)
 
     def _solve_equation(
         self,

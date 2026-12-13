@@ -91,6 +91,8 @@ from .evaluator import (
 )
 from .evaluator import (
     evaluate_display as evaluate_display,
+    format_integer_bases as format_integer_bases,
+    describe_number as describe_number,
 )
 from .evaluator import (
     evaluate_expression as evaluate_expression,
@@ -471,6 +473,8 @@ __all__ = [
     "dataclass",
     "eval_rpn",
     "evaluate_display",
+    "format_integer_bases",
+    "describe_number",
     "evaluate_expression",
     "evaluate_for_display",
     "field",

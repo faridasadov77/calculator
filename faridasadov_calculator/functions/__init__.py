@@ -599,6 +599,10 @@ def _bitwise_or(a: float | Decimal, b: float | Decimal) -> float:
     return _bitwise_result(_to_int(a) | _to_int(b))
 
 
+def _bitwise_xor(a: float | Decimal, b: float | Decimal) -> float:
+    return _bitwise_result(_to_int(a) ^ _to_int(b))
+
+
 def _shift_count(value: float | Decimal) -> int:
     shift = _to_int(value, limit=_MAX_BIT_WIDTH - 1)
     if shift < 0:
@@ -652,6 +656,7 @@ _OPERATORS: dict[str, Callable[..., float | Decimal]] = {
     "**": _check_power,
     "&": _bitwise_and,
     "|": _bitwise_or,
+    "^^": _bitwise_xor,
     "<<": _left_shift,
     ">>": _right_shift,
     "//": _int_division,
@@ -827,6 +832,28 @@ def _trunc(a: float | Decimal) -> float | Decimal:
         with localcontext(_decimal_context()):
             return a.to_integral_value(rounding=ROUND_DOWN)
     return float(math.trunc(a))
+
+
+def _chop(
+    a: float | Decimal, epsilon: float | Decimal | None = None
+) -> float | Decimal:
+    """Snap near-zero residuals to exact zero (calcpy's ``chop``).
+
+    Values whose magnitude is below ``epsilon`` (default 1e-10) become
+    zero; everything else passes through unchanged.
+    """
+    threshold: float | Decimal = (
+        Decimal("1e-10") if epsilon is None else epsilon
+    )
+    if isinstance(a, Decimal):
+        if not isinstance(threshold, Decimal):
+            threshold = Decimal(str(threshold))
+        return Decimal("0") if abs(a) < threshold else a
+    if not isinstance(threshold, Decimal):
+        limit = float(threshold)
+    else:
+        limit = float(threshold)
+    return 0.0 if abs(a) < limit else a
 
 
 def _abs(a: float | Decimal) -> float | Decimal:
@@ -1030,7 +1057,26 @@ def _trailing_zeros(value: float | Decimal) -> float:
 
 def _xor(a: float | Decimal, b: float | Decimal) -> float:
     """Bitwise XOR of two integers."""
-    return _bitwise_result(_to_int(a) ^ _to_int(b))
+    return _bitwise_xor(a, b)
+
+
+def _bin2int(value: float | Decimal) -> float | Decimal:
+    """Interpret the decimal digits of an integer as a binary number.
+
+    ``bin2int(1010)`` is 10: the argument must be a non-negative integer
+    whose decimal representation uses only the digits 0 and 1.
+    """
+    n = _to_int(value)
+    if n < 0:
+        raise CalculatorError("domain")
+    digits = str(n)
+    if any(character not in "01" for character in digits):
+        raise CalculatorError("domain")
+    result = int(digits, 2) if digits else 0
+    if isinstance(value, Decimal) or result > 2**53:
+        with localcontext(_decimal_context()):
+            return +_decimal_from_int(result)
+    return float(result)
 
 
 def _bit_modulus(width: float | Decimal) -> int:
@@ -1102,6 +1148,7 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal | str]] = {
     "ceil": _ceil,
     "round": _round,
     "trunc": _trunc,
+    "chop": _chop,
     "min": _min,
     "max": _max,
     "atan2": _atan2,
@@ -1111,6 +1158,7 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal | str]] = {
     "stdev": _stdev,
     "variance": _variance,
     "ncr": _ncr,
+    "choose": _ncr,
     "npr": _npr,
     "gcd": _gcd,
     "lcm": _lcm,
@@ -1118,6 +1166,8 @@ _FUNCTIONS: dict[str, Callable[..., float | Decimal | str]] = {
     "product": _product,
     "popcount": _popcount,
     "trailing_zeros": _trailing_zeros,
+    "ctz": _trailing_zeros,
+    "bin2int": _bin2int,
     "xor": _xor,
     "to_signed": _to_signed,
     "twos_complement": _twos_complement,
@@ -1141,6 +1191,7 @@ _FUNCTION_ARITIES.update(
         "stdev": (2, None),
         "variance": (2, None),
         "ncr": (2, 2),
+        "choose": (2, 2),
         "npr": (2, 2),
         "gcd": (2, None),
         "lcm": (2, None),
@@ -1149,6 +1200,7 @@ _FUNCTION_ARITIES.update(
         "xor": (2, 2),
         "to_signed": (2, 2),
         "twos_complement": (2, 2),
+        "chop": (1, 2),
     }
 )
 FUNCTIONS: Mapping[str, Callable[..., float | Decimal | str]] = MappingProxyType(

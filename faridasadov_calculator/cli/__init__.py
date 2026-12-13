@@ -26,6 +26,9 @@ from ..cas import (
     symbolic_operation,
 )
 from ..complex_numbers import evaluate_complex
+from ..persistence import load_config as _load_config_file
+from ..persistence import load_session as _load_session_file
+from ..persistence import save_session as _save_session_file
 from ..core import (
     CONSTANTS,
     FUNCTIONS,
@@ -35,6 +38,7 @@ from ..core import (
     evaluate_display,
     evaluate_expression,
     evaluate_for_display,
+    format_integer_bases,
 )
 from ..errors import CalculatorError
 from ..number import (
@@ -476,6 +480,38 @@ def _build_parser(
         else "türev derecesi (1..32; varsayılan: 1)",
     )
     parser.add_argument(
+        "--config",
+        default=None,
+        metavar="PATH",
+        help="load defaults (style/precision/angle/mode) from a JSON config file"
+        if english
+        else "JSON yapılandırma dosyasından varsayılanları yükle",
+    )
+    parser.add_argument(
+        "--session-file",
+        default=None,
+        metavar="PATH",
+        help="load session variables from PATH at start and save them back at exit (JSON, offline)"
+        if english
+        else "oturum değişkenlerini başlangıçta PATH'ten yükle ve çıkışta geri kaydet (JSON, çevrimdışı)",
+    )
+    parser.add_argument(
+        "--bases",
+        action="store_true",
+        help="show integer results as decimal = hex = binary"
+        if english
+        else "tam sayı sonuçlarını ondalık = hex = ikili olarak göster",
+    )
+    parser.add_argument(
+        "--bit-width",
+        type=int,
+        default=None,
+        metavar="N",
+        help="bit width (1..64) for --bases padding and overflow marking"
+        if english
+        else "--bases dolgusu ve taşma işareti için bit genişliği (1..64)",
+    )
+    parser.add_argument(
         "--latex",
         action="store_true",
         help="print the symbolic result as LaTeX"
@@ -681,6 +717,12 @@ def _format_symbolic_cli(
     """Format one symbolic CLI value or its LaTeX representation."""
     if latex:
         return format_symbolic_latex(result)
+    if isinstance(result, dict):
+        # "?" analysis reports: one "key: value" per line.
+        return "\n".join(
+            f"{key}: {format_symbolic_result(value, precision=precision or 15)}"
+            for key, value in result.items()
+        )
     return format_symbolic_result(result, precision=precision or 15)
 
 
@@ -767,13 +809,57 @@ def _format_decimal(result: Decimal) -> str:
     return sign + body
 
 
-def _format_result(result: float | Decimal | str) -> str:
+def _maybe_load_session(session: Any, path: str | None, *, lang: str) -> None:
+    """Load a session file when present; warn and continue when unreadable."""
+    if not path or not os.path.exists(path):
+        return
+    try:
+        _load_session_file(session, path)
+    except Exception as error:  # noqa: BLE001 - a bad file must not brick the CLI
+        print(
+            "Warning: could not load session file"
+            if lang == "en"
+            else "Uyarı: oturum dosyası yüklenemedi",
+            file=sys.stderr,
+        )
+        print(_english_error(error) if lang == "en" else str(error), file=sys.stderr)
+
+
+def _maybe_save_session(session: Any, path: str | None) -> None:
+    """Persist the session back to its file, best-effort."""
+    if not path:
+        return
+    try:
+        _save_session_file(session, path)
+    except Exception:  # noqa: BLE001 - never crash on exit because of storage
+        pass
+
+
+def _is_integral_result(result: Any) -> bool:
+    """True when a numeric (or exact integer) result can use base display."""
+    if isinstance(result, bool):
+        return False
+    if isinstance(result, Decimal):
+        return result == result.to_integral_value()
+    if isinstance(result, int):
+        return True
+    if isinstance(result, float):
+        return float(result).is_integer()
+    return bool(getattr(result, "is_Integer", False))
+
+
+def _format_result(result: Any) -> str:
     """Format a result for display, showing negative zero as zero.
 
     String results from display functions (``to_hex`` and friends) are already
     user-facing text, so they are returned verbatim rather than as a Python
     ``repr`` with surrounding quotes.
     """
+    if isinstance(result, dict):
+        # "?" reports: one "key: value" per line.
+        return "\n".join(
+            f"{key}: {_format_result(value)}" for key, value in result.items()
+        )
     if isinstance(result, str):
         return result
     if isinstance(result, Decimal):
@@ -1083,6 +1169,59 @@ def _main(
         )
     angle_unit = AngleUnit(args.angle_unit)
 
+    # Optional JSON configuration file (--config): CLI flags win, then the
+    # config file, then built-in/environment defaults.
+    _config = None
+    if getattr(args, "config", None):
+        try:
+            _config = _load_config_file(args.config)
+        except CalculatorError as error:
+            parser.error(
+                _english_error(error) if lang == "en" else str(error)
+            )
+    if _config is not None:
+        if args.precision is None and _config.precision is not None:
+            precision = _config.precision
+        if (
+            args.angle_unit == AngleUnit.RADIANS.value
+            and _config.angle_unit != AngleUnit.RADIANS.value
+        ):
+            angle_unit = AngleUnit(_config.angle_unit)
+        if not args.unit_prefixes and _config.unit_prefixes:
+            args.unit_prefixes = True
+        if not args.bases and _config.bases:
+            args.bases = True
+        if args.bit_width is None:
+            args.bit_width = _config.bit_width
+        if args.number_style is None and _config.style:
+            if "CALCULATOR_NUMBER_STYLE" not in os.environ:
+                try:
+                    number_style = coerce_style(_config.style)
+                except CalculatorError as error:
+                    parser.error(
+                        _english_error(error) if lang == "en" else str(error)
+                    )
+        _any_mode = any(
+            (
+                args.cas,
+                args.complex,
+                args.simplify,
+                args.differentiate,
+                args.solve,
+                args.integrate,
+                args.factor,
+                args.expand,
+                args.analyze,
+                args.limit is not None,
+                args.series is not None,
+                args.convert is not None,
+            )
+        )
+        if _config.cas and not _any_mode:
+            args.cas = True
+        if _config.language and "--language" not in normalized:
+            lang = args.language = _config.language
+
     symbolic = any(
         (
             args.simplify,
@@ -1132,6 +1271,9 @@ def _main(
             angle_unit=angle_unit,
             unit_prefixes=args.unit_prefixes,
         )
+        _maybe_load_session(
+            single_session, getattr(args, "session_file", None), lang=lang
+        )
         symbolic_assignment: str | None = None
         try:
             _validate_single_expression(args.expression)
@@ -1139,6 +1281,9 @@ def _main(
             if args.cas:
                 cas_session = SymbolicSession(
                     number_style, unit_prefixes=args.unit_prefixes
+                )
+                _maybe_load_session(
+                    cas_session, getattr(args, "session_file", None), lang=lang
                 )
                 result = cas_session.evaluate(
                     args.expression,
@@ -1267,8 +1412,16 @@ def _main(
             print(_json_success(result, assignment=single_session.last_assignment))
         elif single_session.last_assignment is not None:
             print(f"{single_session.last_assignment} = {_format_result(result)}")
+        elif args.bases and _is_integral_result(result):
+            print(
+                f"{label}: {format_integer_bases(result, bit_width=args.bit_width)}"
+            )
         else:
             print(f"{label}: {_format_result(result)}")
+        _active_session = cas_session if args.cas else single_session
+        _maybe_save_session(
+            _active_session, getattr(args, "session_file", None)
+        )
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -1391,6 +1544,7 @@ def _main(
             angle_unit=angle_unit,
             unit_prefixes=args.unit_prefixes,
         )
+    _maybe_load_session(session, getattr(args, "session_file", None), lang=lang)
     preview_reader = None
     if (
         not args.json
@@ -1470,6 +1624,11 @@ def _main(
                     print(_json_success(result, assignment=session.last_assignment))
                 elif session.last_assignment is not None:
                     print(f"{session.last_assignment} = {_format_result(result)}")
+                elif getattr(args, "bases", False) and _is_integral_result(result):
+                    print(
+                        f"{'Result' if lang == 'en' else 'Sonuç'}: "
+                        f"{format_integer_bases(result, bit_width=getattr(args, 'bit_width', None))}"
+                    )
                 else:
                     print(
                         f"{'Result' if lang == 'en' else 'Sonuç'}: {_format_result(result)}"
@@ -1487,6 +1646,7 @@ def _main(
         except EOFError:
             break
 
+    _maybe_save_session(session, getattr(args, "session_file", None))
     if not args.json:
         print("Goodbye!" if lang == "en" else "Güle güle!")
 

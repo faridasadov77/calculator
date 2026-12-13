@@ -1,6 +1,7 @@
 """Offline date arithmetic for ages, calendar offsets, and day counts."""
 
 import calendar
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -106,3 +107,358 @@ def add_date_interval(
         return shifted + timedelta(weeks=week_delta, days=day_delta)
     except OverflowError as error:
         raise CalculatorError("overflow") from error
+
+# ---------------------------------------------------------------------------
+# Safe natural-language date/duration parsing (no eval, dictionary based).
+# ---------------------------------------------------------------------------
+
+_MONTHS = {
+    # English full and abbreviated names.
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "sept": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+    # Turkish month names.
+    "ocak": 1,
+    "şubat": 2,
+    "subat": 2,
+    "mart": 3,
+    "nisan": 4,
+    "mayıs": 5,
+    "mayis": 5,
+    "haziran": 6,
+    "temmuz": 7,
+    "ağustos": 8,
+    "agustos": 8,
+    "eylül": 9,
+    "eylul": 9,
+    "ekim": 10,
+    "kasım": 11,
+    "kasim": 11,
+    "aralık": 12,
+    "aralik": 12,
+}
+
+# Monday=0 .. Sunday=6, matching date.weekday().
+_WEEKDAYS = {
+    "monday": 0,
+    "mon": 0,
+    "pazartesi": 0,
+    "tuesday": 1,
+    "tue": 1,
+    "tues": 1,
+    "salı": 1,
+    "sali": 1,
+    "wednesday": 2,
+    "wed": 2,
+    "çarşamba": 2,
+    "carsamba": 2,
+    "thursday": 3,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "perşembe": 3,
+    "persembe": 3,
+    "friday": 4,
+    "fri": 4,
+    "cuma": 4,
+    "saturday": 5,
+    "sat": 5,
+    "cumartesi": 5,
+    "sunday": 6,
+    "sun": 6,
+    "pazar": 6,
+}
+
+# Unit word -> timedelta factory parameter (days are exact; weeks = 7 days).
+_DURATION_UNITS = {
+    "day": "days",
+    "days": "days",
+    "gün": "days",
+    "gun": "days",
+    "week": "weeks",
+    "weeks": "weeks",
+    "hafta": "weeks",
+    "hour": "hours",
+    "hours": "hours",
+    "saat": "hours",
+    "minute": "minutes",
+    "minutes": "minutes",
+    "min": "minutes",
+    "dakika": "minutes",
+    "second": "seconds",
+    "seconds": "seconds",
+    "sec": "seconds",
+    "saniye": "seconds",
+    "millisecond": "milliseconds",
+    "milliseconds": "milliseconds",
+    "ms": "milliseconds",
+    "milisaniye": "milliseconds",
+}
+
+_DURATION_PART_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*([a-zçğıöşü]+)", re.IGNORECASE
+)
+_NUMERIC_DATE_RE = re.compile(
+    r"^\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:[ T]+(.+))?$"
+)
+_ISO_DATE_RE = re.compile(
+    r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(.+))?$"
+)
+
+
+def _fold(text: str) -> str:
+    """Lowercase for matching, keeping Turkish letters comparable."""
+    return text.strip().casefold().replace("i̇", "i")
+
+
+def _invalid_date() -> CalculatorError:
+    return CalculatorError("calculator_input", parameter="date", expected="a date, datetime, or duration")
+
+
+def parse_duration_text(text: str) -> timedelta:
+    """Parse a duration such as ``"3 days"`` or ``"2 hours 30 minutes"``.
+
+    Supports day/week/hour/minute/second units in English and Turkish
+    (``gün``, ``hafta``, ``saat``, ``dakika``, ``saniye``). Months and years
+    are deliberately excluded — they need calendar arithmetic; use
+    ``add_date_interval`` or relative dates like ``"next month"`` instead.
+    """
+    if not isinstance(text, str):
+        raise CalculatorError(
+            "calculator_input", parameter="duration", expected="text"
+        )
+    folded = _fold(text)
+    if not folded:
+        raise _invalid_date()
+    parts: dict[str, float] = {}
+    covered = 0
+    for match in _DURATION_PART_RE.finditer(folded):
+        value_text, unit_text = match.groups()
+        unit = _DURATION_UNITS.get(unit_text)
+        if unit is None:
+            raise _invalid_date()
+        if folded[covered : match.start()].strip(" ,"):
+            raise _invalid_date()
+        parts[unit] = parts.get(unit, 0.0) + float(value_text)
+        covered = match.end()
+    if not parts or folded[covered:].strip(" ,"):
+        raise _invalid_date()
+    return timedelta(**parts)
+
+
+def _parse_time_part(text: str) -> tuple[int, int, int]:
+    """Parse ``14:30``, ``14.30``, ``2:30pm``, ``2pm`` -> (hour, minute, second)."""
+    folded = _fold(text)
+    match = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(am|pm)?", folded)
+    dotted = re.fullmatch(r"(\d{1,2})\.(\d{2})(?:\.(\d{2}))?", folded)
+    if match is None and dotted is None:
+        raise _invalid_date()
+    if dotted is not None:
+        hour_text, minute_text, second_text = dotted.groups()
+        marker = None
+    else:
+        hour_text, minute_text, second_text, marker = match.groups()
+    hour = int(hour_text)
+    minute = int(minute_text) if minute_text else 0
+    second = int(second_text) if second_text else 0
+    if marker == "pm" and hour < 12:
+        hour += 12
+    elif marker == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59 or second > 59:
+        raise _invalid_date()
+    return hour, minute, second
+
+
+def _make_datetime(
+    year: int, month: int, day: int, time_text: str | None
+) -> datetime:
+    hour = minute = second = 0
+    microsecond = 0
+    if time_text and time_text.strip():
+        tz_suffix = ""
+        body = time_text.strip()
+        if re.search(r"(?:z|[+-]\d{2}:?\d{2})\s*$", body, re.IGNORECASE):
+            tz_part = re.search(r"(z|[+-]\d{2}:?\d{2})\s*$", body, re.IGNORECASE)
+            assert tz_part is not None
+            tz_suffix = tz_part.group(1)
+            body = body[: tz_part.start()].strip()
+        hour, minute, second = _parse_time_part(body)
+        if tz_suffix:
+            return _apply_tz(
+                datetime(year, month, day, hour, minute, second), tz_suffix
+            )
+    try:
+        return datetime(year, month, day, hour, minute, second, microsecond)
+    except ValueError:
+        raise _invalid_date() from None
+
+
+def _apply_tz(value: datetime, suffix: str) -> datetime:
+    from datetime import timezone
+
+    if suffix.casefold() == "z":
+        return value.replace(tzinfo=timezone.utc)
+    sign = 1 if suffix[0] == "+" else -1
+    digits = suffix[1:].replace(":", "")
+    hours = int(digits[:2])
+    minutes = int(digits[2:4]) if len(digits) > 2 else 0
+    offset = sign * timedelta(hours=hours, minutes=minutes)
+    return value.replace(tzinfo=timezone(offset))
+
+
+def _month_name_date(folded: str) -> datetime:
+    """``15 January 2026``, ``January 15, 2026``, ``15 Ocak 2026 14:30``."""
+    day_first = re.fullmatch(
+        r"(\d{1,2})\s+([a-zçğıöşü]+)\s+(\d{4})(?:\s+(.+))?", folded
+    )
+    month_first = re.fullmatch(
+        r"([a-zçğıöşü]+)\s+(\d{1,2}),?\s+(\d{4})(?:\s+(.+))?", folded
+    )
+    if day_first is not None:
+        day_text, month_text, year_text, time_text = day_first.groups()
+    elif month_first is not None:
+        month_text, day_text, year_text, time_text = month_first.groups()
+    else:
+        raise _invalid_date()
+    month = _MONTHS.get(month_text)
+    if month is None:
+        raise _invalid_date()
+    return _make_datetime(int(year_text), month, int(day_text), time_text)
+
+
+def _relative_datetime(folded: str, now: datetime) -> datetime | None:
+    """``today``, ``in 3 days``, ``3 days ago``, ``next friday`` and kin."""
+    today_words = {"today", "bugün", "bugun"}
+    if folded in today_words:
+        return now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if folded == "now" or folded == "şimdi" or folded == "simdi":
+        return now
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if folded in {"tomorrow", "yarın", "yarin"}:
+        return midnight + timedelta(days=1)
+    if folded in {"yesterday", "dün", "dun"}:
+        return midnight - timedelta(days=1)
+    if folded in {"next week", "a week", "gelecek hafta", "bir hafta"}:
+        return midnight + timedelta(weeks=1)
+    if folded in {"last week", "geçen hafta", "gecen hafta"}:
+        return midnight - timedelta(weeks=1)
+    if folded in {"next month", "gelecek ay", "bir ay"}:
+        return datetime.combine(_add_months(now.date(), 1), now.time()).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+    if folded in {"last month", "geçen ay", "gecen ay"}:
+        return datetime.combine(_add_months(now.date(), -1), now.time()).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+
+    in_match = re.fullmatch(r"(?:in|after)\s+(.+)", folded)
+    ago_match = re.fullmatch(r"(.+?)\s+(?:ago|önce|once)", folded)
+    sonra_match = re.fullmatch(r"(.+?)\s+sonra", folded)
+    for node, sign in ((in_match, 1), (ago_match, -1), (sonra_match, 1)):
+        if node is None:
+            continue
+        body = node.group(1).strip()
+        if body in {"a", "an", "bir"}:
+            body = "1 day" if sign > 0 else "1 day"
+        try:
+            delta = parse_duration_text(body)
+        except CalculatorError:
+            delta = None
+        if delta is not None:
+            return now.replace(hour=0, minute=0, second=0, microsecond=0) + sign * delta
+        return None
+
+    weekday_match = re.fullmatch(r"(next|last|gelecek|geçen)\s+([a-zçğıöşü]+)", folded)
+    if weekday_match is not None:
+        direction, day_text = weekday_match.groups()
+        weekday = _WEEKDAYS.get(day_text)
+        if weekday is not None:
+            forward = direction in {"next", "gelecek"}
+            if forward:
+                delta_days = (weekday - now.weekday()) % 7 or 7
+            else:
+                delta_days = -((now.weekday() - weekday) % 7 or 7)
+            return now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+                days=delta_days
+            )
+    return None
+
+
+def parse_datetime_text(text: str, *, now: datetime | None = None) -> datetime:
+    """Parse a date/datetime string locally (offline, no eval, no network).
+
+    Accepts ISO forms (``2026-01-15``, ``2026-01-15 14:30``, trailing ``Z``
+    or ``±HH:MM`` offsets), dotted/slashed day-first dates (``15.01.2026``),
+    English and Turkish month names (``January 15, 2026``, ``15 Ocak 2026``),
+    bare times (``14:30``, ``2:30pm``, today), and relative phrases
+    (``today``, ``tomorrow``, ``in 3 days``, ``3 gün önce``, ``next friday``,
+    ``next month``). ``now`` anchors relative phrases and defaults to the
+    local current time. Anything unrecognized raises ``calculator_input``.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise _invalid_date()
+    reference = now if now is not None else datetime.now()
+    folded = _fold(text)
+
+    relative = _relative_datetime(folded, reference)
+    if relative is not None:
+        return relative
+
+    iso_match = _ISO_DATE_RE.match(text.strip())
+    if iso_match is not None:
+        year_text, month_text, day_text, time_text = iso_match.groups()
+        return _make_datetime(
+            int(year_text), int(month_text), int(day_text), time_text
+        )
+
+    # Full ISO datetimes with seconds/fractional parts via fromisoformat.
+    try:
+        parsed = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        parsed = None
+    if parsed is not None:
+        return parsed
+
+    numeric_match = _NUMERIC_DATE_RE.match(text.strip())
+    if numeric_match is not None:
+        day_text, month_text, year_text, time_text = numeric_match.groups()
+        year = int(year_text)
+        if year < 100:
+            year += 2000 if year < 70 else 1900
+        return _make_datetime(year, int(month_text), int(day_text), time_text)
+
+    try:
+        return _month_name_date(folded)
+    except CalculatorError:
+        pass
+
+    # A bare time means today at that time.
+    try:
+        hour, minute, second = _parse_time_part(folded)
+    except CalculatorError:
+        raise _invalid_date() from None
+    return reference.replace(
+        hour=hour, minute=minute, second=second, microsecond=0
+    )

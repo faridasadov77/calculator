@@ -123,6 +123,9 @@ def estimate_calorie_needs(
 
     Activity levels are ``sedentary``, ``light``, ``moderate``, ``active``,
     and ``very_active`` (factors 1.2, 1.375, 1.55, 1.725, and 1.9).
+    The whole-kcal rounded BMR is multiplied by that factor, then TDEE is
+    rounded half-up to whole kcal/day. Activity factors are estimation
+    assumptions, not coefficients from the Mifflin–St Jeor study.
     """
     if not isinstance(activity_level, str):
         raise CalculatorError(

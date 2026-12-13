@@ -828,6 +828,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |
 | `tests/test_oracle_references.py` | differential tests against mpmath for high-precision trig, complex values and range boundaries |
+| `tests/test_finance_health_references.py` | published finance/BMI examples, exact rational finance and health oracles, rounding and category boundaries ([sources and assumptions](docs/validation_references.md)) |
 | `tests/test_integration.py` | parsing pipeline and the real command-line process |
 | `tests/test_readme.py` | the README's tables and documented claims, executed |
 | `tests/test_json_records.py` | `--json` record shape in single, batch and interactive modes, including string results and out-of-range Decimals |

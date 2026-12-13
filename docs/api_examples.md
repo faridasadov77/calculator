@@ -38,6 +38,54 @@ subtotal = evaluate_expression(
 )
 ```
 
+## Standalone offline calculators
+
+The package includes deterministic calculators for common finance, health,
+date, geometry, network, and travel tasks. These APIs use supplied values and
+local standard-library formulas; they do not fetch tax tables, exchange rates,
+or other live data. Financial values use Decimal and round currency amounts to
+cents with half-up rounding. BMI/BMR/TDEE are estimates, not medical advice.
+
+```python
+from datetime import date, time
+from decimal import Decimal
+
+from faridasadov_calculator import (
+    age_on,
+    body_mass_index,
+    convert_units,
+    loan_amortization,
+    time_duration,
+)
+
+loan = loan_amortization(1000, 0, 3)
+assert loan.total_paid == Decimal("1000.00")
+assert loan.schedule[-1].payment == Decimal("333.34")
+
+bmi = body_mass_index(70, 1.75)
+assert bmi.value == Decimal("22.86")
+assert bmi.category == "normal"
+
+age = age_on(date(2000, 2, 29), date(2021, 2, 28))
+assert (age.years, age.months, age.days) == (21, 0, 0)
+
+shift = time_duration(time(22), time(6, 30), overnight=True)
+assert (shift.hours, shift.minutes, shift.crosses_midnight) == (8, 30, True)
+
+assert convert_units(1, "acre", "m2") == Decimal("4046.8564224")
+```
+
+Install the `calculator-tools` entry point to use the same functions from a
+JSON CLI, for example `calculator-tools loan 250000 6.25 360 --schedule`,
+`calculator-tools calories 70 175 30 male moderate`,
+`calculator-tools time-duration 22:00 06:30 --overnight`, or
+`calculator-tools subnet 192.168.1.42/24`. Use `calculator-tools --help` for
+all command arguments. Decimal values are encoded as JSON strings to avoid
+lossy float conversion; calculation errors go to stderr as structured JSON.
+
+`CalculatorError` is also used for invalid standalone-calculator inputs. Its
+`calculator_input` code includes `parameter` and `expected` in `details`.
+
 ## Structured errors
 
 Every failure raises `CalculatorError` (a `ValueError` subclass) with a stable
@@ -63,6 +111,7 @@ The most useful detail keys, by code:
 
 | Code | `details` keys |
 | --- | --- |
+| `calculator_input` | `parameter`, `expected` |
 | `resource_limit` | `limit` (the `max_operations` value) |
 | `expression_too_long` | `limit` (characters) |
 | `precision_range` | `minimum`, `maximum` |

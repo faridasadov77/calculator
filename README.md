@@ -1,12 +1,16 @@
 # calculator
 
-A small expression calculator with a Python API and a Turkish or English CLI.
-It includes isolated stateful sessions, optional Decimal precision, degree or
-radian trigonometry, JSON Lines output, and Unicode-friendly expression syntax.
+A safe expression calculator and offline toolkit with a Python API and
+Turkish or English expression CLI. Alongside stateful sessions, Decimal
+precision, trigonometry, symbolic algebra and unit conversion, it includes
+standalone financial, health, date, geometry and everyday utility calculators.
 
-Input is tokenized, validated, converted to Reverse Polish Notation with the
-shunting-yard algorithm, and evaluated on a stack. There is no use of `eval()`,
-so expressions cannot execute arbitrary code.
+The calculator engine and standalone formula tools run locally and make no
+runtime network requests; the standalone tools use built-in formulas and the
+values you supply. Rates, tax rules, exchange rates and other changing data are
+never fetched or silently assumed. Expression input is tokenized, validated, converted to
+Reverse Polish Notation with the shunting-yard algorithm, and evaluated on a
+stack. There is no use of `eval()`, so expressions cannot execute arbitrary code.
 
 ## Installation and usage
 
@@ -241,6 +245,56 @@ the JSON type of `result` tells you how it is encoded. In other words, check
 was stringified. The same shape is used by `-e`, file/stdin batch mode, and
 the interactive stream.
 
+## Offline calculator suite
+
+The `calculator-tools` command and the public Python API cover common
+calculations without an internet connection:
+
+- **Finance:** monthly loan payments and a cents-rounded amortization schedule,
+  simple/compound interest with periodic deposits, sales tax, discounts and tips.
+- **Health and fitness:** adult BMI/category and healthy-weight range, plus
+  Mifflin–St Jeor BMR/TDEE estimates with selectable activity factors.
+- **Date and time:** calendar age (including leap-day birthdays), signed days
+  between dates, month/year-aware offsets, and clock durations with explicit
+  overnight handling.
+- **Geometry and travel:** circle/triangle properties and fuel-use/cost estimates.
+- **Utilities:** IPv4/IPv6 CIDR details, cryptographically strong local password
+  generation, unbiased inclusive-range random integers and broader unit conversion.
+
+For example, standalone commands emit JSON (Decimal values are strings so their
+precision is preserved):
+
+```console
+$ calculator-tools loan 250000 6.25 360
+{
+  "principal": "250000.00",
+  "annual_rate_percent": "6.25",
+  "term_months": 360,
+  "monthly_payment": "1539.29",
+  "extra_monthly_payment": "0.00",
+  "total_paid": "554147.71",
+  "total_interest": "304147.71",
+  "payments_made": 360
+}
+$ calculator-tools bmi 70 1.75
+{
+  "value": "22.86",
+  "category": "normal",
+  "healthy_weight_min_kg": "56.7",
+  "healthy_weight_max_kg": "76.3"
+}
+$ calculator-tools subnet 192.168.1.42/24
+```
+
+Add `--schedule` to `loan` to include each payment row. Use
+`calculator-tools --help` for all subcommands. The same calculations are
+available as typed functions from `faridasadov_calculator`; examples and
+formula conventions are documented in [the API guide](docs/api_examples.md).
+
+**Scope note:** the toolkit intentionally does not guess jurisdiction-specific
+tax brackets, live exchange rates, financial products, or medical advice. Give
+rates and dates explicitly and treat health results as rough estimates.
+
 ## Supported syntax
 
 | Feature | Example | Result |
@@ -473,11 +527,23 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   | Dimension | Supported units |
   | --- | --- |
   | Length | `mm`, `cm`, `m`, `km`, `in`, `ft`, `yd`, `mi` |
-  | Mass | `mg`, `g`, `kg`, `oz`, `lb` |
+  | Mass | `mg`, `g`, `kg`, `t`, `oz`, `lb`, `ton_us` |
   | Time | `ms`, `s`, `min`, `h`, `day` |
-  | Volume | `mL` (`ml`), `L` (`l`), `m3` (`m³`), `gal_us` |
+  | Volume | `mL` (`ml`), `L` (`l`), `m3` (`m³`), `in3`, `ft3`, `tsp_us`, `tbsp_us`, `fl_oz_us`, `cup_us`, `pt_us`, `qt_us`, `gal_us` |
+  | Area | `mm2`, `cm2`, `m2`, `km2`, `ha`, `acre`, `in2`, `ft2`, `yd2`, `mi2` (also superscript aliases) |
   | Speed | `m/s`, `km/h`, `mph` |
+  | Energy | `J`, `kJ`, `MJ`, `cal`, `kcal`, `Wh`, `kWh`, `MWh`, `BTU` |
+  | Power | `W`, `kW`, `MW`, `hp`, `PS` |
+  | Pressure | `Pa`, `kPa`, `MPa`, `bar`, `mbar`, `atm`, `psi`, `mmHg` |
+  | Frequency | `Hz`, `kHz`, `MHz`, `GHz` |
+  | Data | `bit`, `B`, `kB`, `KB`, `KiB`, `MB`, `MiB`, `GB`, `GiB`, `TB`, `TiB` |
   | Temperature | `K`, `C` (`°C`), `F` (`°F`) |
+
+  Conversion names are case-sensitive. US customary volume aliases such as
+  `cup` and `pt` refer to US measures. Data conversion treats `kB` as decimal
+  SI (1,000 bytes), and `KB`/`MB`/`GB`/`TB` plus `KiB`/`MiB`/`GiB`/`TiB` as
+  binary multiples; `bit` and `B` are bits and bytes. Area units accept both
+  `m2` and superscript forms such as `m²`.
 
   Expressions can also compute with binary size abbreviations directly — no
   `--convert` needed — and, behind `--unit-prefixes`, with engineering
@@ -633,15 +699,18 @@ the user, so the CLI loop catches a single exception family:
 ## Code organization and public API
 
 The installed Python API lives under the project-specific
-`faridasadov_calculator` package, with `core`, `number`, `errors`, and `cli`
-modules. The package ships inline type information for type checkers via
+`faridasadov_calculator` package. In addition to the expression engine and
+CLI, `finance`, `health`, `dates`, `times`, `geometry`, `utilities`, and `units` expose
+standalone offline calculators; the separate `calculator-tools` command emits
+JSON for these workflows. The package ships inline type information for type checkers via
 PEP 561. Import supported symbols from `faridasadov_calculator` (see its
 `__all__`), including `evaluate_display`, `evaluate_for_display`,
 `CalculatorSession`, `AngleUnit`, `MAX_EXPRESSION_LENGTH`, and
 `MAX_DECIMAL_PRECISION`. This replaces the old installed top-level `calculator`
 module: update imports from `calculator` to `faridasadov_calculator` when
 upgrading. `calculator.py` remains a compatibility shim for running from a
-checkout, but is not installed. The `calculator` command is unchanged.
+checkout, but is not installed. The existing `calculator` command is unchanged;
+`calculator-tools` is a separate entry point for the standalone calculators.
 
 Evaluation errors are `CalculatorError` subclasses of `ValueError`; their
 stable `code` and `details` fields are independent of the Turkish API message.
@@ -751,6 +820,8 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_cas.py` | safe symbolic parsing, SymPy operations, matrices, limits, rendering, and CLI CAS modes |
 | `tests/test_calcpy_features.py` | postfix/Unicode math symbols, safe `:=` function definitions, automatic equation solving, and size/prefix arithmetic |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
+| `tests/test_offline_calculators.py` | Finance, health, date, geometry, unit, and secure offline utility calculators |
+| `tests/test_tools_cli.py` | JSON CLI subcommands and the installed-style module entry point |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_cli_preview.py` | live preview results and session-state isolation |
 | `tests/test_strict_syntax.py` | syntax validation and error messages |

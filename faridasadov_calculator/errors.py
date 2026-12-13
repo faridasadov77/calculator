@@ -90,6 +90,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Fonksiyonun tanım kümesi dışında",
         "Argument is outside the function's domain",
     ),
+    "calculator_input": (
+        "'{parameter}' değeri bu hesaplama için geçerli değil",
+        "'{parameter}' is not valid for this calculation",
+    ),
     "tan_pole": (
         "Tanjant π/2'nin tek katlarında tanımsızdır",
         "Tangent is undefined at odd multiples of pi/2",

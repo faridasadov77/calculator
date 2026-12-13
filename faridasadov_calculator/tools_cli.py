@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import asdict, is_dataclass
 from datetime import date, time
@@ -30,14 +31,13 @@ from .utilities import (
 
 
 def _date_argument(value: str) -> date:
-    """Parse an ISO calendar date for argparse positional/options."""
+    """Parse a strictly formatted ISO date across supported Python versions."""
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) is None:
+        raise argparse.ArgumentTypeError("date must use YYYY-MM-DD format")
     try:
-        parsed = date.fromisoformat(value)
+        return date.fromisoformat(value)
     except ValueError:
         raise argparse.ArgumentTypeError("date must use YYYY-MM-DD format") from None
-    if parsed.isoformat() != value:
-        raise argparse.ArgumentTypeError("date must use YYYY-MM-DD format")
-    return parsed
 
 
 def _time_argument(value: str) -> time:

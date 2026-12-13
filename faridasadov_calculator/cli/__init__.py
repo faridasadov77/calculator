@@ -26,9 +26,6 @@ from ..cas import (
     symbolic_operation,
 )
 from ..complex_numbers import evaluate_complex
-from ..persistence import load_config as _load_config_file
-from ..persistence import load_session as _load_session_file
-from ..persistence import save_session as _save_session_file
 from ..core import (
     CONSTANTS,
     FUNCTIONS,
@@ -48,6 +45,9 @@ from ..number import (
     coerce_style,
     validate_precision,
 )
+from ..persistence import load_config as _load_config_file
+from ..persistence import load_session as _load_session_file
+from ..persistence import save_session as _save_session_file
 from ..units import convert_units
 
 _STYLE_LABELS = {
@@ -529,7 +529,7 @@ def _build_parser(
     return parser
 
 
-def _english_error(error: ValueError) -> str:
+def _english_error(error: Exception) -> str:
     """Localize known calculator errors; retain unexpected error details."""
     return error.localized("en") if isinstance(error, CalculatorError) else str(error)
 
@@ -809,7 +809,9 @@ def _format_decimal(result: Decimal) -> str:
     return sign + body
 
 
-def _maybe_load_session(session: Any, path: str | None, *, lang: str) -> None:
+def _maybe_load_session(
+    session: Any, path: str | None, *, lang: str, stream: TextIO
+) -> None:
     """Load a session file when present; warn and continue when unreadable."""
     if not path or not os.path.exists(path):
         return
@@ -820,19 +822,17 @@ def _maybe_load_session(session: Any, path: str | None, *, lang: str) -> None:
             "Warning: could not load session file"
             if lang == "en"
             else "Uyarı: oturum dosyası yüklenemedi",
-            file=sys.stderr,
+            file=stream,
         )
-        print(_english_error(error) if lang == "en" else str(error), file=sys.stderr)
+        print(_english_error(error) if lang == "en" else str(error), file=stream)
 
 
 def _maybe_save_session(session: Any, path: str | None) -> None:
     """Persist the session back to its file, best-effort."""
     if not path:
         return
-    try:
+    with contextlib.suppress(Exception):  # never crash on exit due to storage
         _save_session_file(session, path)
-    except Exception:  # noqa: BLE001 - never crash on exit because of storage
-        pass
 
 
 def _is_integral_result(result: Any) -> bool:
@@ -953,9 +953,9 @@ def _preview_result(
     except ValueError:
         # Incomplete and invalid prefixes are normal while the user is typing.
         return None
-    # Display functions and solved equations return text, which has no
-    # numeric preview representation.
-    if isinstance(result, str):
+    # Display functions and solved equations return text, and "?" queries
+    # return a report dict; neither has a numeric preview representation.
+    if isinstance(result, (str, dict)):
         return None
     return result
 
@@ -1176,9 +1176,7 @@ def _main(
         try:
             _config = _load_config_file(args.config)
         except CalculatorError as error:
-            parser.error(
-                _english_error(error) if lang == "en" else str(error)
-            )
+            parser.error(_english_error(error) if lang == "en" else str(error))
     if _config is not None:
         if args.precision is None and _config.precision is not None:
             precision = _config.precision
@@ -1193,14 +1191,15 @@ def _main(
             args.bases = True
         if args.bit_width is None:
             args.bit_width = _config.bit_width
-        if args.number_style is None and _config.style:
-            if "CALCULATOR_NUMBER_STYLE" not in os.environ:
-                try:
-                    number_style = coerce_style(_config.style)
-                except CalculatorError as error:
-                    parser.error(
-                        _english_error(error) if lang == "en" else str(error)
-                    )
+        if (
+            args.number_style is None
+            and _config.style
+            and "CALCULATOR_NUMBER_STYLE" not in os.environ
+        ):
+            try:
+                number_style = coerce_style(_config.style)
+            except CalculatorError as error:
+                parser.error(_english_error(error) if lang == "en" else str(error))
         _any_mode = any(
             (
                 args.cas,
@@ -1272,7 +1271,10 @@ def _main(
             unit_prefixes=args.unit_prefixes,
         )
         _maybe_load_session(
-            single_session, getattr(args, "session_file", None), lang=lang
+            single_session,
+            getattr(args, "session_file", None),
+            lang=lang,
+            stream=stderr,
         )
         symbolic_assignment: str | None = None
         try:
@@ -1283,7 +1285,10 @@ def _main(
                     number_style, unit_prefixes=args.unit_prefixes
                 )
                 _maybe_load_session(
-                    cas_session, getattr(args, "session_file", None), lang=lang
+                    cas_session,
+                    getattr(args, "session_file", None),
+                    lang=lang,
+                    stream=stderr,
                 )
                 result = cas_session.evaluate(
                     args.expression,
@@ -1413,15 +1418,11 @@ def _main(
         elif single_session.last_assignment is not None:
             print(f"{single_session.last_assignment} = {_format_result(result)}")
         elif args.bases and _is_integral_result(result):
-            print(
-                f"{label}: {format_integer_bases(result, bit_width=args.bit_width)}"
-            )
+            print(f"{label}: {format_integer_bases(result, bit_width=args.bit_width)}")
         else:
             print(f"{label}: {_format_result(result)}")
         _active_session = cas_session if args.cas else single_session
-        _maybe_save_session(
-            _active_session, getattr(args, "session_file", None)
-        )
+        _maybe_save_session(_active_session, getattr(args, "session_file", None))
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -1544,7 +1545,9 @@ def _main(
             angle_unit=angle_unit,
             unit_prefixes=args.unit_prefixes,
         )
-    _maybe_load_session(session, getattr(args, "session_file", None), lang=lang)
+    _maybe_load_session(
+        session, getattr(args, "session_file", None), lang=lang, stream=stderr
+    )
     preview_reader = None
     if (
         not args.json

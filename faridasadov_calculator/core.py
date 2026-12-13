@@ -86,20 +86,18 @@ from .evaluator import (
 from .evaluator import (
     _parse_expression as _parse_expression,
 )
+from .evaluator import describe_number as describe_number
 from .evaluator import (
     eval_rpn as eval_rpn,
 )
-from .evaluator import (
-    evaluate_display as evaluate_display,
-    format_integer_bases as format_integer_bases,
-    describe_number as describe_number,
-)
+from .evaluator import evaluate_display as evaluate_display
 from .evaluator import (
     evaluate_expression as evaluate_expression,
 )
 from .evaluator import (
     evaluate_for_display as evaluate_for_display,
 )
+from .evaluator import format_integer_bases as format_integer_bases
 from .evaluator import (
     to_rpn as to_rpn,
 )

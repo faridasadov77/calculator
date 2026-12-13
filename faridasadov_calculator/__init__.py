@@ -25,11 +25,11 @@ from .core import (
     CalculatorSession,
     Token,
     TokenType,
+    describe_number,
     eval_rpn,
     evaluate_display,
     evaluate_expression,
     evaluate_for_display,
-    describe_number,
     format_integer_bases,
     to_rpn,
     tokenize,
@@ -72,6 +72,7 @@ from .health import (
     estimate_bmr,
     estimate_calorie_needs,
 )
+from .number import MAX_DECIMAL_PRECISION, NumberStyle, parse_number
 from .persistence import (
     CalculatorConfig,
     default_config_path,
@@ -80,7 +81,6 @@ from .persistence import (
     save_config,
     save_session,
 )
-from .number import MAX_DECIMAL_PRECISION, NumberStyle, parse_number
 from .symbolic import simplify_polynomial
 from .times import TimeDurationResult, time_duration
 from .units import convert_units

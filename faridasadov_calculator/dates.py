@@ -108,6 +108,7 @@ def add_date_interval(
     except OverflowError as error:
         raise CalculatorError("overflow") from error
 
+
 # ---------------------------------------------------------------------------
 # Safe natural-language date/duration parsing (no eval, dictionary based).
 # ---------------------------------------------------------------------------
@@ -216,15 +217,11 @@ _DURATION_UNITS = {
     "milisaniye": "milliseconds",
 }
 
-_DURATION_PART_RE = re.compile(
-    r"(\d+(?:\.\d+)?)\s*([a-zçğıöşü]+)", re.IGNORECASE
-)
+_DURATION_PART_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([a-zçğıöşü]+)", re.IGNORECASE)
 _NUMERIC_DATE_RE = re.compile(
     r"^\s*(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:[ T]+(.+))?$"
 )
-_ISO_DATE_RE = re.compile(
-    r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(.+))?$"
-)
+_ISO_DATE_RE = re.compile(r"^\s*(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(.+))?$")
 
 
 def _fold(text: str) -> str:
@@ -233,7 +230,9 @@ def _fold(text: str) -> str:
 
 
 def _invalid_date() -> CalculatorError:
-    return CalculatorError("calculator_input", parameter="date", expected="a date, datetime, or duration")
+    return CalculatorError(
+        "calculator_input", parameter="date", expected="a date, datetime, or duration"
+    )
 
 
 def parse_duration_text(text: str) -> timedelta:
@@ -245,9 +244,7 @@ def parse_duration_text(text: str) -> timedelta:
     ``add_date_interval`` or relative dates like ``"next month"`` instead.
     """
     if not isinstance(text, str):
-        raise CalculatorError(
-            "calculator_input", parameter="duration", expected="text"
-        )
+        raise CalculatorError("calculator_input", parameter="duration", expected="text")
     folded = _fold(text)
     if not folded:
         raise _invalid_date()
@@ -278,6 +275,7 @@ def _parse_time_part(text: str) -> tuple[int, int, int]:
         hour_text, minute_text, second_text = dotted.groups()
         marker = None
     else:
+        assert match is not None
         hour_text, minute_text, second_text, marker = match.groups()
     hour = int(hour_text)
     minute = int(minute_text) if minute_text else 0
@@ -291,9 +289,7 @@ def _parse_time_part(text: str) -> tuple[int, int, int]:
     return hour, minute, second
 
 
-def _make_datetime(
-    year: int, month: int, day: int, time_text: str | None
-) -> datetime:
+def _make_datetime(year: int, month: int, day: int, time_text: str | None) -> datetime:
     hour = minute = second = 0
     microsecond = 0
     if time_text and time_text.strip():
@@ -323,7 +319,7 @@ def _apply_tz(value: datetime, suffix: str) -> datetime:
     sign = 1 if suffix[0] == "+" else -1
     digits = suffix[1:].replace(":", "")
     hours = int(digits[:2])
-    minutes = int(digits[2:4]) if len(digits) > 2 else 0
+    minutes = int(digits[2:4])
     offset = sign * timedelta(hours=hours, minutes=minutes)
     return value.replace(tzinfo=timezone(offset))
 
@@ -381,7 +377,7 @@ def _relative_datetime(folded: str, now: datetime) -> datetime | None:
             continue
         body = node.group(1).strip()
         if body in {"a", "an", "bir"}:
-            body = "1 day" if sign > 0 else "1 day"
+            body = "1 day"
         try:
             delta = parse_duration_text(body)
         except CalculatorError:
@@ -429,17 +425,7 @@ def parse_datetime_text(text: str, *, now: datetime | None = None) -> datetime:
     iso_match = _ISO_DATE_RE.match(text.strip())
     if iso_match is not None:
         year_text, month_text, day_text, time_text = iso_match.groups()
-        return _make_datetime(
-            int(year_text), int(month_text), int(day_text), time_text
-        )
-
-    # Full ISO datetimes with seconds/fractional parts via fromisoformat.
-    try:
-        parsed = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        parsed = None
-    if parsed is not None:
-        return parsed
+        return _make_datetime(int(year_text), int(month_text), int(day_text), time_text)
 
     numeric_match = _NUMERIC_DATE_RE.match(text.strip())
     if numeric_match is not None:
@@ -459,6 +445,4 @@ def parse_datetime_text(text: str, *, now: datetime | None = None) -> datetime:
         hour, minute, second = _parse_time_part(folded)
     except CalculatorError:
         raise _invalid_date() from None
-    return reference.replace(
-        hour=hour, minute=minute, second=second, microsecond=0
-    )
+    return reference.replace(hour=hour, minute=minute, second=second, microsecond=0)

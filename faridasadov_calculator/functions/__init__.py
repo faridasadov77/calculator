@@ -842,17 +842,12 @@ def _chop(
     Values whose magnitude is below ``epsilon`` (default 1e-10) become
     zero; everything else passes through unchanged.
     """
-    threshold: float | Decimal = (
-        Decimal("1e-10") if epsilon is None else epsilon
-    )
+    threshold: float | Decimal = Decimal("1e-10") if epsilon is None else epsilon
     if isinstance(a, Decimal):
         if not isinstance(threshold, Decimal):
             threshold = Decimal(str(threshold))
         return Decimal("0") if abs(a) < threshold else a
-    if not isinstance(threshold, Decimal):
-        limit = float(threshold)
-    else:
-        limit = float(threshold)
+    limit = float(threshold)
     return 0.0 if abs(a) < limit else a
 
 
@@ -1072,8 +1067,8 @@ def _bin2int(value: float | Decimal) -> float | Decimal:
     digits = str(n)
     if any(character not in "01" for character in digits):
         raise CalculatorError("domain")
-    result = int(digits, 2) if digits else 0
-    if isinstance(value, Decimal) or result > 2**53:
+    result = int(digits, 2)
+    if isinstance(value, Decimal):
         with localcontext(_decimal_context()):
             return +_decimal_from_int(result)
     return float(result)

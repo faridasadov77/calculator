@@ -102,8 +102,33 @@ def _identifier_end(source: str, start: int) -> int:
 # Greek letter names calcpy treats as automatic symbols (its list spells
 # lambda as "lamda"; both spellings are accepted here).
 _GREEK_SYMBOL_BASES = frozenset(
-    "alpha beta gamma delta epsilon zeta eta theta iota kappa lamda lambda "
-    "mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega".split()
+    [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "iota",
+        "kappa",
+        "lamda",
+        "lambda",
+        "mu",
+        "nu",
+        "xi",
+        "omicron",
+        "pi",
+        "rho",
+        "sigma",
+        "tau",
+        "upsilon",
+        "phi",
+        "chi",
+        "psi",
+        "omega",
+    ]
 )
 
 
@@ -471,9 +496,7 @@ def tokenize(
             elif names is not None or allow_unknown_names:
                 raise CalculatorError("unknown_name", name=candidate, position=i)
             else:
-                raise CalculatorError(
-                    "invalid_character", character=ch, position=i
-                )
+                raise CalculatorError("invalid_character", character=ch, position=i)
             i = j
         elif ch.isalpha():
             # Functions and constants. Include U+0307 (combining dot above) so
@@ -757,11 +780,7 @@ def _is_unit_constant(token: Token) -> bool:
     if token.type != TokenType.CONSTANT:
         return False
     name = str(token.value)
-    return (
-        name in SIZE_ABBREVIATIONS
-        or name in ENGINEERING_PREFIXES
-        or name == "deg"
-    )
+    return name in SIZE_ABBREVIATIONS or name in ENGINEERING_PREFIXES or name == "deg"
 
 
 def insert_implicit_multiplication(tokens: list[Token]) -> list[Token]:

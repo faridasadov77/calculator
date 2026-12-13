@@ -668,13 +668,16 @@ def describe_number(value: float | Decimal | str) -> dict[str, Any]:
         report["type"] = "float"
         integral = float(value).is_integer()
         report["is_integer"] = integral
-        report["is_finite"] = value == value and value not in (float("inf"), float("-inf"))
+        report["is_finite"] = value == value and value not in (
+            float("inf"),
+            float("-inf"),
+        )
         if not report["is_finite"]:
             return report
         if integral:
             report.setdefault("bit_length", abs(int(value)).bit_length())
     if integral:
-        integer = int(value)  # type: ignore[arg-type]
+        integer = int(value)
         report["sign"] = (integer > 0) - (integer < 0)
         report["bit_length"] = abs(integer).bit_length()
         report["hex"] = format(abs(integer), "x")
@@ -888,7 +891,7 @@ class CalculatorSession:
         *,
         raw: bool = False,
         max_operations: int | None = None,
-    ) -> float | Decimal | str:
+    ) -> float | Decimal | str | dict[str, Any]:
         """Evaluate an expression or ``name = expression`` in this session.
 
         By default the CLI exact-root display convention is used. Set ``raw``
@@ -906,9 +909,7 @@ class CalculatorSession:
             raise CalculatorError(
                 "invalid_character", character="?", position=query_position
             )
-        stripped = (
-            expression.rstrip()[:-1] if query_position >= 0 else expression
-        )
+        stripped = expression.rstrip()[:-1] if query_position >= 0 else expression
         try:
             return self._evaluate_inner(
                 stripped,
@@ -930,7 +931,7 @@ class CalculatorSession:
         raw: bool,
         max_operations: int | None,
         query: bool,
-    ) -> float | Decimal | str:
+    ) -> float | Decimal | str | dict[str, Any]:
         """Evaluate one (already query-stripped) session statement."""
         _check_length(expression)
         _validate_operation_limit(max_operations)
@@ -995,18 +996,14 @@ class CalculatorSession:
             return evaluator(
                 expression,
                 self.style,
-                names=names or None,
+                names=names or None,  # type: ignore[arg-type]
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,
                 unit_prefixes=self._unit_prefixes,
             )
         name = _normalize_word(target)
-        if (
-            name in CONSTANTS
-            or name in FUNCTIONS
-            or name in {"ans", "who", "who_ls"}
-        ):
+        if name in CONSTANTS or name in FUNCTIONS or name in {"ans", "who", "who_ls"}:
             target_start = expression.find(target)
             raise CalculatorError("reserved_name", name=name, position=target_start)
         right_start = equals + 1
@@ -1017,7 +1014,7 @@ class CalculatorSession:
             result = evaluator(
                 right,
                 self.style,
-                names=names or None,
+                names=names or None,  # type: ignore[arg-type]
                 precision=self.precision,
                 angle_unit=self.angle_unit,
                 max_operations=max_operations,

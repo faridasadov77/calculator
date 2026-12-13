@@ -9,6 +9,7 @@ strictly local and eval-free.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -132,18 +133,13 @@ def encode_symbolic_value(value: Any) -> Any:
         return {"float": [str(value), int(getattr(value, "_prec", 53))]}
     if isinstance(value, sympy.Symbol):
         assumptions = {
-            key: atom
-            for key, atom in value.assumptions0.items()
-            if atom is not None
+            key: atom for key, atom in value.assumptions0.items() if atom is not None
         }
         return {"symbol": [value.name, assumptions]}
     if isinstance(value, sympy.MatrixBase):
         return {
             "matrix": [
-                [
-                    encode_symbolic_value(value[row, col])
-                    for col in range(value.cols)
-                ]
+                [encode_symbolic_value(value[row, col]) for col in range(value.cols)]
                 for row in range(value.rows)
             ]
         }
@@ -157,9 +153,7 @@ def encode_symbolic_value(value: Any) -> Any:
     if isinstance(value, sympy.MatrixSymbol):
         return {"matrix_symbol": [value.name, int(value.rows), int(value.cols)]}
     if isinstance(value, sympy.Set):
-        return {
-            "set": [encode_symbolic_value(item) for item in value.args]
-        }
+        return {"set": [encode_symbolic_value(item) for item in value.args]}
     type_name = type(value).__name__
     if type_name in {"Add", "Mul", "Pow"}:
         return {
@@ -205,7 +199,7 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
         return getattr(sympy, name)(*args)
     if len(data) != 1:
         raise _unsupported()
-    (tag, payload), = data.items()
+    ((tag, payload),) = data.items()
     if tag == "bool":
         return bool(payload)
     if tag == "int":
@@ -259,9 +253,15 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
         name, rows, cols = payload
         return _sympy().MatrixSymbol(str(name), int(rows), int(cols))
     if tag == "permutation":
-        from sympy.combinatorics import Permutation
-
-        return Permutation.from_cyclic_form([list(c) for c in payload])
+        permutation_type = importlib.import_module("sympy.combinatorics").Permutation
+        try:
+            result = None
+            for cycle in payload:
+                piece = permutation_type(*[int(value) for value in cycle])
+                result = piece if result is None else result * piece
+        except (TypeError, ValueError):
+            raise _unsupported() from None
+        return result if result is not None else permutation_type(0)
     if tag == "atom":
         sympy = _sympy()
         atoms = {
@@ -299,8 +299,7 @@ def session_to_data(session: Any) -> dict[str, Any]:
             "style": session.style.value,
             "unit_prefixes": bool(session._unit_prefixes),
             "assumptions": {
-                name: dict(values)
-                for name, values in session.assumptions.items()
+                name: dict(values) for name, values in session.assumptions.items()
             },
             "variables": {
                 name: encode_symbolic_value(value)
@@ -311,9 +310,7 @@ def session_to_data(session: Any) -> dict[str, Any]:
                 if session._ans is not None
                 else None
             ),
-            "history": [
-                encode_symbolic_value(value) for value in session._history
-            ],
+            "history": [encode_symbolic_value(value) for value in session._history],
         }
     return {
         "format": SESSION_FORMAT,
@@ -391,7 +388,7 @@ def load_session_data(session: Any, data: dict[str, Any]) -> None:
 def _decode_numeric_value(data: Any) -> Any:
     if not isinstance(data, dict) or len(data) != 1:
         raise _unsupported()
-    (tag, payload), = data.items()
+    ((tag, payload),) = data.items()
     if tag == "decimal":
         return Decimal(str(payload))
     if tag == "float_num":
@@ -475,33 +472,30 @@ def load_config(path: str | os.PathLike[str] | None = None) -> CalculatorConfig:
         "bases",
     }
     extra = {key: value for key, value in data.items() if key not in known}
-    try:
-        precision = data.get("precision")
-        if precision is not None:
-            precision = validate_precision(precision)
-        bit_width = data.get("bit_width", 32)
-        if isinstance(bit_width, bool) or not isinstance(bit_width, int) or not 1 <= bit_width <= 64:
-            raise CalculatorError(
-                "calculator_input", parameter="bit_width", expected="an integer 1..64"
-            )
-        angle_unit = str(data.get("angle_unit", "radians"))
-        if angle_unit not in {"radians", "degrees"}:
-            raise CalculatorError(
-                "calculator_input",
-                parameter="angle_unit",
-                expected="radians or degrees",
-            )
-        language = data.get("language")
-        if language is not None and language not in {"tr", "en"}:
-            raise CalculatorError(
-                "calculator_input", parameter="language", expected="tr or en"
-            )
-    except CalculatorError:
-        raise
-    except (TypeError, ValueError):
+    precision = data.get("precision")
+    if precision is not None:
+        precision = validate_precision(precision)
+    bit_width = data.get("bit_width", 32)
+    if (
+        isinstance(bit_width, bool)
+        or not isinstance(bit_width, int)
+        or not 1 <= bit_width <= 64
+    ):
         raise CalculatorError(
-            "calculator_input", parameter="config file", expected="valid values"
-        ) from None
+            "calculator_input", parameter="bit_width", expected="an integer 1..64"
+        )
+    angle_unit = str(data.get("angle_unit", "radians"))
+    if angle_unit not in {"radians", "degrees"}:
+        raise CalculatorError(
+            "calculator_input",
+            parameter="angle_unit",
+            expected="radians or degrees",
+        )
+    language = data.get("language")
+    if language is not None and language not in {"tr", "en"}:
+        raise CalculatorError(
+            "calculator_input", parameter="language", expected="tr or en"
+        )
     return CalculatorConfig(
         style=data.get("style"),
         precision=precision,
@@ -532,7 +526,5 @@ def save_config(
         "bases": config.bases,
         **config.extra,
     }
-    target.write_text(
-        json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     return target

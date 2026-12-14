@@ -343,7 +343,14 @@ def save_session(session: Any, path: str | os.PathLike[str]) -> Path:
 
 
 def load_session_data(session: Any, data: dict[str, Any]) -> None:
-    """Restore session state previously written by :func:`session_to_data`."""
+    """Restore session state previously written by :func:`session_to_data`.
+
+    Loading is failure-atomic: every encoded value is decoded and validated
+    into temporary state first, and the session is only cleared once the
+    whole file has decoded successfully. A corrupt or unsupported file
+    therefore leaves the caller's existing variables, answer, and history
+    untouched.
+    """
     if data.get("format") != SESSION_FORMAT:
         raise CalculatorError(
             "calculator_input", parameter="session file", expected="format 1"
@@ -356,33 +363,35 @@ def load_session_data(session: Any, data: dict[str, Any]) -> None:
             parameter="session file",
             expected=f"a {expected_kind} session",
         )
-    session.reset()
     if symbolic:
-        session.assumptions = {
+        assumptions = {
             str(name): {str(k): bool(v) for k, v in dict(values).items()}
             for name, values in dict(data.get("assumptions") or {}).items()
         }
-        session._variables = {
+        variables = {
             str(name): decode_symbolic_value(value)
             for name, value in dict(data.get("variables") or {}).items()
         }
-        session._ans = (
+        ans = (
             decode_symbolic_value(data["ans"]) if data.get("ans") is not None else None
         )
-        session._history = [
-            decode_symbolic_value(value) for value in data.get("history") or []
-        ]
+        history = [decode_symbolic_value(value) for value in data.get("history") or []]
+        session.reset()
+        session.assumptions = assumptions
+        session._variables = variables
+        session._ans = ans
+        session._history = history
         return
-    session._variables = {
+    variables = {
         str(name): _decode_numeric_value(value)
         for name, value in dict(data.get("variables") or {}).items()
     }
-    session._ans = (
-        _decode_numeric_value(data["ans"]) if data.get("ans") is not None else None
-    )
-    session._history = [
-        _decode_numeric_value(value) for value in data.get("history") or []
-    ]
+    ans = _decode_numeric_value(data["ans"]) if data.get("ans") is not None else None
+    history = [_decode_numeric_value(value) for value in data.get("history") or []]
+    session.reset()
+    session._variables = variables
+    session._ans = ans
+    session._history = history
 
 
 def _decode_numeric_value(data: Any) -> Any:

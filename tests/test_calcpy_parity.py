@@ -307,6 +307,30 @@ def test_bare_question_mark_is_character_error() -> None:
     assert error.value.code == "invalid_character"
 
 
+def test_numeric_query_omits_base_fields_past_presentation_limit() -> None:
+    """A compact Decimal must not be expanded just to render radix strings."""
+    from decimal import Decimal as _Decimal
+
+    session = CalculatorSession()
+    report = session.evaluate("1e999999999?")
+    assert isinstance(report, dict)
+    assert report["type"] == "decimal"
+    assert report["is_integer"] is True
+    assert report["sign"] == 1
+    assert report["value"] == _Decimal("1e999999999")
+    for field in ("bit_length", "hex", "octal", "binary", "factorint"):
+        assert field not in report
+    negative = session.evaluate("-1e999999999?")
+    assert isinstance(negative, dict)
+    assert negative["sign"] == -1
+    assert "hex" not in negative
+    # Values within the limit keep the full report.
+    within = session.evaluate("1e1000?")
+    assert isinstance(within, dict)
+    assert within["bit_length"] == 3322
+    assert within["hex"] and within["octal"] and within["binary"]
+
+
 def test_describe_number_float() -> None:
     report = describe_number(3.5)
     assert report["is_integer"] is False
@@ -324,6 +348,27 @@ def test_format_integer_bases() -> None:
     assert format_integer_bases(300, bit_width=8).endswith("≠")
     with pytest.raises(CalculatorError):
         format_integer_bases(1.5)
+
+
+def test_format_integer_bases_presentation_limit() -> None:
+    """Oversized values fail before any int() expansion or radix string."""
+    from decimal import Decimal as _Decimal
+
+    from faridasadov_calculator.evaluator import _MAX_PRESENTATION_BITS
+
+    with pytest.raises(CalculatorError) as error:
+        format_integer_bases(_Decimal("1e999999999"))
+    assert error.value.code == "display_limit"
+    assert error.value.details["limit"] == _MAX_PRESENTATION_BITS
+    with pytest.raises(CalculatorError) as error:
+        format_integer_bases(_Decimal("-9.99e999999999"))
+    assert error.value.code == "display_limit"
+    # Direct int inputs are bounded too, while the boundary still renders.
+    with pytest.raises(CalculatorError) as error:
+        format_integer_bases(1 << (_MAX_PRESENTATION_BITS + 1))
+    assert error.value.code == "display_limit"
+    rendered = format_integer_bases(1 << (_MAX_PRESENTATION_BITS - 1))
+    assert rendered.startswith(str(1 << (_MAX_PRESENTATION_BITS - 1)) + " = 0x")
 
 
 # ---------------------------------------------------------------------------
@@ -759,6 +804,47 @@ def test_session_file_error_paths(tmp_path: Path) -> None:
         load_session_data(numeric, {"format": 1, "kind": "symbolic"})
 
 
+def test_failed_numeric_load_leaves_session_unchanged(tmp_path: Path) -> None:
+    """A corrupt tagged value must not wipe the session before it raises."""
+    from faridasadov_calculator.persistence import load_session_data, session_to_data
+
+    session = CalculatorSession(bit_width=8)
+    session.evaluate("x = 200")  # also sets bit_overflow for width 8
+    data = session_to_data(session)
+    data["variables"]["y"] = {"unsupported": 1}
+    with pytest.raises(CalculatorError):
+        load_session_data(session, data)
+    assert dict(session.variables) == {"x": 200.0}
+    assert session.ans == 200.0
+    assert session.history == (200.0,)
+    assert session.last_assignment == "x"
+    assert session.bit_overflow is True
+    # The file-based loader gets the same failure-atomic guarantee.
+    path = tmp_path / "corrupt_values.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(CalculatorError):
+        load_session(session, path)
+    assert dict(session.variables) == {"x": 200.0}
+    assert session.history == (200.0,)
+
+
+def test_failed_symbolic_load_leaves_session_unchanged() -> None:
+    """Symbolic decoding is staged the same way before any state is cleared."""
+    from faridasadov_calculator.persistence import load_session_data, session_to_data
+
+    session = SymbolicSession(assumptions={"n": {"positive": True}})
+    session.evaluate("y = x + 1")
+    data = session_to_data(session)
+    data["assumptions"]["m"] = {"integer": True}
+    data["history"].append({"unsupported": 1})
+    with pytest.raises(CalculatorError):
+        load_session_data(session, data)
+    assert dict(session.variables) == {"y": sympy.Add(sympy.Symbol("x"), 1)}
+    assert session.assumptions == {"n": {"positive": True}}
+    assert session.ans is not None
+    assert session.last_assignment == "y"
+
+
 def test_fresh_sessions_round_trip(tmp_path: Path) -> None:
     numeric_path = tmp_path / "fresh_numeric.json"
     numeric = CalculatorSession()
@@ -978,6 +1064,25 @@ def test_cli_numeric_query_and_bases_flags() -> None:
     assert code == 0 and "factorint:" in out
     code, out, _err = _run_cli_capture(["--bases", "--bit-width", "8", "-e", "123"])
     assert code == 0 and "123 = 0x7b = 0b01111011" in out
+
+
+def test_cli_presentation_limit_for_query_and_bases() -> None:
+    """The CLI must bound both ``?`` reports and ``--bases`` rendering."""
+    from faridasadov_calculator.evaluator import _MAX_PRESENTATION_BITS
+
+    code, out, _err = _run_cli_capture(["--language", "en", "-e", "1e999999999?"])
+    assert code == 0
+    assert "sign: 1" in out
+    for field in ("bit_length:", "hex:", "octal:", "binary:"):
+        assert field not in out
+    code, _out, err = _run_cli_capture(
+        ["--language", "en", "--bases", "-e", "1e999999999"]
+    )
+    assert code == 1
+    assert (
+        f"Number rendering limit exceeded (maximum {_MAX_PRESENTATION_BITS} bits)"
+        in err
+    )
 
 
 def test_history_name_assignment_rejected() -> None:

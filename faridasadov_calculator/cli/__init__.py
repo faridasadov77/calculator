@@ -1422,7 +1422,16 @@ def _main(
         elif single_session.last_assignment is not None:
             print(f"{single_session.last_assignment} = {_format_result(result)}")
         elif args.bases and _is_integral_result(result):
-            print(f"{label}: {format_integer_bases(result, bit_width=args.bit_width)}")
+            try:
+                rendered_bases = format_integer_bases(result, bit_width=args.bit_width)
+            except ValueError as error:
+                # Rendering can fail on an oversized result (display_limit).
+                # JSON mode never reaches this branch: it prints the raw
+                # result above instead of the base renderings, so the
+                # diagnostic always goes to stderr.
+                _print_diagnostic(error, lang, stderr, expr=args.expression)
+                sys.exit(1)
+            print(f"{label}: {rendered_bases}")
         else:
             print(f"{label}: {_format_result(result)}")
         _active_session = cas_session if args.cas else single_session

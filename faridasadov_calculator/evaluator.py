@@ -645,13 +645,44 @@ def evaluate_for_display(
     )
 
 
+_MAX_PRESENTATION_BITS = 4096
+"""Largest integer whose radix renderings are built for display.
+
+``describe_number`` and ``format_integer_bases`` turn integral values into
+Python ints and materialise decimal/hex/octal/binary strings. The parser
+accepts compact Decimals such as ``1e999999999``; expanding those would
+request multi-gigabyte strings and can exhaust the process, so presentation
+is bounded instead: the report omits the size-dependent fields and the base
+formatter raises ``display_limit``. The bound also stays under CPython's
+own 4300-digit ``str(int)`` guard, so an accepted value never trips that
+raw ``ValueError`` while rendering its decimal part.
+"""
+
+
+def _presentation_bit_bound(value: Decimal) -> int:
+    """Cheap upper bound on ``abs(int(value)).bit_length()`` for a Decimal.
+
+    For a finite nonzero Decimal, ``value.adjusted()`` is
+    ``floor(log10(abs(value)))``, so ``abs(value) < 10 ** (adjusted + 1)``
+    and the bit length is strictly below ``(adjusted + 1) * log2(10)``.
+    ``3.322`` over-estimates ``log2(10)`` and the division rounds up, so
+    the bound is never smaller than the true bit length. Crucially the
+    calculation uses no Python int: checking this bound *before* ``int()``
+    is what keeps compact Decimals cheap.
+    """
+    return ((value.adjusted() + 1) * 3322 + 999) // 1000 + 1
+
+
 def describe_number(value: float | Decimal | str) -> dict[str, Any]:
     """Descriptive report for a numeric result (the numeric-mode ``?``).
 
     Integers gain sign, bit length, base renderings, and — when SymPy is
     available and the value fits the CAS factor budget — a prime
     factorization. Everything is best-effort: missing optional pieces are
-    simply absent from the report.
+    simply absent from the report. A value whose renderings would exceed
+    the presentation limit keeps only the cheap fields: ``bit_length``,
+    ``hex``, ``octal``, ``binary`` and ``factorint`` are omitted rather
+    than materialised.
     """
     report: dict[str, Any] = {"value": value}
     if isinstance(value, str):
@@ -677,6 +708,14 @@ def describe_number(value: float | Decimal | str) -> dict[str, Any]:
         if integral:
             report.setdefault("bit_length", abs(int(value)).bit_length())
     if integral:
+        if isinstance(value, Decimal) and (
+            _presentation_bit_bound(value) > _MAX_PRESENTATION_BITS
+        ):
+            # A compact Decimal such as 1e999999999 must not be expanded
+            # into a Python int just to build radix strings: report the
+            # sign (cheap to derive) and omit the size-dependent fields.
+            report["sign"] = (value > 0) - (value < 0)
+            return report
         integer = int(value)
         report["sign"] = (integer > 0) - (integer < 0)
         report["bit_length"] = abs(integer).bit_length()
@@ -702,19 +741,30 @@ def format_integer_bases(
 
     With ``bit_width`` (1–64) the binary part is zero-padded to that width
     and a trailing ``≠`` marks values outside the signed range, mirroring
-    calcpy's triple display. Non-integral values raise ``integer_expected``.
+    calcpy's triple display. Non-integral values raise ``integer_expected``;
+    integers larger than the presentation limit raise ``display_limit``
+    instead of materialising multi-gigabyte strings.
     """
     if isinstance(value, bool):
         raise CalculatorError("integer_expected")
     if isinstance(value, Decimal):
         if value != value.to_integral_value():
             raise CalculatorError("integer_expected")
+        # Bound the presentation size before int(): a compact Decimal such
+        # as 1e999999999 would otherwise expand into a multi-gigabyte int
+        # and equally large radix strings.
+        if _presentation_bit_bound(value) > _MAX_PRESENTATION_BITS:
+            raise CalculatorError("display_limit", limit=_MAX_PRESENTATION_BITS)
         integer = int(value)
     elif isinstance(value, int):
+        if value.bit_length() > _MAX_PRESENTATION_BITS:
+            raise CalculatorError("display_limit", limit=_MAX_PRESENTATION_BITS)
         integer = value
     elif isinstance(value, float):
         if not float(value).is_integer():
             raise CalculatorError("integer_expected")
+        # Floats are bounded by the binary64 range (~1024 bits), so they
+        # always fit the presentation limit.
         integer = int(value)
     else:
         raise CalculatorError("integer_expected")

@@ -38,6 +38,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Sayı veya sonuç çok büyük (taşma)",
         "Numeric value or result is too large (overflow)",
     ),
+    "display_limit": (
+        "Sayı gösterimi sınırı aşıldı (en fazla {limit} bit)",
+        "Number rendering limit exceeded (maximum {limit} bits)",
+    ),
     "unknown_style": (
         "Bilinmeyen sayı biçimi: '{style}'",
         "Unknown number style: '{style}'",

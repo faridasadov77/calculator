@@ -590,7 +590,9 @@ the n-th result, `who` lists defined names, and `del name` removes one
 report instead of the bare value — in CAS mode the full analysis
 (factorization, periodicity, matrix eigen-data when applicable), in numeric
 mode a compact summary (type, sign, bit length, hex/octal/binary, and
-`factorint` for integers when SymPy is available).
+`factorint` for integers when SymPy is available). Values too large to
+render (beyond 4096 bits) keep only the cheap fields — the size-dependent
+ones are omitted rather than expanded into multi-gigabyte strings.
 
 More calcpy-compatible conveniences are built in, all offline and without
 evaluating Python:
@@ -619,7 +621,8 @@ evaluating Python:
   in both numeric and CAS modes.
 - `--bases` prints integer results as `dec = 0xhex = 0bBinary`;
   `--bit-width N` pads the binary part and marks out-of-range values
-  with `≠`.
+  with `≠`. Results beyond the 4096-bit presentation limit raise a
+  structured `display_limit` error instead of being expanded.
 
 Sessions persist locally as JSON (no pickle): `session.save_to(path)` /
 `session.load_from(path)`, or the CLI `--session-file PATH` flag, which

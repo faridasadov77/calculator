@@ -114,6 +114,7 @@ The most useful detail keys, by code:
 | `calculator_input` | `parameter`, `expected` |
 | `resource_limit` | `limit` (the `max_operations` value) |
 | `expression_too_long` | `limit` (characters) |
+| `display_limit` | `limit` (the bit ceiling for radix rendering) |
 | `precision_range` | `minimum`, `maximum` |
 | `bit_width_range` | `minimum`, `maximum` |
 | `function_arity` | `name`, `expected`, `actual` |

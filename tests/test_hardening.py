@@ -16,6 +16,7 @@ from unittest.mock import patch
 import pytest
 
 import faridasadov_calculator.core as core
+import faridasadov_calculator.functions as functions
 from faridasadov_calculator import (
     CONSTANTS,
     FUNCTIONS,
@@ -303,13 +304,17 @@ class TestTrigGuardsAndDisplayCoherence:
 
     def test_precomputed_raw_result_is_verified_for_trig(self) -> None:
         raw = evaluate_expression("sin(pi) + 2")
-        with patch("faridasadov_calculator.core.eval_rpn", wraps=eval_rpn) as evaluator:
+        with patch(
+            "faridasadov_calculator.evaluator.eval_rpn", wraps=eval_rpn
+        ) as evaluator:
             assert evaluate_display("sin(pi) + 2", NumberStyle.AUTO, raw) == 2.0
         assert evaluator.call_count == 2
 
     def test_display_result_helper_parses_once(self) -> None:
         raw = evaluate_expression("cos(pi/2) + 3")
-        with patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser:
+        with patch(
+            "faridasadov_calculator.evaluator.tokenize", wraps=tokenize
+        ) as parser:
             assert _display_result("cos(pi/2) + 3", raw, NumberStyle.AUTO) == "3"
         parser.assert_called_once()
 
@@ -428,7 +433,7 @@ class TestNewFunctionsAndNames:
     def test_cbrt_python310_fallback(
         self, monkeypatch: pytest.MonkeyPatch, value: float
     ) -> None:
-        monkeypatch.setattr(core, "_MATH_CBRT", None)
+        monkeypatch.setattr(functions, "_MATH_CBRT", None)
         if value == 0.0:
             assert core._cbrt(value) == 0.0
             return

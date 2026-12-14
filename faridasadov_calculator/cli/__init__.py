@@ -1,17 +1,13 @@
 """Command-line interface for the calculator."""
 
 import argparse
-import builtins
 import contextlib
 import errno
 import json
-import math
 import os
 import re
 import sys
-import unicodedata
 from contextvars import ContextVar
-from copy import deepcopy
 from decimal import Decimal
 from functools import partial
 from typing import Any, Callable, Mapping, NoReturn, Sequence, TextIO
@@ -20,9 +16,6 @@ from .._version import __version__
 from ..cas import (
     MAX_CAS_OPERATIONS,
     SymbolicSession,
-    format_symbolic_latex,
-    format_symbolic_result,
-    symbolic_json_result,
     symbolic_operation,
 )
 from ..complex_numbers import evaluate_complex
@@ -48,7 +41,24 @@ from ..number import (
 from ..persistence import load_config as _load_config_file
 from ..persistence import load_session as _load_session_file
 from ..persistence import save_session as _save_session_file
+from ..tokenizer import _normalize_word
 from ..units import convert_units
+from ._shared import _caret_lines as _caret_lines
+from ._shared import _check_expression_encoding as _check_expression_encoding
+from ._shared import _error_text as _error_text
+from ._shared import _escape_controls as _escape_controls
+from ._shared import _format_result as _format_result
+from ._shared import _format_symbolic_cli as _format_symbolic_cli
+from ._shared import _is_integral_result as _is_integral_result
+from ._shared import _json_error as _json_error
+from ._shared import _json_number as _json_number
+from ._shared import _json_success as _json_success
+from ._shared import _json_symbolic_success as _json_symbolic_success
+from ._shared import _print_diagnostic as _print_diagnostic
+from ._shared import _read_bounded_line as _read_bounded_line
+from ._shared import _result_number_type as _result_number_type
+from ._shared import _safe_print as _safe_print
+from ._shared import _text_width as _text_width
 
 _STYLE_LABELS = {
     NumberStyle.AUTO: "nokta veya virgül; belirsiz sayılar reddedilir",
@@ -59,20 +69,9 @@ _STYLE_LABELS = {
 }
 _FUNCTION_LIST = ", ".join(FUNCTIONS)
 _CONSTANT_LIST = ", ".join(CONSTANTS)
-_CARET_WINDOW = 78
 _LIVE_PREVIEW_READER: ContextVar[Callable[[str], str] | None] = ContextVar(
     "calculator_live_preview_reader", default=None
 )
-
-
-def _safe_print(*values: object, **kwargs: Any) -> None:
-    """Translate Windows' EINVAL on a closed output pipe into BrokenPipeError."""
-    try:
-        builtins.print(*values, **kwargs)
-    except OSError as error:
-        if os.name == "nt" and error.errno == errno.EINVAL:
-            raise BrokenPipeError(*error.args) from error
-        raise
 
 
 def _configure_streams() -> None:
@@ -288,7 +287,7 @@ def _build_parser(
     parser.add_argument(
         "--angle-unit",
         choices=tuple(unit.value for unit in AngleUnit),
-        default=AngleUnit.RADIANS.value,
+        default=None,
         metavar="{radians,degrees}",
         help="angle unit for trigonometric functions (default: radians)"
         if english
@@ -534,217 +533,6 @@ def _english_error(error: Exception) -> str:
     return error.localized("en") if isinstance(error, CalculatorError) else str(error)
 
 
-def _error_text(error: ValueError, language: str, *, line: int | None = None) -> str:
-    location = (
-        (f"Line {line}: " if language == "en" else f"Satır {line}: ")
-        if line is not None
-        else ""
-    )
-    label = "Error" if language == "en" else "Hata"
-    message = _english_error(error) if language == "en" else str(error)
-    return f"{location}{label}: {message}"
-
-
-def _char_width(ch: str) -> int:
-    """Approximate the number of terminal cells ``ch`` occupies.
-
-    Combining marks and other zero-width characters (categories ``Mn``,
-    ``Me``, ``Cf``) ride on the preceding cell. East Asian wide and
-    fullwidth characters occupy two cells. Everything else counts as one.
-    """
-    if unicodedata.combining(ch) or unicodedata.category(ch) in {"Mn", "Me", "Cf"}:
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1
-
-
-def _text_width(text: str) -> int:
-    """Display width of already-escaped diagnostic text."""
-    return sum(_char_width(ch) for ch in text)
-
-
-def _escape_controls(text: str) -> str:
-    """Render terminal controls visibly rather than executing them.
-
-    Characters with the Unicode "printable" property are left alone (so
-    accented letters and CJK text stay readable), while controls, line and
-    paragraph separators, bidi formatting characters and unassigned code
-    points are replaced by their ``\\x``/``\\u`` escape.
-    """
-    return "".join(ch if ch.isprintable() else ascii(ch)[1:-1] for ch in text)
-
-
-def _caret_lines(expr: str, error: ValueError) -> list[str]:
-    """Return a two-line single-row excerpt pointing at ``error.position``.
-
-    Multi-line input, errors without a source offset (such as division by
-    zero), and out-of-range offsets produce no excerpt. Long expressions are
-    windowed around the offset so the caret stays on screen. Terminal controls
-    are escaped, and the caret is positioned by terminal cell width, so it
-    stays under the offending character in text that mixes ASCII with
-    double-width (CJK) or combining characters.
-    """
-    position = error.position if isinstance(error, CalculatorError) else None
-    if (
-        position is None
-        or "\n" in expr
-        or "\r" in expr
-        or position < 0
-        or position > len(expr)
-    ):
-        return []
-    if len(expr) <= _CARET_WINDOW:
-        start = 0
-    else:
-        start = max(0, min(position - _CARET_WINDOW // 2, len(expr) - _CARET_WINDOW))
-    end = min(len(expr), start + _CARET_WINDOW)
-    before = "..." if start > 0 else ""
-    after = "..." if end < len(expr) else ""
-    body = _escape_controls(expr[start:end])
-    column = (
-        2 + _text_width(before) + _text_width(_escape_controls(expr[start:position]))
-    )
-    return [f"  {before}{body}{after}", " " * column + "^"]
-
-
-def _print_diagnostic(
-    error: ValueError,
-    language: str,
-    stream: TextIO,
-    *,
-    expr: str | None = None,
-    line: int | None = None,
-) -> None:
-    print(_escape_controls(_error_text(error, language, line=line)), file=stream)
-    if expr is not None:
-        for row in _caret_lines(expr, error):
-            print(row, file=stream)
-
-
-def _decimal_is_number_token(value: Decimal) -> bool:
-    """True when ``value`` survives a round trip as an IEEE-754 number token.
-
-    The documented contract emits Decimal results as bare JSON numbers, but a
-    value such as ``1E+999999999`` overflows binary64: nearly every JSON parser
-    (Python's included) reads it as ``inf`` and may then re-emit the invalid
-    literal ``Infinity``. A value such as ``1E-400`` underflows to ``0`` the
-    same way. In both cases the exact text would be lost, so those extremes are
-    encoded as JSON strings instead and ``number_type`` still says ``decimal``.
-    """
-    if value.is_zero():
-        return True
-    try:
-        as_float = float(value)
-    except (OverflowError, ValueError):
-        return False
-    if not math.isfinite(as_float):
-        return False
-    # A nonzero Decimal that converts to 0.0 underflowed the binary64 range.
-    return as_float != 0.0
-
-
-def _json_number(value: float | Decimal) -> str:
-    """Render a numeric value as a JSON token without rounding Decimals."""
-    if isinstance(value, Decimal):
-        if not _decimal_is_number_token(value):
-            return json.dumps(_format_decimal(value), ensure_ascii=True)
-        return "0" if value.is_zero() else _format_decimal(value)
-    # Use the display formatter so a whole float keeps printing as ``5`` rather
-    # than ``5.0``; both are valid JSON numbers and the shorter form matches the
-    # documented batch output exactly.
-    return _format_result(value)
-
-
-def _result_number_type(result: float | Decimal | str) -> str:
-    """Return the stable ``number_type`` tag for one real result."""
-    if isinstance(result, str):
-        # Numeric-mode display functions (to_hex, to_binary, ...) return text
-        # that no CAS produced, so it must not masquerade as "symbolic".
-        return "string"
-    return "decimal" if isinstance(result, Decimal) else "float"
-
-
-def _json_success(
-    result: float | Decimal | str,
-    *,
-    assignment: str | None = None,
-    line: int | None = None,
-) -> str:
-    """Render one JSON Lines success record without rounding Decimal results.
-
-    String results (display functions such as ``to_hex``) are JSON-encoded as
-    strings with ``number_type: "string"``. This helper is the single source of
-    truth for the success-record shape in single-expression and batch modes.
-    """
-    rendered = (
-        json.dumps(result, ensure_ascii=True)
-        if isinstance(result, str)
-        else _json_number(result)
-    )
-    fields = [
-        '"ok":true',
-        f'"result":{rendered}',
-        f'"number_type":{json.dumps(_result_number_type(result))}',
-    ]
-    if assignment is not None:
-        fields.append(f'"assignment":{json.dumps(assignment, ensure_ascii=True)}')
-    if line is not None:
-        fields.append(f'"line":{line}')
-    return "{" + ",".join(fields) + "}"
-
-
-def _json_symbolic_success(
-    result: Any,
-    *,
-    precision: int | None = None,
-    assignment: str | None = None,
-    line: int | None = None,
-    latex: bool = False,
-) -> str:
-    """Render a JSON Lines symbolic result with exact text and optional metadata."""
-    payload = symbolic_json_result(result, precision=precision or 15)
-    if assignment is not None:
-        payload["assignment"] = assignment
-    if line is not None:
-        payload["line"] = line
-    if latex:
-        payload["latex"] = format_symbolic_latex(result)
-    return json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
-
-
-def _format_symbolic_cli(
-    result: Any, *, precision: int | None = None, latex: bool = False
-) -> str:
-    """Format one symbolic CLI value or its LaTeX representation."""
-    if latex:
-        return format_symbolic_latex(result)
-    if isinstance(result, dict):
-        # "?" analysis reports: one "key: value" per line.
-        return "\n".join(
-            f"{key}: {format_symbolic_result(value, precision=precision or 15)}"
-            for key, value in result.items()
-        )
-    return format_symbolic_result(result, precision=precision or 15)
-
-
-def _json_error(error: ValueError, language: str, *, line: int | None = None) -> str:
-    """Render a structured JSON error record with stable code and source offset."""
-    if isinstance(error, CalculatorError):
-        code = error.code
-        message = error.localized("en") if language == "en" else str(error)
-        position = error.position
-    else:
-        code = "error"
-        message = str(error)
-        position = None
-    details: dict[str, object] = {"code": code, "message": message}
-    if position is not None:
-        details["position"] = position
-    record: dict[str, object] = {"ok": False, "error": details}
-    if line is not None:
-        record["line"] = line
-    return json.dumps(record, ensure_ascii=True, separators=(",", ":"))
-
-
 def _evaluate_for_display(
     expr: str,
     style: NumberStyle,
@@ -776,48 +564,31 @@ def _display_result(
     return _format_result(evaluate_display(expr, style, result))
 
 
-def _format_decimal(result: Decimal) -> str:
-    """Format Decimal with float-repr's fixed/scientific notation thresholds."""
-    if result.is_zero():
-        return "0"
-    parts = result.as_tuple()
-    digits = list(parts.digits)
-    exponent = int(parts.exponent)
-    while len(digits) > 1 and digits[-1] == 0:
-        digits.pop()
-        exponent += 1
-
-    coefficient = "".join(str(digit) for digit in digits)
-    adjusted = len(coefficient) + exponent - 1
-    sign = "-" if parts.sign else ""
-    if adjusted >= 16 or adjusted <= -5:
-        mantissa = coefficient[0]
-        if len(coefficient) > 1:
-            mantissa += "." + coefficient[1:]
-        exponent_text = f"{adjusted:+d}"
-        exponent_sign = exponent_text[0]
-        exponent_digits = exponent_text[1:].zfill(2)
-        return f"{sign}{mantissa}e{exponent_sign}{exponent_digits}"
-
-    point = len(coefficient) + exponent
-    if point <= 0:
-        body = "0." + "0" * -point + coefficient
-    elif point >= len(coefficient):
-        body = coefficient + "0" * (point - len(coefficient))
-    else:
-        body = coefficient[:point] + "." + coefficient[point:]
-    return sign + body
+def _session_path_exists(path: str) -> bool:
+    """Treat inaccessible or dangling paths as existing so they are not clobbered."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return os.path.lexists(path)
+    except (OSError, ValueError):
+        return True
+    return True
 
 
 def _maybe_load_session(
-    session: Any, path: str | None, *, lang: str, stream: TextIO
-) -> None:
-    """Load a session file when present; warn and continue when unreadable."""
-    if not path or not os.path.exists(path):
-        return
+    session: Any,
+    path: str | None,
+    *,
+    lang: str,
+    stream: TextIO,
+    settings_overrides: Mapping[str, Any] | None = None,
+) -> bool:
+    """Load a session file, returning whether it is safe to save back."""
+    if not path or not _session_path_exists(path):
+        return True
     try:
-        _load_session_file(session, path)
-    except Exception as error:  # noqa: BLE001 - a bad file must not brick the CLI
+        _load_session_file(session, path, settings_overrides=settings_overrides)
+    except CalculatorError as error:
         print(
             "Warning: could not load session file"
             if lang == "en"
@@ -825,58 +596,36 @@ def _maybe_load_session(
             file=stream,
         )
         print(_english_error(error) if lang == "en" else str(error), file=stream)
+        return False
+    return True
 
 
-def _maybe_save_session(session: Any, path: str | None) -> None:
-    """Persist the session back to its file, best-effort."""
-    if not path:
+def _maybe_save_session(
+    session: Any, path: str | None, *, safe_to_save: bool = True
+) -> None:
+    """Persist a session unless an existing file failed to load."""
+    if not path or not safe_to_save:
         return
-    with contextlib.suppress(Exception):  # never crash on exit due to storage
+    with contextlib.suppress(CalculatorError, OSError, TypeError, ValueError):
         _save_session_file(session, path)
 
 
-def _is_integral_result(result: Any) -> bool:
-    """True when a numeric (or exact integer) result can use base display."""
-    if isinstance(result, bool):
-        return False
-    if isinstance(result, Decimal):
-        return result == result.to_integral_value()
-    if isinstance(result, int):
-        return True
-    if isinstance(result, float):
-        return float(result).is_integer()
-    return bool(getattr(result, "is_Integer", False))
+def _session_was_loaded(path: str | None, safe_to_save: bool) -> bool:
+    return bool(path and safe_to_save and _session_path_exists(path))
 
 
-def _format_result(result: Any) -> str:
-    """Format a result for display, showing negative zero as zero.
-
-    String results from display functions (``to_hex`` and friends) are already
-    user-facing text, so they are returned verbatim rather than as a Python
-    ``repr`` with surrounding quotes.
-    """
-    if isinstance(result, dict):
-        # "?" reports: one "key: value" per line.
-        return "\n".join(
-            f"{key}: {_format_result(value)}" for key, value in result.items()
-        )
-    if isinstance(result, str):
-        return result
-    if isinstance(result, Decimal):
-        return _format_decimal(result)
-    if result == 0:
-        result = 0.0
-    text = repr(result)
-    return text[:-2] if text.endswith(".0") else text
-
-
-def _check_expression_encoding(expr: str) -> None:
-    """Reject surrogate-escaped command-line or text-stream bytes as UTF-8 errors."""
-    for offset, ch in enumerate(expr):
-        if "\udc80" <= ch <= "\udcff":
-            raise CalculatorError(
-                "invalid_encoding", byte=f"{ord(ch) - 0xDC00:02x}", position=offset
-            )
+def _display_bit_width(
+    session: Any,
+    configured_width: int | None,
+    *,
+    session_loaded: bool,
+    explicitly_set: bool,
+) -> int | None:
+    if explicitly_set and configured_width is not None:
+        return configured_width
+    if session_loaded and isinstance(session, CalculatorSession):
+        return session.bit_width
+    return configured_width
 
 
 def _validate_single_expression(expr: str) -> None:
@@ -884,32 +633,6 @@ def _validate_single_expression(expr: str) -> None:
     if len(expr) > MAX_EXPRESSION_LENGTH:
         raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
     _check_expression_encoding(expr)
-
-
-def _read_bounded_line(source: TextIO) -> str | None:
-    """Read one line without retaining more than the expression limit.
-
-    Drain an oversized line in bounded chunks before reporting it, so the next
-    read starts at the next expression. None denotes end of input.
-    """
-    chunk_size = MAX_EXPRESSION_LENGTH + 2  # Allow a CRLF line ending.
-    line = source.readline(chunk_size)
-    if not line:
-        return None
-    if not line.endswith("\n") and len(line) == chunk_size:
-        while True:
-            chunk = source.readline(chunk_size)
-            if not chunk or chunk.endswith("\n"):
-                break
-        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
-    expr = line.rstrip("\r\n")
-    if len(expr) > MAX_EXPRESSION_LENGTH:
-        raise CalculatorError("expression_too_long", limit=MAX_EXPRESSION_LENGTH)
-    # Text streams opened with ``surrogateescape`` expose undecodable bytes as
-    # lone surrogates (U+DC80..U+DCFF). Report them as an encoding problem
-    # rather than as an "invalid character" the user never typed.
-    _check_expression_encoding(expr)
-    return expr
 
 
 def _read_interactive(prompt: str) -> str:
@@ -934,6 +657,94 @@ def _read_interactive_with_preview(
         _LIVE_PREVIEW_READER.reset(token)
 
 
+_PREVIEW_IDENTIFIER_RE = re.compile(r"(?:[^\W\d]|_)[\w]*")
+
+
+def _preview_references(expression: str) -> set[str]:
+    """Find names used by a preview without materializing the whole session."""
+    return {
+        _normalize_word(match.group())
+        for match in _PREVIEW_IDENTIFIER_RE.finditer(expression)
+    }
+
+
+def _preview_history_names(session: Any, references: set[str]) -> dict[str, Any]:
+    """Resolve only explicitly referenced history slots from a live session."""
+    names: dict[str, Any] = {}
+    history = session._history
+    if "_" in references and history:
+        names["_"] = history[-1]
+    for name in references:
+        if not name.startswith("_") or name == "_":
+            continue
+        index_text = name[1:]
+        if index_text.isascii() and index_text.isdigit() and len(index_text) <= 8:
+            index = int(index_text)
+            if 1 <= index <= len(history):
+                names[name] = history[index - 1]
+    return names
+
+
+class _NumericPreviewSession(CalculatorSession):
+    """Shallow, name-limited session snapshot used by live numeric previews."""
+
+    def __init__(self, source: CalculatorSession, expression: str) -> None:
+        super().__init__(
+            source.style,
+            precision=source.precision,
+            angle_unit=source.angle_unit,
+            bit_width=source.bit_width,
+            unit_prefixes=source._unit_prefixes,
+        )
+        references = _preview_references(expression)
+        self._variables = {
+            name: source._variables[name]
+            for name in references
+            if name in source._variables
+        }
+        self._ans = source._ans if "ans" in references else None
+        self._preview_source = source
+        self._preview_references = references
+
+    def _names(self) -> dict[str, float | Decimal | str]:
+        names: dict[str, float | Decimal | str] = dict(self._variables)
+        if self._ans is not None:
+            names["ans"] = self._ans
+        names.update(
+            _preview_history_names(self._preview_source, self._preview_references)
+        )
+        return names
+
+
+class _SymbolicPreviewSession(SymbolicSession):
+    """Shallow, name-limited symbolic snapshot used by the live toolbar."""
+
+    def __init__(self, source: SymbolicSession, expression: str) -> None:
+        super().__init__(
+            source.style,
+            assumptions=source.assumptions,
+            unit_prefixes=source._unit_prefixes,
+        )
+        references = _preview_references(expression)
+        self._variables = {
+            name: source._variables[name]
+            for name in references
+            if name in source._variables
+        }
+        self._ans = source._ans if "ans" in references else None
+        self._preview_source = source
+        self._preview_references = references
+
+    def _scope(self) -> dict[str, Any]:
+        names = self._variables.copy()
+        if self._ans is not None:
+            names["ans"] = self._ans
+        names.update(
+            _preview_history_names(self._preview_source, self._preview_references)
+        )
+        return names
+
+
 def _preview_result(
     expression: str,
     session: CalculatorSession,
@@ -945,7 +756,7 @@ def _preview_result(
     if not expression.strip() or len(expression) > MAX_EXPRESSION_LENGTH:
         return None
 
-    preview_session = deepcopy(session)
+    preview_session = _NumericPreviewSession(session, expression)
     try:
         result = preview_session.evaluate(
             expression, raw=raw, max_operations=max_operations
@@ -1019,7 +830,7 @@ def _create_symbolic_preview_reader(
         expression = prompt_session.default_buffer.text
         if not expression.strip() or expression.rstrip().endswith("?"):
             return FormattedText([])
-        preview_session = deepcopy(session)
+        preview_session = _SymbolicPreviewSession(session, expression)
         try:
             result = preview_session.evaluate(
                 expression,
@@ -1110,6 +921,12 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     return normalized
 
 
+def _option_was_supplied(argv: Sequence[str], option: str) -> bool:
+    """Recognize both ``--option VALUE`` and ``--option=VALUE`` spellings."""
+    prefix = option + "="
+    return any(token == option or token.startswith(prefix) for token in argv)
+
+
 def _main(
     argv: Sequence[str],
     style: NumberStyle | str | None,
@@ -1167,7 +984,7 @@ def _main(
             if lang == "en"
             else "--max-operations sıfır veya pozitif bir tamsayı olmalı"
         )
-    angle_unit = AngleUnit(args.angle_unit)
+    angle_unit = AngleUnit(args.angle_unit or AngleUnit.RADIANS.value)
 
     # Optional JSON configuration file (--config): CLI flags win, then the
     # config file, then built-in/environment defaults.
@@ -1180,10 +997,7 @@ def _main(
     if _config is not None:
         if args.precision is None and _config.precision is not None:
             precision = _config.precision
-        if (
-            args.angle_unit == AngleUnit.RADIANS.value
-            and _config.angle_unit != AngleUnit.RADIANS.value
-        ):
+        if args.angle_unit is None:
             angle_unit = AngleUnit(_config.angle_unit)
         if not args.unit_prefixes and _config.unit_prefixes:
             args.unit_prefixes = True
@@ -1192,7 +1006,8 @@ def _main(
         if args.bit_width is None:
             args.bit_width = _config.bit_width
         if (
-            args.number_style is None
+            style is None
+            and args.number_style is None
             and _config.style
             and "CALCULATOR_NUMBER_STYLE" not in os.environ
         ):
@@ -1218,8 +1033,26 @@ def _main(
         )
         if _config.cas and not _any_mode:
             args.cas = True
-        if _config.language and "--language" not in normalized:
+        if _config.language and not _option_was_supplied(normalized, "--language"):
             lang = args.language = _config.language
+
+    session_setting_overrides: dict[str, Any] = {}
+    if style is not None or args.number_style is not None:
+        session_setting_overrides["style"] = number_style
+    if args.precision is not None:
+        session_setting_overrides["precision"] = precision
+    if args.angle_unit is not None:
+        session_setting_overrides["angle_unit"] = angle_unit
+    if _option_was_supplied(normalized, "--unit-prefixes"):
+        session_setting_overrides["unit_prefixes"] = True
+    if _option_was_supplied(normalized, "--bit-width") and args.bit_width is not None:
+        session_setting_overrides["bit_width"] = args.bit_width
+    if args.bit_width is not None and not 1 <= args.bit_width <= 64:
+        parser.error(
+            "--bit-width must be an integer from 1 through 64"
+            if lang == "en"
+            else "--bit-width 1 ile 64 arasında bir tamsayı olmalı"
+        )
 
     symbolic = any(
         (
@@ -1268,19 +1101,23 @@ def _main(
             number_style,
             precision=precision,
             angle_unit=angle_unit,
+            bit_width=args.bit_width if args.bit_width is not None else 32,
             unit_prefixes=args.unit_prefixes,
         )
+        session_save_safe = True
         if not args.cas:
             # A CAS run loads the file into the symbolic session created
             # below; loading it into the numeric one as well would only warn
             # about the (expected) session-kind mismatch.
-            _maybe_load_session(
+            session_save_safe = _maybe_load_session(
                 single_session,
                 getattr(args, "session_file", None),
                 lang=lang,
                 stream=stderr,
+                settings_overrides=session_setting_overrides,
             )
         symbolic_assignment: str | None = None
+        cas_session_save_safe = True
         try:
             _validate_single_expression(args.expression)
             result: Any
@@ -1288,11 +1125,16 @@ def _main(
                 cas_session = SymbolicSession(
                     number_style, unit_prefixes=args.unit_prefixes
                 )
-                _maybe_load_session(
+                cas_session_save_safe = _maybe_load_session(
                     cas_session,
                     getattr(args, "session_file", None),
                     lang=lang,
                     stream=stderr,
+                    settings_overrides={
+                        key: value
+                        for key, value in session_setting_overrides.items()
+                        if key in {"style", "unit_prefixes"}
+                    },
                 )
                 result = cas_session.evaluate(
                     args.expression,
@@ -1304,9 +1146,9 @@ def _main(
             elif args.complex:
                 result = evaluate_complex(
                     args.expression,
-                    number_style,
+                    single_session.style,
                     max_operations=max_operations,
-                    unit_prefixes=args.unit_prefixes,
+                    unit_prefixes=single_session._unit_prefixes,
                 )
             elif symbolic:
                 if args.simplify:
@@ -1341,24 +1183,26 @@ def _main(
                 result = symbolic_operation(
                     args.expression,
                     operation,
-                    number_style,
+                    single_session.style,
                     variable=variable,
                     point=point,
                     order=order,
                     max_operations=max_operations,
-                    unit_prefixes=args.unit_prefixes,
+                    unit_prefixes=single_session._unit_prefixes,
                 )
             elif args.convert is not None:
                 value = _evaluate_for_display(
                     args.expression,
-                    number_style,
+                    single_session.style,
                     raw=args.raw,
-                    precision=max(DECIMAL_CONTEXT.prec, precision or 0),
-                    angle_unit=angle_unit,
+                    precision=max(DECIMAL_CONTEXT.prec, single_session.precision or 0),
+                    angle_unit=single_session.angle_unit,
                     max_operations=max_operations,
-                    unit_prefixes=args.unit_prefixes,
+                    unit_prefixes=single_session._unit_prefixes,
                 )
-                result = convert_units(value, *args.convert, precision=precision)
+                result = convert_units(
+                    value, *args.convert, precision=single_session.precision
+                )
             else:
                 result = single_session.evaluate(
                     args.expression, raw=args.raw, max_operations=max_operations
@@ -1423,7 +1267,17 @@ def _main(
             print(f"{single_session.last_assignment} = {_format_result(result)}")
         elif args.bases and _is_integral_result(result):
             try:
-                rendered_bases = format_integer_bases(result, bit_width=args.bit_width)
+                rendered_bases = format_integer_bases(
+                    result,
+                    bit_width=_display_bit_width(
+                        single_session,
+                        args.bit_width,
+                        session_loaded=_session_was_loaded(
+                            getattr(args, "session_file", None), session_save_safe
+                        ),
+                        explicitly_set=_option_was_supplied(normalized, "--bit-width"),
+                    ),
+                )
             except ValueError as error:
                 # Rendering can fail on an oversized result (display_limit).
                 # JSON mode never reaches this branch: it prints the raw
@@ -1435,11 +1289,48 @@ def _main(
         else:
             print(f"{label}: {_format_result(result)}")
         _active_session = cas_session if args.cas else single_session
-        _maybe_save_session(_active_session, getattr(args, "session_file", None))
+        _maybe_save_session(
+            _active_session,
+            getattr(args, "session_file", None),
+            safe_to_save=cas_session_save_safe if args.cas else session_save_safe,
+        )
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
     if args.file is not None:
+        batch_session: CalculatorSession | SymbolicSession
+        batch_overrides = session_setting_overrides
+        if args.cas:
+            batch_session = SymbolicSession(
+                number_style, unit_prefixes=args.unit_prefixes
+            )
+            batch_overrides = {
+                key: value
+                for key, value in session_setting_overrides.items()
+                if key in {"style", "unit_prefixes"}
+            }
+        else:
+            batch_session = CalculatorSession(
+                number_style,
+                precision=precision,
+                angle_unit=angle_unit,
+                bit_width=args.bit_width if args.bit_width is not None else 32,
+                unit_prefixes=args.unit_prefixes,
+            )
+        session_path = getattr(args, "session_file", None)
+        batch_save_safe = _maybe_load_session(
+            batch_session,
+            session_path,
+            lang=lang,
+            stream=stderr,
+            settings_overrides=batch_overrides,
+        )
+        batch_bit_width = _display_bit_width(
+            batch_session,
+            args.bit_width,
+            session_loaded=_session_was_loaded(session_path, batch_save_safe),
+            explicitly_set=_option_was_supplied(normalized, "--bit-width"),
+        )
         try:
             if args.file == "-":
                 succeeded = _run_batch(
@@ -1454,6 +1345,9 @@ def _main(
                     cas=args.cas,
                     latex=args.latex,
                     unit_prefixes=args.unit_prefixes,
+                    session=batch_session,
+                    bases=args.bases,
+                    bit_width=batch_bit_width,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -1470,6 +1364,9 @@ def _main(
                     cas=args.cas,
                     latex=args.latex,
                     unit_prefixes=args.unit_prefixes,
+                    session=batch_session,
+                    bases=args.bases,
+                    bit_width=batch_bit_width,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -1482,9 +1379,47 @@ def _main(
             else:
                 print(_escape_controls(_error_text(input_error, lang)), file=stderr)
             sys.exit(1)
+        _maybe_save_session(batch_session, session_path, safe_to_save=batch_save_safe)
         if not succeeded:
             sys.exit(1)
         return
+
+    session: CalculatorSession | SymbolicSession
+    if args.cas:
+        session = SymbolicSession(number_style, unit_prefixes=args.unit_prefixes)
+        session_overrides = {
+            key: value
+            for key, value in session_setting_overrides.items()
+            if key in {"style", "unit_prefixes"}
+        }
+    else:
+        session = CalculatorSession(
+            number_style,
+            precision=precision,
+            angle_unit=angle_unit,
+            bit_width=args.bit_width if args.bit_width is not None else 32,
+            unit_prefixes=args.unit_prefixes,
+        )
+        session_overrides = session_setting_overrides
+    session_save_safe = _maybe_load_session(
+        session,
+        getattr(args, "session_file", None),
+        lang=lang,
+        stream=stderr,
+        settings_overrides=session_overrides,
+    )
+    number_style = session.style
+    if isinstance(session, CalculatorSession):
+        precision = session.precision
+        angle_unit = session.angle_unit
+    interactive_bit_width = _display_bit_width(
+        session,
+        args.bit_width,
+        session_loaded=_session_was_loaded(
+            getattr(args, "session_file", None), session_save_safe
+        ),
+        explicitly_set=_option_was_supplied(normalized, "--bit-width"),
+    )
 
     if not args.json:
         if args.cas:
@@ -1548,19 +1483,6 @@ def _main(
             raise EOFError
         return line
 
-    session: CalculatorSession | SymbolicSession
-    if args.cas:
-        session = SymbolicSession(number_style, unit_prefixes=args.unit_prefixes)
-    else:
-        session = CalculatorSession(
-            number_style,
-            precision=precision,
-            angle_unit=angle_unit,
-            unit_prefixes=args.unit_prefixes,
-        )
-    _maybe_load_session(
-        session, getattr(args, "session_file", None), lang=lang, stream=stderr
-    )
     preview_reader = None
     if (
         not args.json
@@ -1643,7 +1565,7 @@ def _main(
                 elif getattr(args, "bases", False) and _is_integral_result(result):
                     print(
                         f"{'Result' if lang == 'en' else 'Sonuç'}: "
-                        f"{format_integer_bases(result, bit_width=getattr(args, 'bit_width', None))}"
+                        f"{format_integer_bases(result, bit_width=interactive_bit_width)}"
                     )
                 else:
                     print(
@@ -1662,7 +1584,11 @@ def _main(
         except EOFError:
             break
 
-    _maybe_save_session(session, getattr(args, "session_file", None))
+    _maybe_save_session(
+        session,
+        getattr(args, "session_file", None),
+        safe_to_save=session_save_safe,
+    )
     if not args.json:
         print("Goodbye!" if lang == "en" else "Güle güle!")
 

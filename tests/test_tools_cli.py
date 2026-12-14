@@ -16,6 +16,7 @@ from faridasadov_calculator.tools_cli import (
     _date_argument,
     _dispatch,
     _json_default,
+    _parser,
     _time_argument,
     main,
 )
@@ -110,6 +111,31 @@ def test_tools_cli_structured_errors_are_sent_to_stderr() -> None:
     assert "weight_kg" in record["error"]["message"]
 
 
+def test_tools_cli_help_and_argument_errors_are_captured_without_exiting() -> None:
+    stdout = StringIO()
+    stderr = StringIO()
+    assert main(["--help"], stdout=stdout, stderr=stderr) == 0
+    assert "usage: calculator-tools" in stdout.getvalue()
+    assert stderr.getvalue() == ""
+
+    stdout = StringIO()
+    stderr = StringIO()
+    assert main(["sales-tax", "not-a-number", "5"], stdout=stdout, stderr=stderr) == 2
+    assert stdout.getvalue() == ""
+    assert "usage: calculator-tools sales-tax" in stderr.getvalue()
+    assert "error:" in stderr.getvalue()
+
+
+def test_tools_argument_parser_ignores_empty_and_uncaptured_messages() -> None:
+    stdout = StringIO()
+    stderr = StringIO()
+    parser = _parser(stdout=stdout, stderr=stderr)
+    parser._print_message("")
+    parser._print_message("not routed to either stream", None)
+    assert stdout.getvalue() == ""
+    assert stderr.getvalue() == ""
+
+
 def test_tools_cli_argparse_and_json_helpers() -> None:
     assert _date_argument("2024-02-29") == date(2024, 2, 29)
     assert _time_argument("12:34") == time(12, 34)
@@ -125,6 +151,29 @@ def test_tools_cli_argparse_and_json_helpers() -> None:
         _json_default(object())
     with pytest.raises(AssertionError, match="unhandled calculator tool"):
         _dispatch(argparse.Namespace(command="not-a-command"))
+
+
+def test_package_module_entrypoint_runs_in_process(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stdout = StringIO()
+    stderr = StringIO()
+    monkeypatch.setattr(sys, "argv", ["calculator", "--language", "en", "-e", "2+2"])
+    monkeypatch.setattr(sys, "stdin", StringIO())
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    runpy.run_module("faridasadov_calculator", run_name="__main__")
+
+    assert stdout.getvalue() == "Result: 4\n"
+    assert stderr.getvalue() == ""
+
+
+def test_package_main_module_import_has_no_cli_side_effects() -> None:
+    import importlib
+
+    module = importlib.import_module("faridasadov_calculator.__main__")
+    assert module.main.__module__ == "faridasadov_calculator.cli"
 
 
 def test_tools_cli_module_entrypoint_runs_without_network() -> None:
@@ -178,12 +227,16 @@ def test_tools_cli_main_guard_returns_the_command_status(
     ],
 )
 def test_invalid_decimal_arguments_are_argparse_errors(
-    invalid: str, args: list[str], capsys: pytest.CaptureFixture[str]
+    invalid: str, args: list[str]
 ) -> None:
-    with pytest.raises(SystemExit) as exc:
-        main([invalid if arg == "VALUE" else arg for arg in args])
-    assert exc.value.code == 2
-    captured = capsys.readouterr()
-    assert not captured.out
-    assert "error:" in captured.err
-    assert "Traceback" not in captured.err
+    stdout = StringIO()
+    stderr = StringIO()
+    status = main(
+        [invalid if arg == "VALUE" else arg for arg in args],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 2
+    assert stdout.getvalue() == ""
+    assert "error:" in stderr.getvalue()
+    assert "Traceback" not in stderr.getvalue()

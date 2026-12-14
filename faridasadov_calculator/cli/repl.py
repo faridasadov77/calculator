@@ -4,12 +4,13 @@ import sys
 from typing import TextIO
 
 from ..cas import MAX_CAS_OPERATIONS, SymbolicSession
-from ..core import AngleUnit, CalculatorSession
+from ..core import AngleUnit, CalculatorSession, format_integer_bases
 from ..errors import CalculatorError
 from ..number import NumberStyle
-from . import (
+from ._shared import (
     _format_result,
     _format_symbolic_cli,
+    _is_integral_result,
     _json_error,
     _json_success,
     _json_symbolic_success,
@@ -32,6 +33,9 @@ def _run_batch(
     cas: bool = False,
     latex: bool = False,
     unit_prefixes: bool = False,
+    session: CalculatorSession | SymbolicSession | None = None,
+    bases: bool = False,
+    bit_width: int | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -41,24 +45,25 @@ def _run_batch(
     with its 1-based line number (and a caret when available) while processing
     continues with the next line. Blank lines within the limit are skipped; lines
     keep leading and trailing whitespace so the expression length limit means
-    the same thing as in ``-e`` and the Python API. A fresh session keeps
-    variables and ``ans`` isolated to this batch; failed lines do not update
-    either. JSON mode writes one structured record per evaluated line to stdout.
+    the same thing as in ``-e`` and the Python API. The supplied session keeps
+    variables and ``ans`` across batch lines; failed lines do not update them.
+    JSON mode writes one structured record per evaluated line to stdout.
     Returns ``True`` if every evaluated line succeeded, else ``False``.
     """
     stdout = sys.stdout if stdout is None else stdout
     stderr = sys.stderr if stderr is None else stderr
     had_error = False
-    session: CalculatorSession | SymbolicSession
-    if cas:
-        session = SymbolicSession(number_style, unit_prefixes=unit_prefixes)
-    else:
-        session = CalculatorSession(
-            number_style,
-            precision=precision,
-            angle_unit=angle_unit,
-            unit_prefixes=unit_prefixes,
-        )
+    active_session = session
+    if active_session is None:
+        if cas:
+            active_session = SymbolicSession(number_style, unit_prefixes=unit_prefixes)
+        else:
+            active_session = CalculatorSession(
+                number_style,
+                precision=precision,
+                angle_unit=angle_unit,
+                unit_prefixes=unit_prefixes,
+            )
     line_number = 0
     while True:
         line_number += 1
@@ -76,15 +81,17 @@ def _run_batch(
         if not expr.strip():
             continue
         try:
-            if isinstance(session, SymbolicSession):
-                result = session.evaluate(
+            if isinstance(active_session, SymbolicSession):
+                result = active_session.evaluate(
                     expr,
                     max_operations=MAX_CAS_OPERATIONS
                     if max_operations is None
                     else max_operations,
                 )
             else:
-                result = session.evaluate(expr, raw=raw, max_operations=max_operations)
+                result = active_session.evaluate(
+                    expr, raw=raw, max_operations=max_operations
+                )
         except ValueError as error:
             if json_output:
                 _safe_print(_json_error(error, language, line=line_number), file=stdout)
@@ -92,21 +99,21 @@ def _run_batch(
                 _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
             had_error = True
             continue
-        if isinstance(session, SymbolicSession):
+        if isinstance(active_session, SymbolicSession):
             if json_output:
                 _safe_print(
                     _json_symbolic_success(
                         result,
                         precision=precision,
-                        assignment=session.last_assignment,
+                        assignment=active_session.last_assignment,
                         line=line_number,
                         latex=latex,
                     ),
                     file=stdout,
                 )
-            elif session.last_assignment is not None:
+            elif active_session.last_assignment is not None:
                 _safe_print(
-                    f"{session.last_assignment} = "
+                    f"{active_session.last_assignment} = "
                     f"{_format_symbolic_cli(result, precision=precision, latex=latex)}",
                     file=stdout,
                 )
@@ -119,14 +126,26 @@ def _run_batch(
         elif json_output:
             _safe_print(
                 _json_success(
-                    result, assignment=session.last_assignment, line=line_number
+                    result, assignment=active_session.last_assignment, line=line_number
                 ),
                 file=stdout,
             )
-        elif session.last_assignment is not None:
+        elif active_session.last_assignment is not None:
             _safe_print(
-                f"{session.last_assignment} = {_format_result(result)}", file=stdout
+                f"{active_session.last_assignment} = {_format_result(result)}",
+                file=stdout,
             )
+        elif bases and _is_integral_result(result):
+            try:
+                rendered = format_integer_bases(result, bit_width=bit_width)
+            except ValueError as error:
+                _print_diagnostic(error, language, stderr, expr=expr, line=line_number)
+                had_error = True
+            else:
+                _safe_print(
+                    f"{'Result' if language == 'en' else 'Sonuç'}: {rendered}",
+                    file=stdout,
+                )
         else:
             _safe_print(
                 f"{'Result' if language == 'en' else 'Sonuç'}: {_format_result(result)}",
@@ -148,6 +167,9 @@ def _run_batch_file(
     cas: bool = False,
     latex: bool = False,
     unit_prefixes: bool = False,
+    session: CalculatorSession | SymbolicSession | None = None,
+    bases: bool = False,
+    bit_width: int | None = None,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> bool:
@@ -173,6 +195,9 @@ def _run_batch_file(
             cas=cas,
             latex=latex,
             unit_prefixes=unit_prefixes,
+            session=session,
+            bases=bases,
+            bit_width=bit_width,
             stdout=stdout,
             stderr=stderr,
         )

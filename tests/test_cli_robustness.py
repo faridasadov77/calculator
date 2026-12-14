@@ -430,6 +430,33 @@ def test_batch_file_broken_pipe_is_reraised(
     assert raised.value.code == 1
 
 
+def test_session_path_probe_does_not_clobber_dangling_or_inaccessible_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    import faridasadov_calculator.cli as cli
+
+    absent = tmp_path / "absent.json"
+    assert cli._session_path_exists(str(absent)) is False
+    existing = tmp_path / "existing.json"
+    existing.write_text("{}", encoding="utf-8")
+    assert cli._session_path_exists(str(existing)) is True
+
+    def missing(_path: str) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(os, "stat", missing)
+    monkeypatch.setattr(os.path, "lexists", lambda _path: True)
+    assert cli._session_path_exists("dangling.json") is True
+
+    def inaccessible(_path: str) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(os, "stat", inaccessible)
+    assert cli._session_path_exists("inaccessible.json") is True
+
+
 def test_read_bounded_line_reports_undecodable_bytes_at_their_offset() -> None:
     from faridasadov_calculator.cli import _read_bounded_line
 
@@ -544,11 +571,12 @@ def test_safe_print_translates_only_windows_einval(
     monkeypatch: pytest.MonkeyPatch, error: OSError, expected: type[BaseException]
 ) -> None:
     from faridasadov_calculator import cli
+    from faridasadov_calculator.cli import _shared
 
     def failing_print(*_args: object, **_kwargs: object) -> None:
         raise error
 
-    monkeypatch.setattr(cli, "builtins", SimpleNamespace(print=failing_print))
+    monkeypatch.setattr(_shared, "builtins", SimpleNamespace(print=failing_print))
     monkeypatch.setattr(os, "name", "nt")
     with pytest.raises(expected) as raised:
         cli._safe_print("hello")

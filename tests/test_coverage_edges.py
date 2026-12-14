@@ -1,10 +1,8 @@
 """Focused tests for numerical fallback and defensive paths in the math core."""
 
 import math
-from contextlib import contextmanager
-from decimal import Context, Decimal, Underflow, localcontext
+from decimal import Context, Decimal, Underflow
 from fractions import Fraction
-from typing import Iterator
 from unittest.mock import patch
 
 import pytest
@@ -148,94 +146,57 @@ def test_modulo_large_gap_with_long_dividend_coefficients() -> None:
     assert functions._modulo(nonzero_remainder, divisor) == Decimal(1)
 
 
-@pytest.mark.parametrize("exponent", [15000, 19995])
-def test_modulo_widened_addition_survives_integer_conversion_memory_error(
+@pytest.mark.parametrize("exponent", [15_000, 19_995])
+def test_modulo_does_not_hide_memory_errors_in_exact_result_construction(
     exponent: int,
 ) -> None:
     divisor = Decimal(f"-1e{exponent}")
-    with patch.object(functions, "_int_to_decimal", side_effect=MemoryError):
-        actual = functions._modulo(Decimal(1), divisor)
-
-    assert isinstance(actual, Decimal)
-    assert actual.is_finite()
-    assert actual < 0
-
-
-def test_modulo_widened_addition_caps_work_but_keeps_exact_cancellation() -> None:
-    dividend = Decimal("9" * 49)
-    divisor = Decimal("-1e49")
     with (
-        patch.object(functions, "_MODULO_DIRECT_THRESHOLD", 10),
-        patch.object(functions, "MAX_DECIMAL_PRECISION", 2),
         patch.object(functions, "_int_to_decimal", side_effect=MemoryError),
+        pytest.raises(MemoryError),
     ):
-        actual = functions._modulo(dividend, divisor)
-
-    assert isinstance(actual, Decimal)
-    assert actual == Decimal(-1)
-    assert _fraction_from_decimal(actual) == _fraction_modulo(dividend, divisor)
+        functions._modulo(Decimal(1), divisor)
 
 
-def test_modulo_rejects_inexact_result_beyond_widened_work_cap() -> None:
-    with (
-        patch.object(functions, "MAX_DECIMAL_PRECISION", 2),
-        pytest.raises(CalculatorError) as caught,
-    ):
+def test_modulo_exact_large_values_and_signs() -> None:
+    cases = [
+        (Decimal("1e5000"), Decimal(3)),
+        (Decimal("1.23"), Decimal("-0.4")),
+        (Decimal("-1.23"), Decimal("0.4")),
+        (Decimal("9" * 49), Decimal("-1e49")),
+    ]
+    for dividend, divisor in cases:
+        result = functions._modulo(dividend, divisor)
+        assert isinstance(result, Decimal)
+        assert _fraction_from_decimal(result) == _fraction_modulo(dividend, divisor)
+
+
+def test_modulo_caps_unbounded_exact_integer_work() -> None:
+    with pytest.raises(CalculatorError) as caught:
         functions._modulo(Decimal(1), Decimal("-1e20001"))
     assert caught.value.code == "overflow"
 
 
-def test_modulo_integer_failure_uses_both_quotient_fallback_branches() -> None:
-    dividend = Decimal("1e30")
-    divisor = Decimal(7)
-
-    # Failure before coeff_b is assigned uses the conservative estimate.
-    with patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError):
-        missing_coefficient = functions._modulo(dividend, divisor)
-    assert isinstance(missing_coefficient, Decimal)
-    assert _fraction_from_decimal(missing_coefficient) == 1
-
-    # Failure after coefficient extraction uses its exact digit count.
-    with patch.object(functions, "_int_to_decimal", side_effect=RuntimeError):
-        known_coefficient = functions._modulo(dividend, divisor)
-    assert isinstance(known_coefficient, Decimal)
-    assert _fraction_from_decimal(known_coefficient) == 1
-
-    # For |a| < |b|, the quotient is zero and the dividend is preserved.
-    with patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError):
-        small_quotient = functions._modulo(Decimal("1.25"), Decimal("1e30"))
-    assert small_quotient == Decimal("1.25")
+def test_modulo_caps_large_coefficient_case_before_power_construction() -> None:
+    dividend = Decimal((0, (9,) * 20_002, -20_001))
+    with pytest.raises(CalculatorError) as caught:
+        functions._modulo(dividend, Decimal(1))
+    assert caught.value.code == "overflow"
 
 
-def test_modulo_quotient_fallback_caps_precision() -> None:
-    # The exact integer route is deliberately fault-injected to reach its
-    # bounded fallback; the test checks that the cap remains finite and usable.
-    with patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError):
-        actual = functions._modulo(Decimal("1e5000"), Decimal(3))
-    assert isinstance(actual, Decimal)
-    assert actual.is_finite()
-
-
-def test_modulo_last_resort_runs_if_widened_context_creation_fails() -> None:
-    original_localcontext = localcontext
-    context_entries = 0
-
-    @contextmanager
-    def fail_second_context(context: Context | None = None) -> Iterator[Context]:
-        nonlocal context_entries
-        context_entries += 1
-        if context_entries == 2:
-            raise ArithmeticError("injected widened-context failure")
-        with original_localcontext(context) as active:
-            yield active
-
+def test_modulo_does_not_fall_back_after_exact_conversion_failure() -> None:
     with (
-        patch("faridasadov_calculator.functions.localcontext", fail_second_context),
-        patch.object(functions, "_decimal_to_int_exp", side_effect=RuntimeError),
+        patch.object(
+            functions, "_decimal_to_int_exp", side_effect=RuntimeError("boom")
+        ),
+        pytest.raises(RuntimeError, match="boom"),
     ):
-        actual = functions._modulo(Decimal("1e30"), Decimal(7))
+        functions._modulo(Decimal("1e30"), Decimal(7))
 
-    assert actual == Decimal(1)
+
+def test_modulo_large_exponent_uses_exact_remainder() -> None:
+    # 10**5000 is congruent to one modulo three; no rounded quotient path is used.
+    assert functions._modulo(Decimal("1e5000"), Decimal(3)) == Decimal(1)
 
 
 def test_decimal_trig_series_guards_report_nonconvergence(

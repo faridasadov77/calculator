@@ -230,7 +230,7 @@ def test_eval_rpn_translates_decimal_function_signals() -> None:
     )
     for exception_type, expected_code in cases:
         with patch(
-            "faridasadov_calculator.core._apply_function",
+            "faridasadov_calculator.evaluator._apply_function",
             side_effect=exception_type,
         ):
             assert _error_code(lambda: eval_rpn([1.0, "sin"])) == expected_code

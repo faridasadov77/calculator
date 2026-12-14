@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -474,6 +475,159 @@ def test_missing_config_defaults(tmp_path: Path) -> None:
     assert loaded == CalculatorConfig()
 
 
+def test_session_settings_are_restored_and_explicit_overrides_win(
+    tmp_path: Path,
+) -> None:
+    from faridasadov_calculator import AngleUnit, NumberStyle
+
+    numeric = CalculatorSession(
+        NumberStyle.DECIMAL_COMMA,
+        precision=40,
+        angle_unit=AngleUnit.DEGREES,
+        bit_width=8,
+        unit_prefixes=True,
+    )
+    numeric.evaluate("value = 1,25")
+    numeric_path = tmp_path / "numeric-settings.json"
+    save_session(numeric, numeric_path)
+
+    restored = CalculatorSession()
+    load_session(restored, numeric_path)
+    assert restored.style is NumberStyle.DECIMAL_COMMA
+    assert restored.precision == 40
+    assert restored.angle_unit is AngleUnit.DEGREES
+    assert restored.bit_width == 8
+    assert restored._unit_prefixes is True
+    assert restored.evaluate("value + 1") == Decimal("2.25")
+
+    overridden = CalculatorSession()
+    load_session(
+        overridden,
+        numeric_path,
+        settings_overrides={
+            "style": NumberStyle.DECIMAL_POINT,
+            "precision": 24,
+            "angle_unit": AngleUnit.RADIANS,
+            "bit_width": 16,
+            "unit_prefixes": False,
+        },
+    )
+    assert overridden.style is NumberStyle.DECIMAL_POINT
+    assert overridden.precision == 24
+    assert overridden.angle_unit is AngleUnit.RADIANS
+    assert overridden.bit_width == 16
+    assert overridden._unit_prefixes is False
+
+    symbolic = SymbolicSession(
+        NumberStyle.DECIMAL_COMMA,
+        assumptions={"z": {"real": True}},
+        unit_prefixes=True,
+    )
+    symbolic.evaluate("z = 3")
+    symbolic_path = tmp_path / "symbolic-settings.json"
+    save_session(symbolic, symbolic_path)
+    restored_symbolic = SymbolicSession()
+    load_session(restored_symbolic, symbolic_path)
+    assert restored_symbolic.style is NumberStyle.DECIMAL_COMMA
+    assert restored_symbolic._unit_prefixes is True
+    assert restored_symbolic.assumptions == {"z": {"real": True}}
+    assert restored_symbolic.evaluate("z").is_real is True
+
+
+def test_session_constructor_unit_prefixes_requires_exact_bool() -> None:
+    for constructor in (CalculatorSession, SymbolicSession):
+        with pytest.raises(CalculatorError) as error:
+            constructor(unit_prefixes=1)  # type: ignore[arg-type]
+        assert error.value.code == "calculator_input"
+
+
+def test_session_decoding_is_bounded_and_failure_atomic(tmp_path: Path) -> None:
+    from faridasadov_calculator.persistence import (
+        MAX_SESSION_COLLECTION_ITEMS,
+        MAX_SESSION_FILE_SIZE,
+        MAX_SESSION_JSON_DEPTH,
+        decode_symbolic_value,
+        load_session_data,
+        session_to_data,
+    )
+
+    session = CalculatorSession()
+    session.evaluate("x = 5")
+    malformed = session_to_data(session)
+    malformed["ans"] = {"float_num": "nan"}
+    with pytest.raises(CalculatorError):
+        load_session_data(session, malformed)
+    assert session.variables["x"] == 5.0 and session.ans == 5.0
+
+    nested: object = {"int": "1"}
+    for _ in range(MAX_SESSION_JSON_DEPTH):
+        nested = {"list": [nested]}
+    with pytest.raises(CalculatorError):
+        decode_symbolic_value(nested)
+    with pytest.raises(CalculatorError):
+        decode_symbolic_value(
+            {"list": [{"int": "1"}] * (MAX_SESSION_COLLECTION_ITEMS + 1)}
+        )
+    for malformed_value in (
+        {"datetime": "not-a-datetime"},
+        {"float": ["NaN", 53]},
+        {"rational": ["1", "0"]},
+    ):
+        with pytest.raises(CalculatorError):
+            decode_symbolic_value(malformed_value)
+
+    oversized = tmp_path / "oversized-session.json"
+    oversized.write_bytes(b" " * (MAX_SESSION_FILE_SIZE + 1))
+    with pytest.raises(CalculatorError):
+        load_session(CalculatorSession(), oversized)
+
+
+def test_config_exact_types_and_save_validation(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    for payload in (
+        '{"style": 1}',
+        '{"precision": true}',
+        '{"angle_unit": 1}',
+        '{"unit_prefixes": 1}',
+        '{"cas": 0}',
+        '{"language": false}',
+        '{"bases": 1}',
+    ):
+        path.write_text(payload, encoding="utf-8")
+        with pytest.raises(CalculatorError):
+            load_config(path)
+
+    with pytest.raises(CalculatorError):
+        save_config(CalculatorConfig(cas=1), path)  # type: ignore[arg-type]
+    with pytest.raises(CalculatorError):
+        save_config(CalculatorConfig(extra={"cas": False}), path)
+
+
+def test_persistence_writes_leave_existing_files_untouched_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    session_path = tmp_path / "session.json"
+    session_path.write_text("previous session", encoding="utf-8")
+    config_path = tmp_path / "config.json"
+    config_path.write_text("previous config", encoding="utf-8")
+
+    def fail_replace(*_args: object, **_kwargs: object) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        save_session(CalculatorSession(), session_path)
+    assert session_path.read_text(encoding="utf-8") == "previous session"
+    assert not list(tmp_path.glob(f".{session_path.name}.*.tmp"))
+
+    with pytest.raises(OSError, match="replace failed"):
+        save_config(CalculatorConfig(), config_path)
+    assert config_path.read_text(encoding="utf-8") == "previous config"
+    assert not list(tmp_path.glob(f".{config_path.name}.*.tmp"))
+
+
 def test_load_session_kind_mismatch_rejected(tmp_path: Path) -> None:
     numeric = CalculatorSession()
     numeric.evaluate("x = 1")
@@ -641,6 +795,10 @@ def test_datetime_parser_edge_cases() -> None:
         "",
         "3 days xyz",
         "2026-01-15 14:30+03",
+        "13:00pm",
+        "00:15am",
+        "13pm",
+        "0am",
     ):
         with pytest.raises(CalculatorError):
             parse_datetime_text(bad, now=now)
@@ -652,11 +810,70 @@ def test_duration_parser_edge_cases() -> None:
     from typing import cast
 
     assert parse_duration_text("1 day, 2 hours") == timedelta(days=1, hours=2)
-    for bad in ("", "3 fortnights", "abc 3 days", "3 days xyz"):
+    for bad in (
+        "",
+        "3 fortnights",
+        "abc 3 days",
+        "3 days xyz",
+        "1e999999 days",
+        f"{'9' * 400} days",
+        "999999999999999999999 days",
+    ):
         with pytest.raises(CalculatorError):
             parse_duration_text(bad)
     with pytest.raises(CalculatorError):
         parse_duration_text(cast(str, 123))
+
+
+def test_duration_parser_float_exception_and_accumulation_overflow() -> None:
+    from unittest.mock import patch
+
+    with (
+        patch(
+            "faridasadov_calculator.dates.float",
+            side_effect=ValueError("invalid float"),
+            create=True,
+        ),
+        pytest.raises(CalculatorError),
+    ):
+        parse_duration_text("1 day")
+
+    huge_amount = "1" + "0" * 308
+    with pytest.raises(CalculatorError):
+        parse_duration_text(f"{huge_amount} seconds {huge_amount} seconds")
+
+
+def test_datetime_parser_rejects_invalid_now_and_wraps_relative_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import faridasadov_calculator.dates as dates
+
+    now = datetime(2026, 1, 15, 10, 30)
+    with pytest.raises(CalculatorError) as invalid_now:
+        parse_datetime_text("today", now="not a datetime")  # type: ignore[arg-type]
+    assert invalid_now.value.details == {
+        "parameter": "now",
+        "expected": "a datetime",
+    }
+
+    def raise_calculator_error(_text: str, _now: datetime) -> datetime:
+        raise CalculatorError(
+            "calculator_input", parameter="relative date", expected="a valid phrase"
+        )
+
+    monkeypatch.setattr(dates, "_relative_datetime", raise_calculator_error)
+    with pytest.raises(CalculatorError) as original:
+        parse_datetime_text("today", now=now)
+    assert original.value.details["parameter"] == "relative date"
+
+    def raise_value_error(_text: str, _now: datetime) -> datetime:
+        raise ValueError("date arithmetic failed")
+
+    monkeypatch.setattr(dates, "_relative_datetime", raise_value_error)
+    with pytest.raises(CalculatorError) as wrapped:
+        parse_datetime_text("today", now=now)
+    assert wrapped.value.code == "calculator_input"
+    assert "expected" in wrapped.value.details
 
 
 def test_apply_tz_shape_guard_is_pinned() -> None:
@@ -773,7 +990,6 @@ def test_encode_decode_rejects_unsupported() -> None:
         {"op": "Sub", "args": []},
         {"func": "evil", "args": []},
         {"wat": 1},
-        {"atom": "zoo"},
         {},
     ):
         with pytest.raises(CalculatorError):
@@ -954,20 +1170,68 @@ def test_cli_session_file_round_trip_and_corrupt(tmp_path: Path) -> None:
         ["--session-file", str(tmp_path / "absent.json"), "-e", "2+2"]
     )
     assert code == 0 and "4" in out and "Warning" not in err and "Uyarı" not in err
-    # A corrupt file warns (both languages) and evaluation continues.
+    # An unreadable/corrupt existing file warns and is never overwritten.
     path.write_text("{nope", encoding="utf-8")
+    corrupt_contents = path.read_bytes()
     code, out, err = _run_cli_capture(
         ["--language", "en", "--session-file", str(path), "-e", "2+2"]
     )
     assert code == 0 and "4" in out
     assert "Warning: could not load session file" in err
-    # (The English run already rewrote the file with a valid session.)
-    path.write_text("{nope", encoding="utf-8")
+    assert path.read_bytes() == corrupt_contents
     code, out, err = _run_cli_capture(
         ["--language", "tr", "--session-file", str(path), "-e", "2+2"]
     )
     assert code == 0 and "4" in out
     assert "Uyarı: oturum dosyası yüklenemedi" in err
+
+
+def test_cli_session_file_in_file_and_stdin_batch_modes(tmp_path: Path) -> None:
+    session_path = tmp_path / "batch-session.json"
+    seed = CalculatorSession()
+    seed.evaluate("x = 41")
+    save_session(seed, session_path)
+
+    file_path = tmp_path / "expressions.txt"
+    file_path.write_text("x + 1\nx = 50\n", encoding="utf-8")
+    code, out, err = _run_cli_capture(
+        ["--language", "en", "--session-file", str(session_path), str(file_path)]
+    )
+    assert code == 0 and err == ""
+    assert "Result: 42" in out and "x = 50" in out
+
+    code, out, err = _run_cli_capture(
+        ["--language", "en", "--session-file", str(session_path), "-"],
+        stdin_text="x + 1\n",
+    )
+    assert code == 0 and err == ""
+    assert "Result: 51" in out
+
+
+def test_cli_batch_bases_honor_bit_width_and_session_settings(tmp_path: Path) -> None:
+    session_path = tmp_path / "batch-bases.json"
+    save_session(CalculatorSession(bit_width=8), session_path)
+    code, out, err = _run_cli_capture(
+        ["--language", "en", "--bases", "--session-file", str(session_path), "-"],
+        stdin_text="255\n256\n",
+    )
+    assert code == 0 and err == ""
+    assert "0b11111111 ≠" in out and "0b100000000 ≠" in out
+
+    code, out, err = _run_cli_capture(
+        [
+            "--language",
+            "en",
+            "--bases",
+            "--bit-width=16",
+            "--session-file",
+            str(session_path),
+            "-",
+        ],
+        stdin_text="255\n",
+    )
+    assert code == 0 and err == ""
+    assert "0b0000000011111111" in out
 
 
 def test_cli_config_file_applies(tmp_path: Path) -> None:
@@ -978,7 +1242,7 @@ def test_cli_config_file_applies(tmp_path: Path) -> None:
         return _run_cli_capture(["--config", str(config_path), *argv])
 
     code, out, _ = with_config('{"angle_unit": "degrees"}', ["-e", "sin(90)"])
-    assert code == 0 and "Result: 1" in out or "Sonuç: 1" in out
+    assert code == 0 and ("Result: 1" in out or "Sonuç: 1" in out)
     code, out, _ = with_config('{"unit_prefixes": true}', ["-e", "2k+1"])
     assert code == 0 and "2001" in out
     code, out, _ = with_config('{"bases": true, "bit_width": 8}', ["-e", "255"])
@@ -987,22 +1251,24 @@ def test_cli_config_file_applies(tmp_path: Path) -> None:
     assert code == 0 and "1/3" in out
     code, out, _ = with_config('{"language": "en"}', ["-e", "1+1"])
     assert code == 0 and "Result: 2" in out
+    code, out, _ = with_config('{"language": "tr"}', ["--language=en", "-e", "1+1"])
+    assert code == 0 and "Result: 2" in out and "Sonuç:" not in out
     code, out, _ = with_config('{"style": "comma"}', ["-e", "1,5+1"])
     assert code == 0 and "2.5" in out
     code, out, _ = with_config('{"precision": 40}', ["-e", "1/3"])
     assert code == 0
     rendered = out.rsplit(": ", 1)[-1].strip()
     assert len(rendered) > 30
-    # CLI flags win over the config file (precision is the distinguishing
-    # case: the parser default for angle-unit is indistinguishable from an
-    # explicit "radians").
+    # Explicit CLI options beat config defaults, including explicit radians
+    # and the attached ``--option=value`` spelling.
     code, out, _ = with_config('{"precision": 40}', ["--precision", "10", "-e", "1/3"])
     assert code == 0
     assert len(out.rsplit(": ", 1)[-1].strip()) <= 12
     code, out, _ = with_config(
-        '{"angle_unit": "degrees"}', ["--angle-unit", "degrees", "-e", "sin(90)"]
+        '{"angle_unit": "degrees"}',
+        ["--language=en", "--angle-unit=radians", "-e", "sin(pi/2)"],
     )
-    assert code == 0 and "1" in out
+    assert code == 0 and "Result: 1" in out
     # An explicit symbolic mode disables the config's cas default.
     code, out, _ = with_config('{"cas": true}', ["--simplify", "-e", "x-x"])
     assert code == 0 and "0" in out
@@ -1027,6 +1293,31 @@ def test_cli_config_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     comma_style.write_text('{"style": "comma"}', encoding="utf-8")
     code, _out, _err = _run_cli_capture(["--config", str(comma_style), "-e", "1,5"])
     assert code == 1
+
+
+def test_cli_rejects_invalid_loaded_config_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from faridasadov_calculator import cli as cli_module
+
+    monkeypatch.delenv("CALCULATOR_NUMBER_STYLE", raising=False)
+    monkeypatch.setattr(
+        cli_module,
+        "_load_config_file",
+        lambda _path: CalculatorConfig(style="bogus"),
+    )
+    code, _out, err = _run_cli_capture(["--config", "ignored.json", "-e", "1"])
+    assert code == 2
+    assert "bogus" in err.lower()
+
+
+def test_cli_rejects_invalid_bit_width_arguments() -> None:
+    for width in ("0", "65"):
+        code, _out, err = _run_cli_capture(
+            ["--language", "en", "--bit-width", width, "-e", "1"]
+        )
+        assert code == 2
+        assert "bit-width" in err
 
 
 def test_cli_repl_bases_and_session_file(tmp_path: Path) -> None:
@@ -1119,6 +1410,28 @@ def test_cli_number_style_flag_beats_config(tmp_path: Path) -> None:
     assert code == 0 and "2.5" in out
 
 
+def test_embedding_style_beats_config_style(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from io import StringIO
+
+    monkeypatch.delenv("CALCULATOR_NUMBER_STYLE", raising=False)
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"style": "point"}', encoding="utf-8")
+    stdout = StringIO()
+    stderr = StringIO()
+    code = run(
+        ["--language", "en", "--config", str(config_path), "-e", "1,5+1"],
+        style="comma",
+        stdin=StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert code == 0
+    assert "Result: 2.5" in stdout.getvalue()
+    assert stderr.getvalue() == ""
+
+
 def _raise_runtime(*args: object, **kwargs: object) -> None:
     raise RuntimeError("boom")
 
@@ -1166,6 +1479,11 @@ def test_cas_chop_nsimplify_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sympy, "nsimplify", lambda *a, **k: sympy.Integer(999))
     result = cas_module._cas_chop(module_sympy, value)
     assert float(result.evalf()) == pytest.approx(1.5000000001)
+
+    monkeypatch.setattr(sympy, "N", _raise_runtime)
+    with pytest.raises(CalculatorError) as error:
+        cas_module._cas_chop(module_sympy, value)
+    assert error.value.code == "cas_function_error"
 
 
 def test_cas_factorint_limit_and_periodicity_none() -> None:

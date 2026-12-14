@@ -1,6 +1,7 @@
 """Offline date arithmetic for ages, calendar offsets, and day counts."""
 
 import calendar
+import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -265,11 +266,23 @@ def parse_duration_text(text: str) -> timedelta:
             raise _invalid_date()
         if folded[covered : match.start()].strip(" ,"):
             raise _invalid_date()
-        parts[unit] = parts.get(unit, 0.0) + float(value_text)
+        try:
+            amount = float(value_text)
+        except (OverflowError, ValueError):
+            raise _invalid_date() from None
+        if not math.isfinite(amount):
+            raise _invalid_date()
+        total = parts.get(unit, 0.0) + amount
+        if not math.isfinite(total):
+            raise _invalid_date()
+        parts[unit] = total
         covered = match.end()
     if not parts or folded[covered:].strip(" ,"):
         raise _invalid_date()
-    return timedelta(**parts)
+    try:
+        return timedelta(**parts)
+    except (OverflowError, TypeError, ValueError):
+        raise _invalid_date() from None
 
 
 def _parse_time_part(text: str) -> tuple[int, int, int]:
@@ -288,6 +301,8 @@ def _parse_time_part(text: str) -> tuple[int, int, int]:
     hour = int(hour_text)
     minute = int(minute_text) if minute_text else 0
     second = int(second_text) if second_text else 0
+    if marker is not None and not 1 <= hour <= 12:
+        raise _invalid_date()
     if marker == "pm" and hour < 12:
         hour += 12
     elif marker == "am" and hour == 12:
@@ -300,8 +315,8 @@ def _parse_time_part(text: str) -> tuple[int, int, int]:
 def _make_datetime(year: int, month: int, day: int, time_text: str | None) -> datetime:
     hour = minute = second = 0
     microsecond = 0
+    tz_suffix = ""
     if time_text and time_text.strip():
-        tz_suffix = ""
         body = time_text.strip()
         if re.search(r"(?:z|[+-]\d{2}:?\d{2})\s*$", body, re.IGNORECASE):
             tz_part = re.search(r"(z|[+-]\d{2}:?\d{2})\s*$", body, re.IGNORECASE)
@@ -309,13 +324,12 @@ def _make_datetime(year: int, month: int, day: int, time_text: str | None) -> da
             tz_suffix = tz_part.group(1)
             body = body[: tz_part.start()].strip()
         hour, minute, second = _parse_time_part(body)
-        if tz_suffix:
-            return _apply_tz(
-                datetime(year, month, day, hour, minute, second), tz_suffix
-            )
     try:
-        return datetime(year, month, day, hour, minute, second, microsecond)
-    except ValueError:
+        value = datetime(year, month, day, hour, minute, second, microsecond)
+        return _apply_tz(value, tz_suffix) if tz_suffix else value
+    except CalculatorError:
+        raise
+    except (OverflowError, ValueError):
         raise _invalid_date() from None
 
 
@@ -439,10 +453,19 @@ def parse_datetime_text(text: str, *, now: datetime | None = None) -> datetime:
     """
     if not isinstance(text, str) or not text.strip():
         raise _invalid_date()
+    if now is not None and not isinstance(now, datetime):
+        raise CalculatorError(
+            "calculator_input", parameter="now", expected="a datetime"
+        )
     reference = now if now is not None else datetime.now()
     folded = _fold(text)
 
-    relative = _relative_datetime(folded, reference)
+    try:
+        relative = _relative_datetime(folded, reference)
+    except CalculatorError:
+        raise
+    except (OverflowError, ValueError):
+        raise _invalid_date() from None
     if relative is not None:
         return relative
 

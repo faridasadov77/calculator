@@ -99,6 +99,43 @@ def test_atomic_writer_handles_windows_path_without_directory_fsync(
     assert target.read_text(encoding="utf-8") == "{}"
 
 
+def test_atomic_writer_fsyncs_directory_in_posix_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "posix-mode.json"
+    real_open, real_close, real_fsync = os.open, os.close, os.fsync
+    directory_fd = -1
+    events: list[str] = []
+
+    def open_wrapper(path: Any, *args: Any, **kwargs: Any) -> int:
+        if os.fspath(path) == os.fspath(target.parent):
+            events.append("open-directory")
+            return directory_fd
+        return real_open(path, *args, **kwargs)
+
+    def fsync_wrapper(fd: int) -> None:
+        if fd == directory_fd:
+            events.append("fsync-directory")
+        else:
+            real_fsync(fd)
+
+    def close_wrapper(fd: int) -> None:
+        if fd == directory_fd:
+            events.append("close-directory")
+        else:
+            real_close(fd)
+
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "open", open_wrapper)
+    monkeypatch.setattr(os, "fsync", fsync_wrapper)
+    monkeypatch.setattr(os, "close", close_wrapper)
+
+    _atomic_write_text(target, "{}")
+
+    assert target.read_text(encoding="utf-8") == "{}"
+    assert events == ["open-directory", "fsync-directory", "close-directory"]
+
+
 def test_symbolic_values_round_trip_every_supported_constructor() -> None:
     x = sympy.Symbol("x", real=True)
     values: list[Any] = [

@@ -10,6 +10,7 @@ JSON session persistence/config — all local, offline, and eval-free.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -253,6 +254,14 @@ def test_parse_datetime_text_formats() -> None:
     assert parse_datetime_text("next month", now=now) == datetime(2026, 2, 15)
     assert parse_datetime_text("2:30pm", now=now) == datetime(2026, 1, 15, 14, 30)
     assert parse_datetime_text("yarın", now=now) == datetime(2026, 1, 16)
+    # Sub-day offsets are measured from ``now``, not from midnight: at
+    # 10:30 the midnight anchor used to yield 03:00, 00:30, 21:00 (the
+    # previous day) and 02:00 for the phrases below.
+    assert parse_datetime_text("in 3 hours", now=now) == datetime(2026, 1, 15, 13, 30)
+    assert parse_datetime_text("in 30 minutes", now=now) == datetime(2026, 1, 15, 11, 0)
+    assert parse_datetime_text("3 hours ago", now=now) == datetime(2026, 1, 15, 7, 30)
+    assert parse_datetime_text("2 saat sonra", now=now) == datetime(2026, 1, 15, 12, 30)
+    assert parse_datetime_text("in 0 hours", now=now) == now
 
 
 def test_parse_duration_text() -> None:
@@ -542,6 +551,19 @@ def test_datetime_parser_edge_cases() -> None:
         "2026-01-15 14:30-05:00", now=now
     ).utcoffset() == timedelta(hours=-5)
     assert parse_datetime_text("2026-01-15 14:30Z", now=now).tzinfo == _timezone.utc
+    # Offsets are range-checked: hours 00-23, minutes 00-59. Anything else
+    # used to leak datetime's raw ValueError (code "error" in --json) or to
+    # normalize silently (+00:99 became +01:39).
+    assert parse_datetime_text(
+        "2026-01-15 14:30+05:45", now=now
+    ).utcoffset() == timedelta(hours=5, minutes=45)
+    assert parse_datetime_text("2026-01-15 14:30-0545", now=now).utcoffset() == -(
+        timedelta(hours=5, minutes=45)
+    )
+    for bad_offset in ("+99:00", "+24:00", "+00:99", "-05:99"):
+        with pytest.raises(CalculatorError) as caught:
+            parse_datetime_text(f"2026-01-15 14:30{bad_offset}", now=now)
+        assert caught.value.code == "calculator_input"
     # Weeks and months in both languages.
     assert parse_datetime_text("next week", now=now) == datetime(2026, 1, 22)
     assert parse_datetime_text("last week", now=now) == datetime(2026, 1, 8)
@@ -590,6 +612,35 @@ def test_duration_parser_edge_cases() -> None:
             parse_duration_text(bad)
     with pytest.raises(CalculatorError):
         parse_duration_text(cast(str, 123))
+
+
+def test_apply_tz_shape_guard_is_pinned() -> None:
+    """The private tz parser's shape check, unreachable through the API.
+
+    ``_make_datetime`` only hands ``_apply_tz`` suffixes its own regex
+    accepted, so the malformed-suffix branch cannot be exercised via
+    ``parse_datetime_text`` — pin it directly, the way the pipeline guards
+    in ``test_internals`` are pinned.
+    """
+    from faridasadov_calculator.dates import _apply_tz
+
+    with pytest.raises(CalculatorError) as caught:
+        _apply_tz(datetime(2026, 1, 15, 14, 30), "+05")
+    assert caught.value.code == "calculator_input"
+
+
+def test_cli_json_datetime_offset_error_keeps_stable_code() -> None:
+    """A bad ±HH:MM offset must not degrade the --json code to "error".
+
+    ``_apply_tz`` used to let datetime's raw ``ValueError`` escape, and
+    ``_json_error`` can only attach a stable code to ``CalculatorError``.
+    """
+    code, out, err = _run_cli_capture(
+        ["--language", "en", "--cas", "--json", "-e", 'd"2026-01-15 14:30 +99:00"']
+    )
+    record = json.loads(out)
+    assert code == 1 and not err
+    assert record["error"]["code"] == "calculator_input"
 
 
 # ---------------------------------------------------------------------------

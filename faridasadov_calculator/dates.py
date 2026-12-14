@@ -235,6 +235,14 @@ def _invalid_date() -> CalculatorError:
     )
 
 
+def _invalid_offset() -> CalculatorError:
+    return CalculatorError(
+        "calculator_input",
+        parameter="date",
+        expected="a timezone offset ±HH:MM with HH in 00..23 and MM in 00..59",
+    )
+
+
 def parse_duration_text(text: str) -> timedelta:
     """Parse a duration such as ``"3 days"`` or ``"2 hours 30 minutes"``.
 
@@ -316,10 +324,20 @@ def _apply_tz(value: datetime, suffix: str) -> datetime:
 
     if suffix.casefold() == "z":
         return value.replace(tzinfo=timezone.utc)
-    sign = 1 if suffix[0] == "+" else -1
-    digits = suffix[1:].replace(":", "")
-    hours = int(digits[:2])
-    minutes = int(digits[2:4])
+    # Validate the offset explicitly instead of letting an out-of-range value
+    # escape as datetime's raw ValueError (or minutes silently normalize):
+    # ``+99:00`` must raise a stable calculator error, ``+00:99`` must not
+    # become ``+01:39``, and legal offsets like ``+05:45`` must parse as
+    # written rather than by the accident of a colon being stripped.
+    offset_match = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", suffix)
+    if offset_match is None:
+        raise _invalid_offset()
+    sign_text, hour_text, minute_text = offset_match.groups()
+    hours = int(hour_text)
+    minutes = int(minute_text)
+    if hours > 23 or minutes > 59:
+        raise _invalid_offset()
+    sign = 1 if sign_text == "+" else -1
     offset = sign * timedelta(hours=hours, minutes=minutes)
     return value.replace(tzinfo=timezone(offset))
 
@@ -383,7 +401,13 @@ def _relative_datetime(folded: str, now: datetime) -> datetime | None:
         except CalculatorError:
             delta = None
         if delta is not None:
-            return now.replace(hour=0, minute=0, second=0, microsecond=0) + sign * delta
+            # ``in 3 days`` names a calendar day and keeps the midnight
+            # anchor (so does ``in a`` -> 1 day). Every other offset — the
+            # sub-day ones users trust most — must be measured from ``now``:
+            # adding ``in 3 hours`` to midnight silently threw the time of
+            # day away (14:30 + 3h came out as 03:00 instead of 17:30).
+            whole_days = delta > timedelta(0) and not delta % timedelta(days=1)
+            return (midnight if whole_days else now) + sign * delta
         return None
 
     weekday_match = re.fullmatch(r"(next|last|gelecek|geçen)\s+([a-zçğıöşü]+)", folded)

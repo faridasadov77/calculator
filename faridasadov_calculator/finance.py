@@ -107,14 +107,22 @@ def _loan_payment_amount(
 ) -> Decimal:
     """Calculate one scheduled monthly installment, rounded to cents."""
     try:
-        with localcontext(DECIMAL_CONTEXT):
+        with localcontext(DECIMAL_CONTEXT) as context:
+            # Guard digits limit accumulated rounding over at most 1,200 terms.
+            context.prec += 15
             monthly_rate = annual_rate_percent / Decimal(1200)
-            if monthly_rate.is_zero():
-                unrounded = principal / Decimal(term_months)
-            else:
-                growth = (Decimal(1) + monthly_rate) ** term_months
-                unrounded = principal * monthly_rate * growth / (growth - 1)
-        return max(money(unrounded), CENT)
+            # Sum the discounted payments by Horner's rule. Unlike the closed
+            # form, this never subtracts nearly equal growth factors. If the
+            # rate is too small to affect 1 + rate, it naturally tends to n.
+            discount = Decimal(1) / (Decimal(1) + monthly_rate)
+            annuity = Decimal(0)
+            for _ in range(term_months):
+                annuity = (annuity + 1) * discount
+            unrounded = principal / annuity
+            zero_rate_payment = principal / Decimal(term_months)
+        # Rounding in the recurrence must not make a positive-rate payment
+        # lower than the corresponding zero-rate payment.
+        return max(money(unrounded), money(zero_rate_payment), CENT)
     except DecimalException as error:
         raise CalculatorError("overflow") from error
 

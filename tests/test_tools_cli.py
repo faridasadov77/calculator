@@ -155,3 +155,35 @@ def test_tools_cli_main_guard_returns_the_command_status(
             runpy.run_module("faridasadov_calculator.tools_cli", run_name="__main__")
     assert exit_info.value.code == 0
     assert json.loads(capsys.readouterr().out)["total"] == "105.00"
+
+
+@pytest.mark.parametrize(
+    "invalid", ["abc", "12.3.4", "1e", "NaN", "sNaN", "Infinity", "-Infinity", "--"]
+)
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["loan", "VALUE", "5", "12"],
+        ["loan", "100", "5", "12", "--extra-monthly-payment", "VALUE"],
+        ["compound", "100", "5", "1", "--contribution-per-period", "VALUE"],
+        ["simple-interest", "100", "5", "VALUE"],
+        ["sales-tax", "VALUE", "5"],
+        ["discount", "100", "VALUE"],
+        ["tip", "VALUE", "5"],
+        ["bmi", "VALUE", "2"],
+        ["calories", "70", "VALUE", "30", "male", "moderate"],
+        ["circle", "VALUE"],
+        ["triangle", "3", "VALUE", "5"],
+        ["fuel", "100", "8", "VALUE"],
+    ],
+)
+def test_invalid_decimal_arguments_are_argparse_errors(
+    invalid: str, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main([invalid if arg == "VALUE" else arg for arg in args])
+    assert exc.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "error:" in captured.err
+    assert "Traceback" not in captured.err

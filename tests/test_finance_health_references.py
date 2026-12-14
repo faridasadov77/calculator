@@ -218,3 +218,29 @@ def test_references_survive_hostile_decimal_context() -> None:
         assert body_mass_index(70, Decimal("1.75")).value == Decimal("22.86")
         assert estimate_bmr(Decimal("70.05"), 180, 30, "male") == Decimal("1681")
         assert monthly_loan_payment(100_000, 6, 360) == Decimal("599.55")
+
+
+@pytest.mark.parametrize(
+    "rate", ["0", "1e-20", "1e-40", "1e-46", "1e-47", "1e-100", "1e-1000", "0.01"]
+)
+@pytest.mark.parametrize(
+    "principal,months", [("1200", 12), ("1.01", 2), ("1000000", 36)]
+)
+def test_small_loan_rates_match_exact_annuity_and_zero_rate_floor(
+    rate: str, principal: str, months: int
+) -> None:
+    # Independent exact rational present-value oracle, including half-cent cases.
+    r = F(Decimal(rate)) / 1200
+    expected = rounded(
+        F(Decimal(principal)) / sum((1 + r) ** -k for k in range(1, months + 1))
+    )
+    payment = monthly_loan_payment(Decimal(principal), Decimal(rate), months)
+    assert payment == expected
+    assert payment >= monthly_loan_payment(Decimal(principal), 0, months)
+
+
+def test_small_loan_rate_schedule_uses_stable_payment() -> None:
+    result = loan_amortization(1200, Decimal("1e-47"), 12)
+    assert result.monthly_payment == Decimal("100.00")
+    assert result.total_paid == Decimal("1200.00")
+    assert result.payments_made == 12

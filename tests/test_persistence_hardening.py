@@ -1,0 +1,365 @@
+"""Bounds, schema, and failure-atomicity tests for JSON persistence."""
+
+import importlib
+import os
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+import sympy
+
+from faridasadov_calculator import (
+    CalculatorError,
+    CalculatorSession,
+    SymbolicSession,
+    load_config,
+    persistence,
+    save_config,
+)
+from faridasadov_calculator.persistence import (
+    _MAX_SYMBOLIC_FLOAT_PRECISION as _MAX_SYMBOLIC_FLOAT_PRECISION,
+)
+from faridasadov_calculator.persistence import _atomic_write_text as _atomic_write_text
+from faridasadov_calculator.persistence import (
+    _decode_numeric_value as _decode_numeric_value,
+)
+from faridasadov_calculator.persistence import (
+    _encode_numeric_value as _encode_numeric_value,
+)
+from faridasadov_calculator.persistence import (
+    _validate_json_tree as _validate_json_tree,
+)
+from faridasadov_calculator.persistence import (
+    _validate_serialized_size as _validate_serialized_size,
+)
+from faridasadov_calculator.persistence import _validated_history as _validated_history
+from faridasadov_calculator.persistence import _validated_mapping as _validated_mapping
+
+Permutation = importlib.import_module("sympy.combinatorics").Permutation
+
+
+def test_json_tree_limits_cover_nodes_shapes_and_non_finite_numbers() -> None:
+    with pytest.raises(CalculatorError):
+        _validate_json_tree({"x": [0] * (persistence.MAX_SESSION_COLLECTION_ITEMS + 1)})
+    with pytest.raises(CalculatorError):
+        _validate_json_tree(
+            {
+                str(index): None
+                for index in range(persistence.MAX_SESSION_COLLECTION_ITEMS + 1)
+            }
+        )
+    with pytest.raises(CalculatorError):
+        _validate_json_tree({"nested": {1: "not a JSON key"}})
+    _validate_json_tree(
+        {"nested": {1: "allowed in legacy symbolic payloads"}},
+        allow_non_string_keys=True,
+    )
+    with pytest.raises(CalculatorError):
+        _validate_json_tree(float("nan"))
+    with pytest.raises(CalculatorError):
+        _validate_json_tree(object())
+
+    many_nodes = {
+        f"group-{index}": [0] * (persistence.MAX_SESSION_COLLECTION_ITEMS - 1)
+        for index in range(11)
+    }
+    with pytest.raises(CalculatorError):
+        _validate_json_tree(many_nodes)
+
+
+def test_json_file_reader_rejects_non_finite_float_constants_and_size(
+    tmp_path: Path,
+) -> None:
+    finite_float = tmp_path / "finite-float.json"
+    finite_float.write_text('{"future_value": 1.25}', encoding="utf-8")
+    assert load_config(finite_float).extra == {"future_value": 1.25}
+
+    non_finite_float = tmp_path / "non-finite-float.json"
+    non_finite_float.write_text("1e9999", encoding="utf-8")
+    with pytest.raises(CalculatorError):
+        load_config(non_finite_float)
+
+    non_finite_constant = tmp_path / "non-finite-constant.json"
+    non_finite_constant.write_text("NaN", encoding="utf-8")
+    with pytest.raises(CalculatorError):
+        load_config(non_finite_constant)
+
+    with pytest.raises(CalculatorError):
+        _validate_serialized_size("12345", max_bytes=4, parameter="test document")
+
+
+def test_atomic_writer_handles_windows_path_without_directory_fsync(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "windows-mode.json"
+    monkeypatch.setattr(os, "name", "nt")
+    _atomic_write_text(target, "{}")
+    assert target.read_text(encoding="utf-8") == "{}"
+
+
+def test_atomic_writer_fsyncs_directory_in_posix_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    target = tmp_path / "posix-mode.json"
+    real_open, real_close, real_fsync = os.open, os.close, os.fsync
+    directory_fd = -1
+    events: list[str] = []
+
+    def open_wrapper(path: Any, *args: Any, **kwargs: Any) -> int:
+        if os.fspath(path) == os.fspath(target.parent):
+            events.append("open-directory")
+            return directory_fd
+        return real_open(path, *args, **kwargs)
+
+    def fsync_wrapper(fd: int) -> None:
+        if fd == directory_fd:
+            events.append("fsync-directory")
+        else:
+            real_fsync(fd)
+
+    def close_wrapper(fd: int) -> None:
+        if fd == directory_fd:
+            events.append("close-directory")
+        else:
+            real_close(fd)
+
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "open", open_wrapper)
+    monkeypatch.setattr(os, "fsync", fsync_wrapper)
+    monkeypatch.setattr(os, "close", close_wrapper)
+
+    _atomic_write_text(target, "{}")
+
+    assert target.read_text(encoding="utf-8") == "{}"
+    assert events == ["open-directory", "fsync-directory", "close-directory"]
+
+
+def test_symbolic_values_round_trip_every_supported_constructor() -> None:
+    x = sympy.Symbol("x", real=True)
+    values: list[Any] = [
+        False,
+        12,
+        Decimal("1.25"),
+        2.5,
+        "text",
+        datetime(2026, 1, 15, 12, 30),
+        timedelta(days=2, seconds=3),
+        [1, "two"],
+        (1, "two"),
+        {sympy.Integer(1), sympy.Integer(2)},
+        {"key": sympy.Integer(3)},
+        Permutation(0, 1, 2),
+        sympy.Integer(7),
+        sympy.Rational(2, 3),
+        sympy.Float("1.25", 100),
+        x,
+        sympy.ImmutableMatrix([[x, 1], [2, 3]]),
+        sympy.Lambda(x, x**2),
+        sympy.MatrixSymbol("M", 2, 3),
+        sympy.FiniteSet(1, 2),
+        sympy.Add(x, 1, evaluate=False),
+        sympy.Mul(x, 2, evaluate=False),
+        sympy.Pow(x, 2, evaluate=False),
+        sympy.sin(x),
+        sympy.oo,
+        -sympy.oo,
+        sympy.nan,
+        sympy.E,
+        sympy.I,
+        sympy.pi,
+        sympy.zoo,
+    ]
+    for value in values:
+        encoded = persistence.encode_symbolic_value(value)
+        persistence.decode_symbolic_value(encoded)
+    for invalid_value in (Decimal("NaN"), float("inf")):
+        with pytest.raises(CalculatorError):
+            persistence.encode_symbolic_value(invalid_value)
+
+    assert (
+        persistence.decode_symbolic_value(persistence.encode_symbolic_value(sympy.I))
+        == sympy.I
+    )
+    assert (
+        persistence.decode_symbolic_value(persistence.encode_symbolic_value(sympy.zoo))
+        == sympy.zoo
+    )
+
+
+def test_symbolic_decoder_rejects_malformed_allowlisted_payloads() -> None:
+    malformed: list[Any] = [
+        {"op": "Add"},
+        {"op": "Add", "args": "not a list"},
+        {"op": 1, "args": []},
+        {"op": "Unknown", "args": []},
+        {"func": "Unknown", "args": []},
+        {"bool": 1},
+        {"int": "01"},
+        {"decimal": 1},
+        {"decimal": "Infinity"},
+        {"float_num": 1},
+        {"float_num": "inf"},
+        {"str": 1},
+        {"datetime": 1},
+        {"timedelta": 1},
+        {"timedelta": "inf"},
+        {"list": 1},
+        {"dict": 1},
+        {"dict": [[{"int": "1"}]]},
+        {"rational": ["1", 2]},
+        {"rational": ["bad", "1"]},
+        {"rational": ["1", "0"]},
+        {"float": ["NaN", 53]},
+        {"float": [1, 53]},
+        {"float": ["1", True]},
+        {"float": ["1", 1]},
+        {"float": ["1", _MAX_SYMBOLIC_FLOAT_PRECISION + 1]},
+        {"symbol": 1},
+        {"symbol": ["", {}]},
+        {"symbol": ["x", 1]},
+        {"matrix": 1},
+        {"matrix": [1]},
+        {"matrix": [[{"int": "1"}] * (persistence.MAX_SESSION_MATRIX_DIMENSION + 1)]},
+        {"matrix": [[{"int": "1"}], [{"int": "1"}, {"int": "2"}]]},
+        {"lambda": 1},
+        {"lambda": {"params": ["x", "x"], "body": {"symbol": ["x", {}]}}},
+        {"lambda": {"params": [""], "body": {"int": "1"}}},
+        {"matrix_symbol": 1},
+        {"matrix_symbol": ["", 1, 1]},
+        {"matrix_symbol": ["M", True, 1]},
+        {"matrix_symbol": ["M", 0, 1]},
+        {"permutation": 1},
+        {"permutation": [["x"]]},
+        {"permutation": [[True]]},
+        {"permutation": [[-1]]},
+        {"atom": 1},
+        {"atom": "not-an-atom"},
+        {"unknown": "tag"},
+    ]
+    for payload in malformed:
+        with pytest.raises(CalculatorError):
+            persistence.decode_symbolic_value(payload)
+
+    decoded = persistence.decode_symbolic_value(
+        {"symbol": ["x", {1: True, "real": True, "positive": 1}]}
+    )
+    assert decoded == sympy.Symbol("x", real=True)
+    assert persistence.decode_symbolic_value({"matrix": []}) == sympy.ImmutableMatrix(
+        []
+    )
+    assert persistence.decode_symbolic_value(
+        {"permutation": [[0, 1], [2, 3]]}
+    ) == Permutation(0, 1) * Permutation(2, 3)
+
+
+def test_numeric_value_encoder_and_decoder_reject_invalid_values() -> None:
+    for value in (Decimal("NaN"), float("inf"), 1, None):
+        with pytest.raises(CalculatorError):
+            _encode_numeric_value(value)
+    for payload in (
+        None,
+        {},
+        {"decimal": 1},
+        {"decimal": "NaN"},
+        {"float_num": 1},
+        {"float_num": "inf"},
+        {"str": 1},
+        {"unknown": "tag"},
+    ):
+        with pytest.raises(CalculatorError):
+            _decode_numeric_value(payload)
+
+
+def test_session_settings_shapes_and_symbol_assumptions_are_validated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    numeric = CalculatorSession()
+    numeric.evaluate("keep = 7")
+    numeric_data = persistence.session_to_data(numeric)
+    invalid_settings = (
+        {"style": 1},
+        {"style": "not-a-style"},
+        {"unit_prefixes": 1},
+        {"precision": True},
+        {"precision": 1},
+        {"angle_unit": 1},
+        {"angle_unit": "turns"},
+        {"bit_width": True},
+        {"bit_width": 65},
+    )
+    for update in invalid_settings:
+        malformed = dict(numeric_data)
+        malformed.update(update)
+        with pytest.raises(CalculatorError):
+            persistence.load_session_data(numeric, malformed)
+        assert numeric.variables["keep"] == 7.0
+
+    missing_setting = dict(numeric_data)
+    del missing_setting["precision"]
+    persistence.load_session_data(numeric, missing_setting)
+
+    with pytest.raises(CalculatorError):
+        persistence.load_session_data(
+            numeric, numeric_data, settings_overrides={"unknown": True}
+        )
+    with pytest.raises(CalculatorError):
+        persistence.load_session_data(
+            numeric,
+            numeric_data,
+            settings_overrides=["style"],  # type: ignore[arg-type]
+        )
+    with pytest.raises(CalculatorError):
+        persistence.load_session_data(numeric, [])  # type: ignore[arg-type]
+
+    with pytest.raises(CalculatorError):
+        _validated_mapping([], expected="a mapping")
+    with pytest.raises(CalculatorError):
+        _validated_mapping({"": 1}, expected="a mapping")
+    with pytest.raises(CalculatorError):
+        _validated_history({})
+    with pytest.raises(CalculatorError):
+        _validated_history([None] * (persistence.MAX_SESSION_COLLECTION_ITEMS + 1))
+
+    symbolic = SymbolicSession()
+    symbolic_data = persistence.session_to_data(symbolic)
+    for assumptions in (
+        {"not a name": {"real": True}},
+        {"x": {"unknown": True}},
+        {"x": {"real": 1}},
+    ):
+        malformed_symbolic = dict(symbolic_data)
+        malformed_symbolic["assumptions"] = assumptions
+        with pytest.raises(CalculatorError):
+            persistence.load_session_data(symbolic, malformed_symbolic)
+
+    def decode_failure(_value: Any) -> Any:
+        raise ValueError("decoder failed unexpectedly")
+
+    malformed_numeric = dict(numeric_data)
+    malformed_numeric["variables"] = {"keep": {"float_num": "7"}}
+    monkeypatch.setattr(
+        "faridasadov_calculator.persistence._decode_numeric_value", decode_failure
+    )
+    with pytest.raises(CalculatorError) as wrapped:
+        persistence.load_session_data(numeric, malformed_numeric)
+    assert wrapped.value.code == "calculator_input"
+    assert numeric.variables["keep"] == 7.0
+
+
+def test_save_config_rejects_non_config_objects() -> None:
+    with pytest.raises(CalculatorError) as caught:
+        save_config(object(), "unused.json")  # type: ignore[arg-type]
+    assert caught.value.details["parameter"] == "config"
+
+
+def test_cli_session_settings_restore_configured_values_and_unknown_config_data(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "unknown-config.json"
+    config_path.write_text('{"future_option": {"enabled": true}}', encoding="utf-8")
+    loaded = load_config(config_path)
+    assert loaded.extra == {"future_option": {"enabled": True}}
+    save_config(loaded, tmp_path / "round-trip-config.json")
+    assert load_config(tmp_path / "round-trip-config.json") == loaded

@@ -276,6 +276,28 @@ def _sympy() -> Any:
         raise CalculatorError("cas_unavailable") from None
 
 
+def _expected_sympy_errors() -> tuple[type[Exception], ...]:
+    """Errors caused by unsupported symbolic inputs or transformations."""
+    pole_error = importlib.import_module("sympy.core.function").PoleError
+    sympify_error = importlib.import_module("sympy.core.sympify").SympifyError
+    matrix_error = importlib.import_module("sympy.matrices.exceptions").MatrixError
+    polynomial_error = importlib.import_module("sympy.polys.polyerrors").PolynomialError
+
+    return (
+        ArithmeticError,
+        AttributeError,
+        IndexError,
+        matrix_error,
+        NotImplementedError,
+        polynomial_error,
+        sympify_error,
+        TypeError,
+        ValueError,
+        RuntimeError,
+        pole_error,
+    )
+
+
 def _normalise_assumptions(
     assumptions: Mapping[str, Mapping[str, bool]] | None,
 ) -> dict[str, dict[str, bool]]:
@@ -1536,7 +1558,7 @@ def _replace_permutation_cycles(
             placeholder = f"casperm_{index}"
         try:
             permutations[placeholder] = combinatorics.Permutation(*numbers)
-        except Exception:
+        except _expected_sympy_errors():
             raise CalculatorError(
                 "cas_function_error", function="permutation"
             ) from None
@@ -1750,7 +1772,7 @@ def _cas_permutation(sympy: Any, values: Sequence[Any]) -> Any:
     numbers = _cycle_values(sympy, values, "permutation")
     try:
         return _combinatorics().Permutation(*numbers)
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_function_error", function="permutation") from None
 
 
@@ -1758,20 +1780,24 @@ def _cas_cycle(sympy: Any, values: Sequence[Any]) -> Any:
     numbers = _cycle_values(sympy, values, "cycle")
     try:
         return _combinatorics().Permutation(*numbers)
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_function_error", function="cycle") from None
 
 
 def _cas_chop(sympy: Any, value: Any, epsilon: Any = None) -> Any:
     """Snap near-zero (real/imaginary) parts to zero, then rationalize."""
+    if not isinstance(value, sympy.Basic) or not callable(
+        getattr(value, "evalf", None)
+    ):
+        raise CalculatorError("cas_function_error", function="chop")
     try:
         threshold = float(epsilon.evalf()) if epsilon is not None else 1e-10
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_function_error", function="chop") from None
     try:
         numeric = sympy.N(value, 30)
         real, imag = numeric.as_real_imag()
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_function_error", function="chop") from None
 
     def snap(part: Any) -> Any:
@@ -1789,7 +1815,7 @@ def _cas_chop(sympy: Any, value: Any, epsilon: Any = None) -> Any:
         # nsimplify can otherwise invent misleading fractions.
         if abs(float((rationalized - chopped).evalf())) <= max(threshold, 1e-12):
             return rationalized
-    except Exception:
+    except _expected_sympy_errors():
         pass
     return chopped
 
@@ -2006,7 +2032,7 @@ def _guarded_operand(sympy: Any, value: Any) -> Any:
             other = getattr(other, "matrix", other)
             try:
                 return binary[operation](other)
-            except Exception:
+            except _expected_sympy_errors():
                 # ShapeError, TypeError, ...: the operators below only compute
                 # matrix arithmetic, so any failure is an operation error.
                 raise CalculatorError(
@@ -2083,7 +2109,7 @@ def _binary(sympy: Any, operator: str, left: Any, right: Any) -> Any:
         if operator == "**":
             return left**right
         return left * right
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_operation_error", operation=operator) from None
 
 
@@ -2194,7 +2220,7 @@ def _evaluate_rpn(
                 stack.append(function(*arguments))
             except CalculatorError:
                 raise
-            except Exception:
+            except _expected_sympy_errors():
                 raise CalculatorError("cas_function_error", function=name) from None
             continue
         if token in constants:
@@ -2279,7 +2305,7 @@ def _check_result_size(sympy: Any, result: Any) -> None:
             if isinstance(result, (_datetime, _date, _timedelta))
             else sympy.sstr(result)
         )
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_result_error") from None
     if count > MAX_CAS_RESULT_OPERATIONS or len(rendered) > MAX_CAS_RESULT_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_RESULT_OPERATIONS)
@@ -2594,7 +2620,7 @@ def _auto_simplify(sympy: Any, expression: Any, *, expand_products: bool = True)
         pass
     try:
         return sympy.simplify(expression)
-    except Exception:
+    except _expected_sympy_errors():
         # simplify() assumes a SymPy Basic; sturdier results such as matrices
         # are kept as they are rather than crashing the session.
         return expression
@@ -2712,7 +2738,7 @@ def _solve_expression(
         )
         try:
             equation = sympy.Eq(left_expression, right_expression)
-        except Exception:
+        except _expected_sympy_errors():
             # A container (for example a solution list produced by a nested
             # solver call) is not a valid equation side.
             raise CalculatorError("cas_operation_error", operation="solve") from None
@@ -2739,7 +2765,7 @@ def _solve_expression(
             result = sympy.solve(equation, solve_variables[0])
         else:
             result = sympy.solve(equation, solve_variables, dict=True)
-    except Exception:
+    except _expected_sympy_errors():
         raise CalculatorError("cas_operation_error", operation="solve") from None
     if len(solve_variables) == 1:
         # ``solve`` returns a finite sample of periodic (or otherwise
@@ -2773,7 +2799,7 @@ def _complete_solution_set(
         return finite_result
     try:
         complete = sympy.solveset(equation, variable, domain=sympy.S.Reals)
-    except Exception:
+    except _expected_sympy_errors():
         return finite_result
     if isinstance(complete, sympy.FiniteSet):
         # A finite complete set already agrees with ``solve`` (or is a better
@@ -2815,14 +2841,14 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
         if candidate is not None:
             analysis[key] = candidate
     analysis["variables"] = tuple(symbols)
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(*_expected_sympy_errors()):
         approximation = sympy.N(expression, 16)
         if approximation != expression:
             analysis["approximation"] = approximation
     if isinstance(expression, sympy.Integer):
         # Mirror calcpy's ``234?`` output: show the prime factorization.
         if abs(int(expression)).bit_length() <= MAX_CAS_FACTORINT_BITS:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(*_expected_sympy_errors()):
                 analysis["factorint"] = sympy.factorint(int(expression))
     elif symbols:
         analysis["derivatives"] = {
@@ -2834,18 +2860,22 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
         if len(symbols) == 1:
             try:
                 analysis["solutions"] = sympy.solve(expression, symbols[0])
-            except Exception:
+            except _expected_sympy_errors():
                 analysis["solutions"] = []
             try:
                 with _suppress_pole_error(sympy):
                     analysis["series"] = sympy.series(expression, symbols[0], 0, 6)
-            except Exception:
+            except _expected_sympy_errors():
                 pass
             try:
                 period = sympy.periodicity(expression, symbols[0])
                 if period is not None:
                     analysis["periodicity"] = period
-            except Exception:
+            except AttributeError:
+                # Non-Basic values supplied by embedders may expose symbols
+                # without supporting SymPy's substitution protocol.
+                pass
+            except _expected_sympy_errors():
                 pass
         # Optional simplifications, reported only when they change anything
         # (calcpy's info job applies the same rule).
@@ -2854,7 +2884,7 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
                 gaussian = sympy.factor(expression, gaussian=True)
                 if gaussian != analysis["factored"]:
                     analysis["factored_gaussian"] = gaussian
-        except Exception:
+        except _expected_sympy_errors():
             pass
         for key, candidate in (
             ("apart", _safe_call(sympy.apart, expression)),
@@ -2867,7 +2897,7 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
             doit_result = expression.doit()
             if doit_result != expression:
                 analysis["doit"] = doit_result
-        except Exception:
+        except _expected_sympy_errors():
             pass
     if isinstance(expression, sympy.MatrixBase):
         _analyse_matrix(sympy, expression, analysis)
@@ -2879,7 +2909,7 @@ def _safe_call(function: Callable[..., Any], *arguments: Any) -> Any:
     """Call ``function`` and return None instead of raising (best-effort)."""
     try:
         return function(*arguments)
-    except Exception:
+    except _expected_sympy_errors():
         return None
 
 
@@ -3182,7 +3212,7 @@ def format_symbolic_result(result: Any, precision: int = 15) -> str:
             approximate_text = render(approximate)
             if approximate_text != exact:
                 return f"{exact} ≈ {approximate_text}"
-        except Exception:
+        except _expected_sympy_errors():
             pass
     return exact
 
@@ -3217,7 +3247,7 @@ def symbolic_json_result(result: Any, *, precision: int = 15) -> dict[str, Any]:
             approximation = sympy.N(result, precision)
             if approximation != result:
                 payload["approx"] = encode(approximation)
-        except Exception:
+        except _expected_sympy_errors():
             pass
     return payload
 
@@ -3246,12 +3276,16 @@ class SymbolicSession:
         unit_prefixes: bool = False,
     ) -> None:
         self.style = coerce_style(style)
+        if type(unit_prefixes) is not bool:
+            raise CalculatorError(
+                "calculator_input", parameter="unit_prefixes", expected="a boolean"
+            )
         self.assumptions = _normalise_assumptions(assumptions)
         self._variables: dict[str, Any] = {}
         self._ans: Any = None
         self._history: list[Any] = []
         self.last_assignment: str | None = None
-        self._unit_prefixes = bool(unit_prefixes)
+        self._unit_prefixes = unit_prefixes
 
     @property
     def variables(self) -> Mapping[str, Any]:

@@ -23,6 +23,54 @@ except CalculatorError as error:
     assert error.code == "resource_limit"
 ```
 
+## Session persistence and calculator defaults
+
+Save and restore a numeric session with its settings, variables, `ans`, and
+history. The symbolic session offers the same `save_to` / `load_from` methods
+and also persists symbol assumptions. The JSON format uses explicit allowed
+tags rather than pickle; malformed input is rejected before the existing
+session is changed. Session files are limited to 5 MiB and config files to
+1 MiB. Writes use an atomic replacement.
+
+```python
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from faridasadov_calculator import (
+    CalculatorConfig,
+    CalculatorSession,
+    load_config,
+    save_config,
+)
+
+with TemporaryDirectory() as directory:
+    session_path = Path(directory) / "session.json"
+    original = CalculatorSession(style="comma", precision=40, bit_width=16)
+    original.evaluate("rate = 1,25")
+    original.save_to(session_path)
+
+    restored = CalculatorSession()
+    restored.load_from(session_path)
+    assert restored.evaluate("rate + 1") == Decimal("2.25")
+    assert restored.precision == 40
+    assert restored.bit_width == 16
+
+    config_path = Path(directory) / "config.json"
+    config = CalculatorConfig(
+        style="comma", precision=40, angle_unit="degrees", unit_prefixes=True
+    )
+    save_config(config, config_path)
+    assert load_config(config_path) == config
+```
+
+`load_config()` and `save_config()` use
+`$XDG_CONFIG_HOME/calculator/config.json` (or `~/.config/calculator/config.json`)
+when no path is supplied. The CLI reads a config only when passed `--config
+PATH`; explicit CLI options take precedence over the config defaults. Unknown
+JSON config keys are retained in `CalculatorConfig.extra` for forward
+compatibility, while known fields and saved values are strictly type-checked.
+
 ## Named numeric values
 
 Named constants accept integers, floats, and finite `Decimal` values. Integer

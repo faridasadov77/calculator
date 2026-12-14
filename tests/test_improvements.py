@@ -46,7 +46,7 @@ def test_raw_preserves_domain_error(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_display_parses_once() -> None:
-    with patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser:
+    with patch("faridasadov_calculator.evaluator.tokenize", wraps=tokenize) as parser:
         assert evaluate_for_display("sin(pi)+2", NumberStyle.AUTO) == 2
     parser.assert_called_once()
 
@@ -54,7 +54,7 @@ def test_display_parses_once() -> None:
 @pytest.mark.parametrize("expression", ["2+2", "1/0", "(-1)**sin(pi)"])
 def test_display_error_paths_parse_once(expression: str) -> None:
     with (
-        patch("faridasadov_calculator.core.tokenize", wraps=tokenize) as parser,
+        patch("faridasadov_calculator.evaluator.tokenize", wraps=tokenize) as parser,
         contextlib.suppress(CalculatorError),
     ):
         evaluate_for_display(expression, NumberStyle.AUTO)

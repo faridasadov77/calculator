@@ -624,12 +624,47 @@ evaluating Python:
   with `≠`. Results beyond the 4096-bit presentation limit raise a
   structured `display_limit` error instead of being expanded.
 
-Sessions persist locally as JSON (no pickle): `session.save_to(path)` /
-`session.load_from(path)`, or the CLI `--session-file PATH` flag, which
-loads variables at startup and saves them back at exit. Defaults can be
-stored in a JSON config file selected with `--config PATH`
-(`load_config` / `save_config`, see `CalculatorConfig`); command-line
-flags always win over the config file.
+Sessions persist locally as bounded JSON (no pickle or executable input):
+`session.save_to(path)` / `session.load_from(path)`, or the CLI
+`--session-file PATH` flag. The CLI loads one numeric or symbolic session at
+startup and saves it on normal exit (including at the end of a batch), so
+variables, `ans`, and history can continue across invocations. Successful
+batch lines are retained even if another line in that batch failed. Numeric
+sessions retain number style, Decimal precision, angle unit, bit width, and
+engineering-prefix mode; symbolic sessions retain style, prefix mode, and
+symbol assumptions. Numeric and symbolic files are intentionally not
+interchangeable. The reader validates the whole document before changing a
+session, rejects unsupported value tags, and limits session files to 5 MiB
+(config files to 1 MiB). Atomic replacement means readers never see a partial
+JSON file; a failure before replacement leaves the previous file intact. If an
+existing CLI session file cannot be read or validated, the CLI warns and will
+not overwrite it. Explicit session-related CLI flags override stored session
+settings.
+
+CLI defaults can be stored in a JSON config file selected with
+`--config PATH`; it is not loaded implicitly. Supported keys are `style`,
+`precision`, `angle_unit`, `bit_width`, `unit_prefixes`, `cas`, `language`, and
+`bases`. For example, save this as `calculator.json`:
+
+```json
+{
+  "style": "comma",
+  "precision": 40,
+  "angle_unit": "degrees",
+  "unit_prefixes": true,
+  "bases": true,
+  "bit_width": 16,
+  "language": "en"
+}
+```
+
+Then run `calculator --config calculator.json -e 'sin(30)'`. Explicit command
+options take precedence over config values; for number style, an explicit
+`main(..., style=...)` embedding argument wins first, followed by
+`--number-style`, `CALCULATOR_NUMBER_STYLE`, the config value, and finally the
+built-in `point` default. Use `load_config` / `save_config` with
+`CalculatorConfig` from Python; unknown config keys are retained in
+`CalculatorConfig.extra` for forward compatibility.
 
 ## Number formats and locale
 
@@ -879,11 +914,13 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_cas.py` | safe symbolic parsing, SymPy operations, matrices, limits, rendering, and CLI CAS modes |
 | `tests/test_calcpy_features.py` | postfix/Unicode math symbols, safe `:=` function definitions, automatic equation solving, and size/prefix arithmetic |
 | `tests/test_calcpy_parity.py` | `^^` xor, Unicode aliases, session history, tuple-bound calculus, LaTeX input, date literals, persistence and config |
+| `tests/test_persistence_hardening.py` | JSON/session bounds, allow-listed symbolic values, settings validation, and failure-atomic restoration |
 | `tests/test_advanced_math.py` | Aggregates, percentages, complex arithmetic, polynomial algebra, and unit conversions |
 | `tests/test_offline_calculators.py` | Finance, health, date, geometry, unit, and secure offline utility calculators |
 | `tests/test_tools_cli.py` | JSON CLI subcommands and the installed-style module entry point |
 | `tests/test_cli_safety.py` | safe diagnostics, bounded input and round-trip display |
 | `tests/test_cli_preview.py` | live preview results and session-state isolation |
+| `tests/test_cli_repl.py` | direct batch-driver defaults and radix-render error paths |
 | `tests/test_strict_syntax.py` | syntax validation and error messages |
 | `tests/test_internals.py` | validator, `to_rpn` and `eval_rpn` defensive guards |
 | `tests/test_oracle.py` | differential tests against CPython's `eval` as an oracle |

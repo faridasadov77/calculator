@@ -7,7 +7,7 @@ import sys
 from dataclasses import asdict, is_dataclass
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
-from typing import Sequence, TextIO
+from typing import Any, NoReturn, Sequence, TextIO
 
 from .dates import add_date_interval, age_on, days_between
 from .errors import CalculatorError
@@ -59,10 +59,59 @@ def _time_argument(value: str) -> time:
         raise argparse.ArgumentTypeError("time must use HH:MM[:SS] format") from None
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _ParserExit(Exception):
+    """Internal signal used to turn argparse exits into integer return values."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+
+class _ToolsArgumentParser(argparse.ArgumentParser):
+    """Argument parser whose output is capturable by :func:`main`."""
+
+    def __init__(
+        self,
+        *args: Any,
+        stdout: TextIO | None = None,
+        stderr: TextIO | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.output = sys.stdout if stdout is None else stdout
+        self.errors = sys.stderr if stderr is None else stderr
+
+    def _print_message(self, message: str, file: Any = None) -> None:
+        if not message:
+            return
+        target = (
+            self.output
+            if file is sys.stdout
+            else self.errors
+            if file is sys.stderr
+            else file
+        )
+        if target is not None:
+            target.write(message)
+
+    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
+        if message:
+            target = self.output if status == 0 else self.errors
+            self._print_message(message, target)
+        raise _ParserExit(status)
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(self.errors)
+        self.exit(2, f"{self.prog}: error: {message}\n")
+
+
+def _parser(
+    *, stdout: TextIO | None = None, stderr: TextIO | None = None
+) -> argparse.ArgumentParser:
+    parser = _ToolsArgumentParser(
         prog="calculator-tools",
         description="Offline calculators for finance, health, dates/times, geometry, and utilities. Output is JSON.",
+        stdout=stdout,
+        stderr=stderr,
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -181,6 +230,9 @@ def _parser() -> argparse.ArgumentParser:
     random.add_argument("minimum", type=int)
     random.add_argument("maximum", type=int)
     random.add_argument("--count", type=int, default=1)
+    for child in commands.choices.values():
+        setattr(child, "output", parser.output)
+        setattr(child, "errors", parser.errors)
     return parser
 
 
@@ -283,8 +335,11 @@ def main(
     """Run ``calculator-tools`` and return an exit status instead of exiting."""
     output = sys.stdout if stdout is None else stdout
     errors = sys.stderr if stderr is None else stderr
-    parser = _parser()
-    args = parser.parse_args(argv)
+    parser = _parser(stdout=output, stderr=errors)
+    try:
+        args = parser.parse_args(argv)
+    except _ParserExit as exit_signal:
+        return exit_signal.status
     try:
         result = _dispatch(args)
         if is_dataclass(result) and not isinstance(result, type):

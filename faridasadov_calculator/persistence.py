@@ -9,19 +9,55 @@ strictly local and eval-free.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
+import math
 import os
+import re
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .errors import CalculatorError
-from .number import validate_precision
+from .functions import AngleUnit
+from .number import NumberStyle, coerce_style, validate_precision
 
 SESSION_FORMAT = 1
+MAX_SESSION_FILE_SIZE = 5 * 1024 * 1024
+MAX_CONFIG_FILE_SIZE = 1024 * 1024
+MAX_SESSION_JSON_DEPTH = 64
+MAX_SESSION_COLLECTION_ITEMS = 10_000
+MAX_SESSION_JSON_NODES = 100_000
+MAX_SESSION_MATRIX_DIMENSION = 128
+_MAX_SYMBOLIC_FLOAT_PRECISION = 16_384
+_SESSION_NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
+_SYMBOLIC_ASSUMPTIONS = frozenset(
+    {
+        "algebraic",
+        "composite",
+        "even",
+        "finite",
+        "imaginary",
+        "infinite",
+        "integer",
+        "irrational",
+        "negative",
+        "noninteger",
+        "nonnegative",
+        "nonpositive",
+        "nonzero",
+        "odd",
+        "positive",
+        "prime",
+        "rational",
+        "real",
+        "transcendental",
+    }
+)
 
 _SYMBOLIC_FUNCTIONS = frozenset(
     {
@@ -61,16 +97,153 @@ _ATOM_TEXT = {
     "NegativeInfinity": "-oo",
     "NaN": "nan",
     "Exp1": "E",
+    "ImaginaryUnit": "I",
     "Pi": "pi",
+    "ComplexInfinity": "zoo",
 }
 
 
 def _unsupported() -> CalculatorError:
     return CalculatorError(
         "calculator_input",
-        parameter="value",
+        parameter="session file",
         expected="a supported session value",
     )
+
+
+def _invalid_session(expected: str = "a valid session document") -> CalculatorError:
+    return CalculatorError(
+        "calculator_input", parameter="session file", expected=expected
+    )
+
+
+def _validate_json_tree(
+    data: Any,
+    *,
+    parameter: str = "session file",
+    allow_non_string_keys: bool = False,
+) -> None:
+    """Reject oversized or excessively nested decoded JSON without recursion.
+
+    ``decode_symbolic_value`` also accepts in-memory payloads, where legacy
+    symbol assumption maps may contain keys that the decoder intentionally
+    filters. Files parsed from JSON keep the stricter string-key rule.
+    """
+
+    def invalid(expected: str) -> CalculatorError:
+        return CalculatorError(
+            "calculator_input", parameter=parameter, expected=expected
+        )
+
+    pending: list[tuple[Any, int]] = [(data, 1)]
+    nodes = 0
+    while pending:
+        value, depth = pending.pop()
+        nodes += 1
+        if nodes > MAX_SESSION_JSON_NODES:
+            raise invalid(f"at most {MAX_SESSION_JSON_NODES} JSON values")
+        if depth > MAX_SESSION_JSON_DEPTH:
+            raise invalid(f"JSON nested no deeper than {MAX_SESSION_JSON_DEPTH}")
+        if isinstance(value, dict):
+            if len(value) > MAX_SESSION_COLLECTION_ITEMS:
+                raise invalid(
+                    f"collections of at most {MAX_SESSION_COLLECTION_ITEMS} items"
+                )
+            for key, item in value.items():
+                if not allow_non_string_keys and not isinstance(key, str):
+                    raise invalid("string object keys")
+                pending.append((item, depth + 1))
+        elif isinstance(value, list):
+            if len(value) > MAX_SESSION_COLLECTION_ITEMS:
+                raise invalid(
+                    f"collections of at most {MAX_SESSION_COLLECTION_ITEMS} items"
+                )
+            pending.extend((item, depth + 1) for item in value)
+        elif value is None or type(value) in {str, bool, int, float}:
+            if isinstance(value, float) and not math.isfinite(value):
+                raise invalid("finite JSON numbers")
+        else:
+            raise invalid("JSON-compatible values")
+
+
+def _parse_json_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("non-finite JSON number")
+    return value
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"invalid JSON numeric constant: {value}")
+
+
+def _read_json_file(path: Path, *, max_bytes: int, parameter: str) -> Any:
+    """Read one bounded UTF-8 JSON document, rejecting deep and non-finite data."""
+    try:
+        with path.open("rb") as source:
+            raw = source.read(max_bytes + 1)
+    except (OSError, ValueError):
+        raise CalculatorError(
+            "calculator_input", parameter=parameter, expected="readable JSON"
+        ) from None
+    if len(raw) > max_bytes:
+        raise CalculatorError(
+            "calculator_input",
+            parameter=parameter,
+            expected=f"at most {max_bytes} bytes",
+        )
+    try:
+        text = raw.decode("utf-8")
+        data = json.loads(
+            text, parse_float=_parse_json_float, parse_constant=_reject_json_constant
+        )
+        _validate_json_tree(data, parameter=parameter)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise CalculatorError(
+            "calculator_input", parameter=parameter, expected="readable JSON"
+        ) from None
+    return data
+
+
+def _validate_serialized_size(text: str, *, max_bytes: int, parameter: str) -> None:
+    if len(text.encode("utf-8")) > max_bytes:
+        raise CalculatorError(
+            "calculator_input",
+            parameter=parameter,
+            expected=f"at most {max_bytes} bytes",
+        )
+
+
+def _atomic_write_text(target: Path, text: str) -> None:
+    """Durably write text beside ``target`` and atomically replace it."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as output:
+            temporary = output.name
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, target)
+        temporary = None
+        if os.name != "nt":
+            directory_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        if temporary is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(temporary)
 
 
 def _sympy() -> Any:
@@ -95,8 +268,12 @@ def encode_symbolic_value(value: Any) -> Any:
     if isinstance(value, int):
         return {"int": str(value)}
     if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise _unsupported()
         return {"decimal": str(value)}
     if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _unsupported()
         return {"float_num": repr(value)}
     if isinstance(value, str):
         return {"str": value}
@@ -172,103 +349,230 @@ def encode_symbolic_value(value: Any) -> Any:
 
 def decode_symbolic_value(data: Any) -> Any:
     """Rebuild a value written by :func:`encode_symbolic_value` safely."""
-    return _decode(data, {})
+    _validate_json_tree(data, allow_non_string_keys=True)
+    try:
+        return _decode(data, {})
+    except CalculatorError:
+        raise
+    except (
+        ArithmeticError,
+        IndexError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ):
+        raise _unsupported() from None
+
+
+def _decode_integer_text(value: Any) -> int:
+    if (
+        not isinstance(value, str)
+        or re.fullmatch(r"-?(?:0|[1-9][0-9]*)", value) is None
+    ):
+        raise _unsupported()
+    return int(value)
 
 
 def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
     if not isinstance(data, dict):
         raise _unsupported()
     if "op" in data or "func" in data:
-        if set(data) != {"op", "args"} and set(data) != {"func", "args"}:
+        if set(data) not in ({"op", "args"}, {"func", "args"}):
             raise _unsupported()
-        args = [_decode(item, local_symbols) for item in data["args"]]
+        encoded_args = data["args"]
+        if not isinstance(encoded_args, list):
+            raise _unsupported()
+        args = [_decode(item, local_symbols) for item in encoded_args]
         sympy = _sympy()
         if "op" in data:
-            constructors = {
-                "Add": sympy.Add,
-                "Mul": sympy.Mul,
-                "Pow": sympy.Pow,
-            }
-            constructor = constructors.get(str(data["op"]))
+            if not isinstance(data["op"], str):
+                raise _unsupported()
+            constructors = {"Add": sympy.Add, "Mul": sympy.Mul, "Pow": sympy.Pow}
+            constructor = constructors.get(data["op"])
             if constructor is None:
                 raise _unsupported()
             return constructor(*args)
-        name = str(data["func"])
-        if name not in _SYMBOLIC_FUNCTIONS:
+        name = data["func"]
+        if not isinstance(name, str) or name not in _SYMBOLIC_FUNCTIONS:
             raise _unsupported()
         return getattr(sympy, name)(*args)
     if len(data) != 1:
         raise _unsupported()
     ((tag, payload),) = data.items()
     if tag == "bool":
-        return bool(payload)
+        if type(payload) is not bool:
+            raise _unsupported()
+        return payload
     if tag == "int":
-        return _sympy().Integer(int(payload))
+        return _sympy().Integer(_decode_integer_text(payload))
     if tag == "decimal":
-        return Decimal(str(payload))
+        if not isinstance(payload, str):
+            raise _unsupported()
+        decimal_value = Decimal(payload)
+        if not decimal_value.is_finite():
+            raise _unsupported()
+        return decimal_value
     if tag == "float_num":
-        return float(payload)
+        if not isinstance(payload, str):
+            raise _unsupported()
+        float_value = float(payload)
+        if not math.isfinite(float_value):
+            raise _unsupported()
+        return float_value
     if tag == "str":
-        return str(payload)
+        if not isinstance(payload, str):
+            raise _unsupported()
+        return payload
     if tag == "datetime":
-        return datetime.fromisoformat(str(payload))
+        if not isinstance(payload, str):
+            raise _unsupported()
+        return datetime.fromisoformat(payload)
     if tag == "timedelta":
-        return timedelta(seconds=float(payload))
-    if tag == "list":
-        return [_decode(item, local_symbols) for item in payload]
-    if tag == "tuple":
-        return tuple(_decode(item, local_symbols) for item in payload)
-    if tag == "set":
-        return {_decode(item, local_symbols) for item in payload}
+        if not isinstance(payload, str):
+            raise _unsupported()
+        seconds = float(payload)
+        if not math.isfinite(seconds):
+            raise _unsupported()
+        return timedelta(seconds=seconds)
+    if tag in {"list", "tuple", "set"}:
+        if not isinstance(payload, list):
+            raise _unsupported()
+        values = [_decode(item, local_symbols) for item in payload]
+        if tag == "list":
+            return values
+        if tag == "tuple":
+            return tuple(values)
+        return set(values)
     if tag == "dict":
-        return {
-            _decode(key, local_symbols): _decode(item, local_symbols)
-            for key, item in payload
-        }
+        if not isinstance(payload, list):
+            raise _unsupported()
+        decoded_mapping = {}
+        for pair in payload:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise _unsupported()
+            key = _decode(pair[0], local_symbols)
+            value = _decode(pair[1], local_symbols)
+            decoded_mapping[key] = value
+        return decoded_mapping
     if tag == "rational":
-        return _sympy().Rational(int(payload[0]), int(payload[1]))
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 2
+            or any(not isinstance(part, str) for part in payload)
+        ):
+            raise _unsupported()
+        numerator, denominator = (_decode_integer_text(part) for part in payload)
+        if denominator == 0:
+            raise _unsupported()
+        return _sympy().Rational(numerator, denominator)
     if tag == "float":
-        return _sympy().Float(str(payload[0]), int(payload[1]))
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 2
+            or not isinstance(payload[0], str)
+            or isinstance(payload[1], bool)
+            or not isinstance(payload[1], int)
+            or not 2 <= payload[1] <= _MAX_SYMBOLIC_FLOAT_PRECISION
+        ):
+            raise _unsupported()
+        value = _sympy().Float(payload[0], payload[1])
+        if value.is_finite is not True:
+            raise _unsupported()
+        return value
     if tag == "symbol":
-        name, assumptions = payload
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 2
+            or not isinstance(payload[0], str)
+            or not payload[0]
+            or not isinstance(payload[1], dict)
+        ):
+            raise _unsupported()
+        name, raw_assumptions = payload
         if name in local_symbols:
             return local_symbols[name]
-        clean = {
-            key: bool(flag)
-            for key, flag in dict(assumptions).items()
-            if isinstance(key, str)
+        assumptions = {
+            key: flag
+            for key, flag in raw_assumptions.items()
+            if isinstance(key, str) and type(flag) is bool
         }
-        return _sympy().Symbol(str(name), **clean)
+        return _sympy().Symbol(name, **assumptions)
     if tag == "matrix":
+        if not isinstance(payload, list) or len(payload) > MAX_SESSION_MATRIX_DIMENSION:
+            raise _unsupported()
+        if any(not isinstance(row, list) for row in payload):
+            raise _unsupported()
+        if any(len(row) > MAX_SESSION_MATRIX_DIMENSION for row in payload):
+            raise _unsupported()
+        if payload and any(len(row) != len(payload[0]) for row in payload):
+            raise _unsupported()
         sympy = _sympy()
         rows = [[_decode(cell, local_symbols) for cell in row] for row in payload]
         return sympy.ImmutableMatrix(rows) if rows else sympy.ImmutableMatrix([])
     if tag == "lambda":
+        if not isinstance(payload, dict) or set(payload) != {"params", "body"}:
+            raise _unsupported()
+        params = payload["params"]
+        if (
+            not isinstance(params, list)
+            or len(params) > MAX_SESSION_COLLECTION_ITEMS
+            or any(not isinstance(name, str) or not name for name in params)
+            or len(set(params)) != len(params)
+        ):
+            raise _unsupported()
         sympy = _sympy()
-        params = [str(name) for name in payload["params"]]
         symbols = {name: sympy.Symbol(name) for name in params}
         body = _decode(payload["body"], symbols)
         return sympy.Lambda(tuple(symbols[name] for name in params), body)
     if tag == "matrix_symbol":
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 3
+            or not isinstance(payload[0], str)
+            or not payload[0]
+            or any(
+                isinstance(size, bool) or not isinstance(size, int)
+                for size in payload[1:]
+            )
+            or any(
+                not 1 <= size <= MAX_SESSION_MATRIX_DIMENSION for size in payload[1:]
+            )
+        ):
+            raise _unsupported()
         name, rows, cols = payload
-        return _sympy().MatrixSymbol(str(name), int(rows), int(cols))
+        return _sympy().MatrixSymbol(name, rows, cols)
     if tag == "permutation":
+        if not isinstance(payload, list):
+            raise _unsupported()
         permutation_type = importlib.import_module("sympy.combinatorics").Permutation
-        try:
-            result = None
-            for cycle in payload:
-                piece = permutation_type(*[int(value) for value in cycle])
-                result = piece if result is None else result * piece
-        except (TypeError, ValueError):
-            raise _unsupported() from None
-        return result if result is not None else permutation_type(0)
+        permutation_result: Any | None = None
+        for cycle in payload:
+            if not isinstance(cycle, list) or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                for value in cycle
+            ):
+                raise _unsupported()
+            piece = permutation_type(*cycle)
+            permutation_result = (
+                piece if permutation_result is None else permutation_result * piece
+            )
+        return (
+            permutation_result
+            if permutation_result is not None
+            else permutation_type(0)
+        )
     if tag == "atom":
+        if not isinstance(payload, str):
+            raise _unsupported()
         sympy = _sympy()
         atoms = {
             "oo": sympy.oo,
             "-oo": sympy.S.NegativeInfinity,
             "nan": sympy.S.NaN,
+            "zoo": sympy.S.ComplexInfinity,
             "E": sympy.E,
+            "I": sympy.I,
             "pi": sympy.pi,
         }
         if payload not in atoms:
@@ -284,10 +588,16 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
 
 def _encode_numeric_value(value: Any) -> Any:
     if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise _unsupported()
         return {"decimal": str(value)}
     if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _unsupported()
         return {"float_num": repr(value)}
-    return {"str": str(value)}
+    if isinstance(value, str):
+        return {"str": value}
+    raise _unsupported()
 
 
 def session_to_data(session: Any) -> dict[str, Any]:
@@ -297,7 +607,7 @@ def session_to_data(session: Any) -> dict[str, Any]:
             "format": SESSION_FORMAT,
             "kind": "symbolic",
             "style": session.style.value,
-            "unit_prefixes": bool(session._unit_prefixes),
+            "unit_prefixes": session._unit_prefixes,
             "assumptions": {
                 name: dict(values) for name, values in session.assumptions.items()
             },
@@ -319,7 +629,7 @@ def session_to_data(session: Any) -> dict[str, Any]:
         "precision": session.precision,
         "angle_unit": session.angle_unit.value,
         "bit_width": session.bit_width,
-        "unit_prefixes": bool(session._unit_prefixes),
+        "unit_prefixes": session._unit_prefixes,
         "variables": {
             name: _encode_numeric_value(value)
             for name, value in session._variables.items()
@@ -332,63 +642,202 @@ def session_to_data(session: Any) -> dict[str, Any]:
 
 
 def save_session(session: Any, path: str | os.PathLike[str]) -> Path:
-    """Write session state to ``path`` as JSON. Returns the written path."""
+    """Atomically write session state to ``path`` as JSON."""
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(
-        json.dumps(session_to_data(session), ensure_ascii=False, indent=1),
-        encoding="utf-8",
+    data = session_to_data(session)
+    _validate_json_tree(data)
+    text = json.dumps(data, ensure_ascii=False, indent=1)
+    _validate_serialized_size(
+        text, max_bytes=MAX_SESSION_FILE_SIZE, parameter="session file"
     )
+    _atomic_write_text(target, text)
     return target
 
 
-def load_session_data(session: Any, data: dict[str, Any]) -> None:
-    """Restore session state previously written by :func:`session_to_data`.
-
-    Loading is failure-atomic: every encoded value is decoded and validated
-    into temporary state first, and the session is only cleared once the
-    whole file has decoded successfully. A corrupt or unsupported file
-    therefore leaves the caller's existing variables, answer, and history
-    untouched.
-    """
-    if data.get("format") != SESSION_FORMAT:
-        raise CalculatorError(
-            "calculator_input", parameter="session file", expected="format 1"
+def _validated_session_settings(
+    session: Any, data: Mapping[str, Any], overrides: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """Validate persisted settings and any explicit CLI setting overrides."""
+    symbolic = hasattr(session, "assumptions")
+    allowed = {"style", "unit_prefixes"}
+    if not symbolic:
+        allowed |= {"precision", "angle_unit", "bit_width"}
+    settings: dict[str, Any] = {
+        "style": session.style,
+        "unit_prefixes": session._unit_prefixes,
+    }
+    if not symbolic:
+        settings.update(
+            precision=session.precision,
+            angle_unit=session.angle_unit,
+            bit_width=session.bit_width,
         )
+    for key in allowed:
+        if key in data:
+            settings[key] = data[key]
+    if overrides is not None:
+        if not isinstance(overrides, Mapping) or any(
+            key not in allowed for key in overrides
+        ):
+            raise _invalid_session("known session setting overrides")
+        settings.update(overrides)
+
+    raw_style = settings["style"]
+    if not isinstance(raw_style, (str, NumberStyle)):
+        raise _invalid_session("a valid number style")
+    try:
+        settings["style"] = coerce_style(raw_style)
+    except CalculatorError:
+        raise _invalid_session("a valid number style") from None
+    if type(settings["unit_prefixes"]) is not bool:
+        raise _invalid_session("a boolean unit_prefixes setting")
+    if not symbolic:
+        try:
+            settings["precision"] = validate_precision(settings["precision"])
+        except CalculatorError:
+            raise _invalid_session("precision from 2 through 1000 or null") from None
+        angle_unit = settings["angle_unit"]
+        if not isinstance(angle_unit, (str, AngleUnit)):
+            raise _invalid_session("angle_unit radians or degrees")
+        try:
+            settings["angle_unit"] = AngleUnit(angle_unit)
+        except (TypeError, ValueError):
+            raise _invalid_session("angle_unit radians or degrees") from None
+        width = settings["bit_width"]
+        if (
+            isinstance(width, bool)
+            or not isinstance(width, int)
+            or not 1 <= width <= 64
+        ):
+            raise _invalid_session("bit_width from 1 through 64")
+    return settings
+
+
+def _validated_mapping(data: Any, *, expected: str) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise _invalid_session(expected)
+    if any(not isinstance(name, str) or not name for name in data):
+        raise _invalid_session("non-empty string variable names")
+    return data
+
+
+def _validated_history(data: Any) -> list[Any]:
+    if not isinstance(data, list):
+        raise _invalid_session("a history array")
+    if len(data) > MAX_SESSION_COLLECTION_ITEMS:
+        raise _invalid_session(
+            f"at most {MAX_SESSION_COLLECTION_ITEMS} history entries"
+        )
+    return data
+
+
+def load_session_data(
+    session: Any,
+    data: dict[str, Any],
+    *,
+    settings_overrides: Mapping[str, Any] | None = None,
+) -> None:
+    """Restore state written by :func:`session_to_data`.
+
+    Values, collection shapes, and settings are decoded into temporary state
+    before the session is cleared, so malformed input is failure-atomic.
+    ``settings_overrides`` is intended for explicit CLI settings that must
+    take precedence over values stored in a session file.
+    """
+    if not isinstance(data, dict):
+        raise _invalid_session("a JSON object")
+    _validate_json_tree(data)
+    if type(data.get("format")) is not int or data.get("format") != SESSION_FORMAT:
+        raise _invalid_session("format 1")
     symbolic = hasattr(session, "assumptions")
     expected_kind = "symbolic" if symbolic else "numeric"
+    allowed_fields = (
+        {
+            "format",
+            "kind",
+            "style",
+            "unit_prefixes",
+            "assumptions",
+            "variables",
+            "ans",
+            "history",
+        }
+        if symbolic
+        else {
+            "format",
+            "kind",
+            "style",
+            "precision",
+            "angle_unit",
+            "bit_width",
+            "unit_prefixes",
+            "variables",
+            "ans",
+            "history",
+        }
+    )
+    if any(key not in allowed_fields for key in data):
+        raise _invalid_session("known session fields")
     if data.get("kind") != expected_kind:
-        raise CalculatorError(
-            "calculator_input",
-            parameter="session file",
-            expected=f"a {expected_kind} session",
+        raise _invalid_session(f"a {expected_kind} session")
+    try:
+        settings = _validated_session_settings(session, data, settings_overrides)
+        raw_variables = _validated_mapping(
+            data.get("variables", {}), expected="a variables object"
         )
-    if symbolic:
-        assumptions = {
-            str(name): {str(k): bool(v) for k, v in dict(values).items()}
-            for name, values in dict(data.get("assumptions") or {}).items()
-        }
-        variables = {
-            str(name): decode_symbolic_value(value)
-            for name, value in dict(data.get("variables") or {}).items()
-        }
-        ans = (
-            decode_symbolic_value(data["ans"]) if data.get("ans") is not None else None
-        )
-        history = [decode_symbolic_value(value) for value in data.get("history") or []]
-        session.reset()
-        session.assumptions = assumptions
-        session._variables = variables
-        session._ans = ans
-        session._history = history
-        return
-    variables = {
-        str(name): _decode_numeric_value(value)
-        for name, value in dict(data.get("variables") or {}).items()
-    }
-    ans = _decode_numeric_value(data["ans"]) if data.get("ans") is not None else None
-    history = [_decode_numeric_value(value) for value in data.get("history") or []]
+        raw_history = _validated_history(data.get("history", []))
+        if symbolic:
+            raw_assumptions = _validated_mapping(
+                data.get("assumptions", {}), expected="an assumptions object"
+            )
+            assumptions: dict[str, dict[str, bool]] = {}
+            for name, values in raw_assumptions.items():
+                if (
+                    _SESSION_NAME_RE.fullmatch(name) is None
+                    or not isinstance(values, dict)
+                    or any(
+                        key not in _SYMBOLIC_ASSUMPTIONS or type(flag) is not bool
+                        for key, flag in values.items()
+                    )
+                ):
+                    raise _invalid_session("valid boolean symbol assumptions")
+                assumptions[name] = dict(values)
+            variables = {
+                name: decode_symbolic_value(value)
+                for name, value in raw_variables.items()
+            }
+            raw_ans = data.get("ans")
+            ans = decode_symbolic_value(raw_ans) if raw_ans is not None else None
+            history = [decode_symbolic_value(value) for value in raw_history]
+        else:
+            variables = {
+                name: _decode_numeric_value(value)
+                for name, value in raw_variables.items()
+            }
+            raw_ans = data.get("ans")
+            ans = _decode_numeric_value(raw_ans) if raw_ans is not None else None
+            history = [_decode_numeric_value(value) for value in raw_history]
+    except CalculatorError:
+        raise
+    except (
+        ArithmeticError,
+        IndexError,
+        KeyError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ):
+        raise _invalid_session() from None
+
     session.reset()
+    session.style = settings["style"]
+    session._unit_prefixes = settings["unit_prefixes"]
+    if symbolic:
+        session.assumptions = assumptions
+    else:
+        session.precision = settings["precision"]
+        session.angle_unit = settings["angle_unit"]
+        session.set_bit_width(settings["bit_width"])
     session._variables = variables
     session._ans = ans
     session._history = history
@@ -398,29 +847,44 @@ def _decode_numeric_value(data: Any) -> Any:
     if not isinstance(data, dict) or len(data) != 1:
         raise _unsupported()
     ((tag, payload),) = data.items()
-    if tag == "decimal":
-        return Decimal(str(payload))
-    if tag == "float_num":
-        return float(payload)
-    if tag == "str":
-        return str(payload)
+    try:
+        if tag == "decimal":
+            if not isinstance(payload, str):
+                raise _unsupported()
+            decimal_value = Decimal(payload)
+            if not decimal_value.is_finite():
+                raise _unsupported()
+            return decimal_value
+        if tag == "float_num":
+            if not isinstance(payload, str):
+                raise _unsupported()
+            float_value = float(payload)
+            if not math.isfinite(float_value):
+                raise _unsupported()
+            return float_value
+        if tag == "str":
+            if not isinstance(payload, str):
+                raise _unsupported()
+            return payload
+    except (ArithmeticError, TypeError, ValueError):
+        raise _unsupported() from None
     raise _unsupported()
 
 
-def load_session(session: Any, path: str | os.PathLike[str]) -> None:
-    """Load session state from a JSON file written by :func:`save_session`."""
+def load_session(
+    session: Any,
+    path: str | os.PathLike[str],
+    *,
+    settings_overrides: Mapping[str, Any] | None = None,
+) -> None:
+    """Load session state from a bounded JSON file written by :func:`save_session`."""
     target = Path(path)
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise CalculatorError(
-            "calculator_input", parameter="session file", expected="readable JSON"
-        ) from None
+    data = _read_json_file(
+        target, max_bytes=MAX_SESSION_FILE_SIZE, parameter="session file"
+    )
     if not isinstance(data, dict):
-        raise CalculatorError(
-            "calculator_input", parameter="session file", expected="a JSON object"
-        )
-    load_session_data(session, data)
+        raise _invalid_session("a JSON object")
+    load_session_data(session, data, settings_overrides=settings_overrides)
 
 
 # ---------------------------------------------------------------------------
@@ -450,27 +914,8 @@ def default_config_path() -> Path:
     return base / "calculator" / "config.json"
 
 
-def load_config(path: str | os.PathLike[str] | None = None) -> CalculatorConfig:
-    """Load configuration from ``path`` (default path when omitted).
-
-    A missing file yields defaults. Unknown keys are preserved in
-    ``extra`` for forward compatibility; wrong types raise
-    ``calculator_input``.
-    """
-    target = Path(path) if path is not None else default_config_path()
-    if not target.exists():
-        return CalculatorConfig()
-    try:
-        data = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise CalculatorError(
-            "calculator_input", parameter="config file", expected="readable JSON"
-        ) from None
-    if not isinstance(data, dict):
-        raise CalculatorError(
-            "calculator_input", parameter="config file", expected="a JSON object"
-        )
-    known = {
+_CONFIG_FIELDS = frozenset(
+    {
         "style",
         "precision",
         "angle_unit",
@@ -480,50 +925,124 @@ def load_config(path: str | os.PathLike[str] | None = None) -> CalculatorConfig:
         "language",
         "bases",
     }
-    extra = {key: value for key, value in data.items() if key not in known}
+)
+
+
+def _config_from_data(data: Any) -> CalculatorConfig:
+    """Validate a config object and retain unknown keys for forward compatibility."""
+    if not isinstance(data, dict):
+        raise CalculatorError(
+            "calculator_input", parameter="config file", expected="a JSON object"
+        )
+    _validate_json_tree(data, parameter="config file")
+    extra = {key: value for key, value in data.items() if key not in _CONFIG_FIELDS}
+
+    style = data.get("style")
+    if style is not None:
+        if type(style) is not str:
+            raise CalculatorError(
+                "calculator_input",
+                parameter="style",
+                expected="a valid number style or null",
+            )
+        try:
+            coerce_style(style)
+        except CalculatorError:
+            raise CalculatorError(
+                "calculator_input",
+                parameter="style",
+                expected="a valid number style or null",
+            ) from None
+
     precision = data.get("precision")
-    if precision is not None:
+    if precision is not None and type(precision) is not int:
+        raise CalculatorError(
+            "calculator_input",
+            parameter="precision",
+            expected="an integer 2..1000 or null",
+        )
+    try:
         precision = validate_precision(precision)
+    except CalculatorError:
+        raise CalculatorError(
+            "calculator_input",
+            parameter="precision",
+            expected="an integer 2..1000 or null",
+        ) from None
+
     bit_width = data.get("bit_width", 32)
-    if (
-        isinstance(bit_width, bool)
-        or not isinstance(bit_width, int)
-        or not 1 <= bit_width <= 64
-    ):
+    if type(bit_width) is not int or not 1 <= bit_width <= 64:
         raise CalculatorError(
             "calculator_input", parameter="bit_width", expected="an integer 1..64"
         )
-    angle_unit = str(data.get("angle_unit", "radians"))
-    if angle_unit not in {"radians", "degrees"}:
+    angle_unit = data.get("angle_unit", "radians")
+    if type(angle_unit) is not str or angle_unit not in {"radians", "degrees"}:
         raise CalculatorError(
             "calculator_input",
             parameter="angle_unit",
             expected="radians or degrees",
         )
     language = data.get("language")
-    if language is not None and language not in {"tr", "en"}:
+    if language is not None and (
+        type(language) is not str or language not in {"tr", "en"}
+    ):
         raise CalculatorError(
             "calculator_input", parameter="language", expected="tr or en"
         )
+
+    booleans: dict[str, bool] = {}
+    for key in ("unit_prefixes", "cas", "bases"):
+        flag = data.get(key, False)
+        if type(flag) is not bool:
+            raise CalculatorError(
+                "calculator_input", parameter=key, expected="a JSON boolean"
+            )
+        booleans[key] = flag
     return CalculatorConfig(
-        style=data.get("style"),
+        style=style,
         precision=precision,
         angle_unit=angle_unit,
         bit_width=bit_width,
-        unit_prefixes=bool(data.get("unit_prefixes", False)),
-        cas=bool(data.get("cas", False)),
+        unit_prefixes=booleans["unit_prefixes"],
+        cas=booleans["cas"],
         language=language,
-        bases=bool(data.get("bases", False)),
+        bases=booleans["bases"],
         extra=extra,
     )
+
+
+def load_config(path: str | os.PathLike[str] | None = None) -> CalculatorConfig:
+    """Load configuration from ``path`` (default path when omitted).
+
+    A missing file yields defaults. Unknown keys are preserved in ``extra``
+    for forward compatibility; incorrectly typed or invalid values raise
+    ``calculator_input``.
+    """
+    target = Path(path) if path is not None else default_config_path()
+    if not target.exists():
+        return CalculatorConfig()
+    data = _read_json_file(
+        target, max_bytes=MAX_CONFIG_FILE_SIZE, parameter="config file"
+    )
+    return _config_from_data(data)
 
 
 def save_config(
     config: CalculatorConfig, path: str | os.PathLike[str] | None = None
 ) -> Path:
-    """Write ``config`` as JSON to ``path`` (default config path)."""
-    target = Path(path) if path is not None else default_config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Validate and atomically write ``config`` to the selected path."""
+    if not isinstance(config, CalculatorConfig):
+        raise CalculatorError(
+            "calculator_input", parameter="config", expected="a CalculatorConfig"
+        )
+    if type(config.extra) is not dict or any(
+        not isinstance(key, str) or key in _CONFIG_FIELDS for key in config.extra
+    ):
+        raise CalculatorError(
+            "calculator_input",
+            parameter="extra",
+            expected="unknown string-keyed config fields",
+        )
     data = {
         "style": config.style,
         "precision": config.precision,
@@ -535,5 +1054,22 @@ def save_config(
         "bases": config.bases,
         **config.extra,
     }
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    validated = _config_from_data(data)
+    serialized = {
+        "style": validated.style,
+        "precision": validated.precision,
+        "angle_unit": validated.angle_unit,
+        "bit_width": validated.bit_width,
+        "unit_prefixes": validated.unit_prefixes,
+        "cas": validated.cas,
+        "language": validated.language,
+        "bases": validated.bases,
+        **validated.extra,
+    }
+    text = json.dumps(serialized, ensure_ascii=False, indent=1)
+    _validate_serialized_size(
+        text, max_bytes=MAX_CONFIG_FILE_SIZE, parameter="config file"
+    )
+    target = Path(path) if path is not None else default_config_path()
+    _atomic_write_text(target, text)
     return target

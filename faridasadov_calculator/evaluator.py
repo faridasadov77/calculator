@@ -13,7 +13,7 @@ from decimal import (
     Underflow as DecimalUnderflow,
 )
 from types import MappingProxyType
-from typing import Any, Mapping, cast
+from typing import Any, Mapping
 
 from .errors import CalculatorError
 from .functions import (
@@ -23,6 +23,8 @@ from .functions import (
     FUNCTIONS,
     OPERATORS,
     AngleUnit,
+    _apply_function,
+    _bitwise_not,
     _check_function_arity,
     _checked,
     _coerce_angle_unit,
@@ -44,6 +46,7 @@ from .tokenizer import (
     _relocate,
     _validate_tokens,
     insert_implicit_multiplication,
+    tokenize,
 )
 from .units import ENGINEERING_PREFIXES, SIZE_ABBREVIATIONS
 
@@ -71,13 +74,6 @@ _PRECEDENCE = {
     # the surrounding arithmetic so "x/1MB" is x / (1 * MB).
     "*u": 10,
 }
-
-
-def _core() -> Any:
-    """Late import so patched ``core.<name>`` lookups stay visible to callers."""
-    import faridasadov_calculator.core as core
-
-    return core
 
 
 def to_rpn(
@@ -340,15 +336,15 @@ def _eval_rpn(
                 )
                 continue
             if token == "bnot":
-                unary_value = _core()._bitwise_not(a)
-                checked = _checked(unary_value)
+                bitwise_value = _bitwise_not(a)
+                checked = _checked(bitwise_value)
                 stack.append(
                     _Percentage(checked)
                     if isinstance(operand, _Percentage)
                     else checked
                 )
                 continue
-            unary_value = (
+            unary_value: float | Decimal = (
                 a.copy_negate()
                 if token == "u-" and isinstance(a, Decimal)
                 else -a
@@ -379,7 +375,7 @@ def _eval_rpn(
             del stack[-arity:]
             try:
                 stack.append(
-                    _core()._apply_function(
+                    _apply_function(
                         name,
                         arguments,
                         angle_unit=angle_unit,
@@ -475,14 +471,11 @@ def evaluate_expression(
         precision=precision,
         unit_prefixes=unit_prefixes,
     )
-    return cast(
-        float | Decimal | str,
-        _core().eval_rpn(
-            rpn,
-            precision=precision,
-            angle_unit=angle_unit,
-            max_operations=max_operations,
-        ),
+    return eval_rpn(
+        rpn,
+        precision=precision,
+        angle_unit=angle_unit,
+        max_operations=max_operations,
     )
 
 
@@ -501,7 +494,7 @@ def _parse_expression(
     if not expr or not expr.strip():
         raise CalculatorError("empty_expression")
     tokens = insert_implicit_multiplication(
-        _core().tokenize(
+        tokenize(
             expr,
             style,
             names=names,
@@ -526,14 +519,11 @@ def _eval_display_rpn(
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     if raw_result is not None:
-        actual = cast(
-            float | Decimal | str,
-            _core().eval_rpn(
-                rpn,
-                precision=precision,
-                angle_unit=angle_unit,
-                max_operations=max_operations,
-            ),
+        actual = eval_rpn(
+            rpn,
+            precision=precision,
+            angle_unit=angle_unit,
+            max_operations=max_operations,
         )
         if (
             not isinstance(actual, str)
@@ -548,19 +538,16 @@ def _eval_display_rpn(
         return (
             actual
             if raw_result is not None
-            else cast(
-                float | Decimal | str,
-                _core().eval_rpn(
-                    rpn,
-                    precision=precision,
-                    angle_unit=angle_unit,
-                    max_operations=max_operations,
-                ),
+            else eval_rpn(
+                rpn,
+                precision=precision,
+                angle_unit=angle_unit,
+                max_operations=max_operations,
             )
         )
     if raw_result is None:
         try:
-            _core().eval_rpn(
+            eval_rpn(
                 rpn,
                 precision=precision,
                 angle_unit=angle_unit,
@@ -568,27 +555,21 @@ def _eval_display_rpn(
             )
         except ValueError as raw_error:
             try:
-                return cast(
-                    float | Decimal | str,
-                    _core().eval_rpn(
-                        rpn,
-                        display_roots=True,
-                        precision=precision,
-                        angle_unit=angle_unit,
-                        max_operations=max_operations,
-                    ),
+                return eval_rpn(
+                    rpn,
+                    display_roots=True,
+                    precision=precision,
+                    angle_unit=angle_unit,
+                    max_operations=max_operations,
                 )
             except (ValueError, OverflowError):
                 raise raw_error from None
-    return cast(
-        float | Decimal | str,
-        _core().eval_rpn(
-            rpn,
-            display_roots=True,
-            precision=precision,
-            angle_unit=angle_unit,
-            max_operations=max_operations,
-        ),
+    return eval_rpn(
+        rpn,
+        display_roots=True,
+        precision=precision,
+        angle_unit=angle_unit,
+        max_operations=max_operations,
     )
 
 
@@ -729,7 +710,13 @@ def describe_number(value: float | Decimal | str) -> dict[str, Any]:
                 if abs(integer).bit_length() <= 256:
                     factors = _sympy_module.factorint(integer)
                     report["factorint"] = {int(k): int(v) for k, v in factors.items()}
-            except Exception:
+            except (
+                ArithmeticError,
+                ImportError,
+                NotImplementedError,
+                TypeError,
+                ValueError,
+            ):
                 pass
     return report
 
@@ -823,13 +810,17 @@ class CalculatorSession:
         self.style = coerce_style(style)
         self.precision = validate_precision(precision)
         self.angle_unit = _coerce_angle_unit(angle_unit)
+        if type(unit_prefixes) is not bool:
+            raise CalculatorError(
+                "calculator_input", parameter="unit_prefixes", expected="a boolean"
+            )
         self._variables: dict[str, float | Decimal] = {}
         self._ans: float | Decimal | str | None = None
         self._history: list[float | Decimal | str] = []
         self.last_assignment: str | None = None
         self._bit_width: int = 32
         self.bit_overflow: bool = False
-        self._unit_prefixes = bool(unit_prefixes)
+        self._unit_prefixes = unit_prefixes
         self.set_bit_width(bit_width)
 
     @property

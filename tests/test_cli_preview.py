@@ -8,14 +8,15 @@ from typing import Callable
 
 import pytest
 
-from faridasadov_calculator import cli
+from faridasadov_calculator import CalculatorSession, SymbolicSession, cli
 from faridasadov_calculator.cli import (
     _create_preview_reader,
+    _create_symbolic_preview_reader,
     _is_tty,
+    _preview_history_names,
     _preview_result,
     _read_interactive_with_preview,
 )
-from faridasadov_calculator.core import CalculatorSession
 
 
 def test_preview_evaluates_valid_current_buffer() -> None:
@@ -47,6 +48,17 @@ def test_preview_uses_session_state_without_committing_changes() -> None:
     assert dict(session.variables) == variables_before
     assert session.ans == ans_before
     assert session.last_assignment == assignment_before
+
+
+def test_preview_history_lookup_ignores_invalid_and_unreferenced_slots() -> None:
+    session = CalculatorSession()
+    session.evaluate("2 + 0")
+    session.evaluate("4 + 0")
+
+    assert _preview_history_names(
+        session,
+        {"_", "_1", "_2", "_0", "_text", "_123456789", "ordinary"},
+    ) == {"_": 4.0, "_1": 2.0, "_2": 4.0}
 
 
 def test_preview_honors_decimal_precision_and_operation_budget() -> None:
@@ -129,6 +141,53 @@ def test_preview_reader_updates_english_and_turkish_toolbar(
 
     created[-1].default_buffer.text = "2 +"
     assert created[-1].bottom_toolbar() == FormattedText([])
+
+
+def test_symbolic_preview_uses_ans_and_history_without_mutating_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import prompt_toolkit
+    from prompt_toolkit.formatted_text import FormattedText
+
+    class FakePromptSession:
+        def __init__(self) -> None:
+            self.default_buffer = SimpleNamespace(text="x + ans + _1")
+
+        def prompt(
+            self,
+            prompt: str,
+            *,
+            bottom_toolbar: Callable[[], FormattedText],
+        ) -> str:
+            self.bottom_toolbar = bottom_toolbar
+            return str(self.default_buffer.text)
+
+    created: list[FakePromptSession] = []
+
+    def fake_prompt_session() -> FakePromptSession:
+        session = FakePromptSession()
+        created.append(session)
+        return session
+
+    monkeypatch.setattr(prompt_toolkit, "PromptSession", fake_prompt_session)
+    source = SymbolicSession()
+    source.evaluate("x = 3")
+    before = (dict(source.variables), source.ans, source.history)
+
+    reader = _create_symbolic_preview_reader(source, "en", max_operations=None)
+    assert reader is not None
+    assert reader("expression: ") == "x + ans + _1"
+    prompt_session = created[-1]
+    assert prompt_session.bottom_toolbar() == FormattedText(
+        [("class:bottom-toolbar", " Preview: 9 ")]
+    )
+    prompt_session.default_buffer.text = ""
+    assert prompt_session.bottom_toolbar() == FormattedText([])
+    prompt_session.default_buffer.text = "x?"
+    assert prompt_session.bottom_toolbar() == FormattedText([])
+    prompt_session.default_buffer.text = "x +"
+    assert prompt_session.bottom_toolbar() == FormattedText([])
+    assert (dict(source.variables), source.ans, source.history) == before
 
 
 def test_preview_reader_falls_back_when_dependency_is_missing(

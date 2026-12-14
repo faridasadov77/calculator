@@ -6,7 +6,7 @@ import re
 import sys
 from dataclasses import asdict, is_dataclass
 from datetime import date, time
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Sequence, TextIO
 
 from .dates import add_date_interval, age_on, days_between
@@ -28,6 +28,17 @@ from .utilities import (
     random_integers,
     subnet_info,
 )
+
+
+def _decimal_argument(value: str) -> Decimal:
+    """Parse a finite decimal for argparse, reporting ordinary input errors."""
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError("must be a finite decimal number") from None
+    if not number.is_finite():
+        raise argparse.ArgumentTypeError("must be a finite decimal number")
+    return number
 
 
 def _date_argument(value: str) -> date:
@@ -56,10 +67,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     loan = commands.add_parser("loan", help="monthly loan payment and amortization")
-    loan.add_argument("principal", type=Decimal)
-    loan.add_argument("annual_rate_percent", type=Decimal)
+    loan.add_argument("principal", type=_decimal_argument)
+    loan.add_argument("annual_rate_percent", type=_decimal_argument)
     loan.add_argument("term_months", type=int)
-    loan.add_argument("--extra-monthly-payment", type=Decimal, default=Decimal(0))
+    loan.add_argument(
+        "--extra-monthly-payment", type=_decimal_argument, default=Decimal(0)
+    )
     loan.add_argument(
         "--schedule", action="store_true", help="include every payment row"
     )
@@ -67,38 +80,40 @@ def _parser() -> argparse.ArgumentParser:
     compound = commands.add_parser(
         "compound", help="compound growth with periodic deposits"
     )
-    compound.add_argument("principal", type=Decimal)
-    compound.add_argument("annual_rate_percent", type=Decimal)
+    compound.add_argument("principal", type=_decimal_argument)
+    compound.add_argument("annual_rate_percent", type=_decimal_argument)
     compound.add_argument("years", type=int)
     compound.add_argument("--compounds-per-year", type=int, default=12)
-    compound.add_argument("--contribution-per-period", type=Decimal, default=Decimal(0))
+    compound.add_argument(
+        "--contribution-per-period", type=_decimal_argument, default=Decimal(0)
+    )
     compound.add_argument("--timing", choices=("beginning", "end"), default="end")
 
     simple = commands.add_parser("simple-interest", help="simple-interest projection")
-    simple.add_argument("principal", type=Decimal)
-    simple.add_argument("annual_rate_percent", type=Decimal)
-    simple.add_argument("years", type=Decimal)
+    simple.add_argument("principal", type=_decimal_argument)
+    simple.add_argument("annual_rate_percent", type=_decimal_argument)
+    simple.add_argument("years", type=_decimal_argument)
 
     sales_tax = commands.add_parser("sales-tax", help="tax-inclusive price")
-    sales_tax.add_argument("subtotal", type=Decimal)
-    sales_tax.add_argument("tax_rate_percent", type=Decimal)
+    sales_tax.add_argument("subtotal", type=_decimal_argument)
+    sales_tax.add_argument("tax_rate_percent", type=_decimal_argument)
 
     discount = commands.add_parser("discount", help="discounted price")
-    discount.add_argument("price", type=Decimal)
-    discount.add_argument("discount_percent", type=Decimal)
+    discount.add_argument("price", type=_decimal_argument)
+    discount.add_argument("discount_percent", type=_decimal_argument)
 
     tip = commands.add_parser("tip", help="tip and equal bill split")
-    tip.add_argument("bill", type=Decimal)
-    tip.add_argument("tip_percent", type=Decimal)
+    tip.add_argument("bill", type=_decimal_argument)
+    tip.add_argument("tip_percent", type=_decimal_argument)
     tip.add_argument("--people", type=int, default=1)
 
     bmi = commands.add_parser("bmi", help="BMI and healthy weight range")
-    bmi.add_argument("weight_kg", type=Decimal)
-    bmi.add_argument("height_m", type=Decimal)
+    bmi.add_argument("weight_kg", type=_decimal_argument)
+    bmi.add_argument("height_m", type=_decimal_argument)
 
     calories = commands.add_parser("calories", help="BMR and daily calorie estimate")
-    calories.add_argument("weight_kg", type=Decimal)
-    calories.add_argument("height_cm", type=Decimal)
+    calories.add_argument("weight_kg", type=_decimal_argument)
+    calories.add_argument("height_cm", type=_decimal_argument)
     calories.add_argument("age_years", type=int)
     calories.add_argument("sex", choices=("female", "male"))
     calories.add_argument(
@@ -137,17 +152,17 @@ def _parser() -> argparse.ArgumentParser:
     circle = commands.add_parser(
         "circle", help="circle diameter, circumference, and area"
     )
-    circle.add_argument("radius", type=Decimal)
+    circle.add_argument("radius", type=_decimal_argument)
 
     triangle = commands.add_parser("triangle", help="triangle perimeter and Heron area")
-    triangle.add_argument("side_a", type=Decimal)
-    triangle.add_argument("side_b", type=Decimal)
-    triangle.add_argument("side_c", type=Decimal)
+    triangle.add_argument("side_a", type=_decimal_argument)
+    triangle.add_argument("side_b", type=_decimal_argument)
+    triangle.add_argument("side_c", type=_decimal_argument)
 
     fuel = commands.add_parser("fuel", help="trip fuel use and cost estimate")
-    fuel.add_argument("distance_km", type=Decimal)
-    fuel.add_argument("consumption_l_per_100km", type=Decimal)
-    fuel.add_argument("price_per_liter", type=Decimal)
+    fuel.add_argument("distance_km", type=_decimal_argument)
+    fuel.add_argument("consumption_l_per_100km", type=_decimal_argument)
+    fuel.add_argument("price_per_liter", type=_decimal_argument)
 
     subnet = commands.add_parser("subnet", help="IPv4/IPv6 CIDR details")
     subnet.add_argument("address")

@@ -399,7 +399,9 @@ def test_cli_json_interactive_error_eof_and_interrupt_paths() -> None:
         stdout=stdout,
         stderr=stderr,
     )
-    assert status == 0
+    # A JSON stream reads to EOF like batch input: an evaluation failure
+    # still emits its record on stdout but must exit non-zero.
+    assert status == 1
     assert json.loads(stdout.getvalue())["error"]["code"] == "division_zero"
     assert stderr.getvalue() == ""
 

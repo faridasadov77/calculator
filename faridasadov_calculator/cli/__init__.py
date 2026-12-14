@@ -601,13 +601,38 @@ def _maybe_load_session(
 
 
 def _maybe_save_session(
-    session: Any, path: str | None, *, safe_to_save: bool = True
-) -> None:
-    """Persist a session unless an existing file failed to load."""
+    session: Any,
+    path: str | None,
+    *,
+    safe_to_save: bool = True,
+    lang: str = "en",
+    stream: TextIO | None = None,
+) -> bool:
+    """Persist a session unless an existing file failed to load.
+
+    ``--session-file`` is an explicit request for persistence, so a save
+    failure is reported on stderr (permission problems, size limits, or a
+    value the session format cannot encode) instead of being swallowed, and
+    the caller exits non-zero. Returns ``False`` when saving was attempted
+    and failed; skipping (no path, or an unloadable existing file) counts
+    as success because those cases already warned. The write itself stays
+    atomic, so a failed save never clobbers the previous file.
+    """
     if not path or not safe_to_save:
-        return
-    with contextlib.suppress(CalculatorError, OSError, TypeError, ValueError):
+        return True
+    try:
         _save_session_file(session, path)
+    except (CalculatorError, OSError, TypeError, ValueError) as error:
+        destination = stream if stream is not None else sys.stderr
+        print(
+            "Error: could not save session file"
+            if lang == "en"
+            else "Hata: oturum dosyası kaydedilemedi",
+            file=destination,
+        )
+        print(_english_error(error) if lang == "en" else str(error), file=destination)
+        return False
+    return True
 
 
 def _session_was_loaded(path: str | None, safe_to_save: bool) -> bool:
@@ -1117,6 +1142,9 @@ def _main(
                 settings_overrides=session_setting_overrides,
             )
         symbolic_assignment: str | None = None
+        # Text output prints a ``?`` report on its own lines (like every
+        # other report), while JSON records keep the assignment field.
+        text_assignment: str | None = None
         cas_session_save_safe = True
         try:
             _validate_single_expression(args.expression)
@@ -1143,6 +1171,9 @@ def _main(
                     else max_operations,
                 )
                 symbolic_assignment = cas_session.last_assignment
+                text_assignment = (
+                    None if cas_session.last_query else symbolic_assignment
+                )
             elif args.complex:
                 result = evaluate_complex(
                     args.expression,
@@ -1228,8 +1259,8 @@ def _main(
                 rendered = _format_symbolic_cli(
                     result, precision=precision, latex=args.latex
                 )
-                if symbolic_assignment is not None:
-                    print(f"{symbolic_assignment} = {rendered}")
+                if text_assignment is not None:
+                    print(f"{text_assignment} = {rendered}")
                 else:
                     print(f"{label}: {rendered}")
         elif isinstance(result, complex):
@@ -1263,7 +1294,9 @@ def _main(
                 print(f"{label}: {result}")
         elif args.json:
             print(_json_success(result, assignment=single_session.last_assignment))
-        elif single_session.last_assignment is not None:
+        elif (
+            single_session.last_assignment is not None and not single_session.last_query
+        ):
             print(f"{single_session.last_assignment} = {_format_result(result)}")
         elif args.bases and _is_integral_result(result):
             try:
@@ -1289,11 +1322,15 @@ def _main(
         else:
             print(f"{label}: {_format_result(result)}")
         _active_session = cas_session if args.cas else single_session
-        _maybe_save_session(
+        saved = _maybe_save_session(
             _active_session,
             getattr(args, "session_file", None),
             safe_to_save=cas_session_save_safe if args.cas else session_save_safe,
+            lang=lang,
+            stream=stderr,
         )
+        if not saved:
+            sys.exit(1)
         return
 
     # Batch mode: expressions from a file (one per line) or from stdin ("-").
@@ -1379,8 +1416,14 @@ def _main(
             else:
                 print(_escape_controls(_error_text(input_error, lang)), file=stderr)
             sys.exit(1)
-        _maybe_save_session(batch_session, session_path, safe_to_save=batch_save_safe)
-        if not succeeded:
+        saved = _maybe_save_session(
+            batch_session,
+            session_path,
+            safe_to_save=batch_save_safe,
+            lang=lang,
+            stream=stderr,
+        )
+        if not succeeded or not saved:
             sys.exit(1)
         return
 
@@ -1500,6 +1543,10 @@ def _main(
                 session, lang, raw=args.raw, max_operations=max_operations
             )
 
+    # JSON streams read to EOF like batch input, so an evaluation failure
+    # anywhere in the stream must surface as status 1 (README), while the
+    # interactive text loop keeps its continue-after-error behavior.
+    stream_had_error = False
     while True:
         expr: str | None = None
         try:
@@ -1524,7 +1571,10 @@ def _main(
                     expr = _read_interactive_stream(prompt)
                 else:
                     expr = _read_interactive(prompt)
-            if expr.strip().lower() in {"q", "quit"}:
+            if not args.json and expr.strip().lower() in {"q", "quit"}:
+                # REPL quit words are interactive-only: a JSON stream reads
+                # to EOF, so ``q`` is an ordinary expression there (it may
+                # even be an assigned variable) and must not stop the input.
                 break
             if not expr.strip():
                 continue
@@ -1544,7 +1594,7 @@ def _main(
                             latex=args.latex,
                         )
                     )
-                elif session.last_assignment is not None:
+                elif session.last_assignment is not None and not session.last_query:
                     print(
                         f"{session.last_assignment} = "
                         f"{_format_symbolic_cli(result, precision=precision, latex=args.latex)}"
@@ -1560,7 +1610,7 @@ def _main(
                 )
                 if args.json:
                     print(_json_success(result, assignment=session.last_assignment))
-                elif session.last_assignment is not None:
+                elif session.last_assignment is not None and not session.last_query:
                     print(f"{session.last_assignment} = {_format_result(result)}")
                 elif getattr(args, "bases", False) and _is_integral_result(result):
                     print(
@@ -1575,6 +1625,7 @@ def _main(
         except ValueError as error:
             if args.json:
                 print(_json_error(error, lang))
+                stream_had_error = True
             else:
                 _print_diagnostic(error, lang, stdout, expr=expr)
         except KeyboardInterrupt:
@@ -1584,13 +1635,17 @@ def _main(
         except EOFError:
             break
 
-    _maybe_save_session(
+    saved = _maybe_save_session(
         session,
         getattr(args, "session_file", None),
         safe_to_save=session_save_safe,
+        lang=lang,
+        stream=stderr,
     )
     if not args.json:
         print("Goodbye!" if lang == "en" else "Güle güle!")
+    if not saved or (args.json and stream_had_error):
+        sys.exit(1)
 
 
 def run(

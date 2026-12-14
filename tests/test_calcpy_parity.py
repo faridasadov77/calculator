@@ -972,6 +972,140 @@ def test_encode_decode_symbolic_values() -> None:
     assert decode_symbolic_value(encode_symbolic_value(permutation)) == permutation
 
 
+def test_documented_results_round_trip_through_session_files(tmp_path: Path) -> None:
+    """``sin(x) = 0``'s family and ``eq(x, 1)`` must survive save/reload.
+
+    Every SymPy set used to share one ``"set"`` tag and decoded as a Python
+    ``set`` — losing the distinction between ``Union``, ``ImageSet`` and
+    ``Integers`` — and relations such as ``eq(x, 1)`` could not be encoded
+    at all, so a symbolic session wrote a file it could not reload. Typed,
+    allow-listed tags now round-trip the documented results, including the
+    exact ``{2*n*pi or 2*n*pi + pi | n in Z}`` rendering.
+    """
+    import faridasadov_calculator.cas as cas_module
+    from faridasadov_calculator.persistence import (
+        decode_symbolic_value,
+        encode_symbolic_value,
+    )
+
+    session = SymbolicSession()
+    session.evaluate("sin(x) = 0")
+    session.evaluate("eq(x, 1)")
+    path = tmp_path / "documented.json"
+    save_session(session, path)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    # The family is stored with type-specific tags, not the generic "set".
+    history = document["history"]
+    assert "image_set" in json.dumps(history[0])
+    assert "integers" in json.dumps(history[0])
+    assert history[1]["relational"][0] == "Equality"
+
+    restored = SymbolicSession()
+    load_session(restored, path)
+    renders = [cas_module.format_symbolic_result(value) for value in restored._history]
+    assert renders == ["{2*n*pi or 2*n*pi + pi | n in Z}", "Eq(x, 1)"]
+    assert restored._ans == session._ans == sympy.Eq(sympy.Symbol("x"), 1)
+
+    # Individual set types keep their identity through encode/decode.
+    x = sympy.Symbol("x")
+    assert decode_symbolic_value(encode_symbolic_value(sympy.S.Integers)) is (
+        sympy.S.Integers
+    )
+    assert decode_symbolic_value(encode_symbolic_value(sympy.S.Reals)) is sympy.S.Reals
+    assert decode_symbolic_value(encode_symbolic_value(sympy.S.EmptySet)) is (
+        sympy.S.EmptySet
+    )
+    assert decode_symbolic_value(encode_symbolic_value(sympy.S.Complexes)) is (
+        sympy.S.Complexes
+    )
+    assert decode_symbolic_value(
+        encode_symbolic_value(sympy.FiniteSet(1, sympy.Rational(1, 2)))
+    ) == sympy.FiniteSet(1, sympy.Rational(1, 2))
+    interval = sympy.Interval(-1, 1, left_open=True, right_open=False)
+    assert decode_symbolic_value(encode_symbolic_value(interval)) == interval
+    condition = sympy.ConditionSet(x, sympy.Ne(x, 0), sympy.S.Reals)
+    assert decode_symbolic_value(encode_symbolic_value(condition)) == condition
+    union = sympy.Union(sympy.Interval(0, 1), sympy.Interval(2, 3))
+    assert decode_symbolic_value(encode_symbolic_value(union)) == union
+    assert decode_symbolic_value(encode_symbolic_value(sympy.true)) is sympy.S.true
+    assert decode_symbolic_value(encode_symbolic_value(sympy.false)) is sympy.S.false
+    for relation in (sympy.Ne(x, 1), sympy.Lt(x, 1), sympy.Ge(x, 2)):
+        assert decode_symbolic_value(encode_symbolic_value(relation)) == relation
+    # An unencodable set type still fails loudly instead of being dropped.
+    with pytest.raises(CalculatorError):
+        encode_symbolic_value(sympy.S.Naturals)
+
+
+def test_typed_set_tags_reject_malformed_payloads() -> None:
+    """Each new tag validates its payload shape before touching SymPy."""
+    from faridasadov_calculator.persistence import decode_symbolic_value
+
+    malformed_cases: tuple[object, ...] = (
+        {"relational": ["Evil", {"int": "1"}, {"int": "2"}]},
+        {"relational": ["Equality", {"int": "1"}]},
+        {"relational": "Equality"},
+        {"integers": 5},
+        {"empty_set": []},
+        {"reals": {"x": 1}},
+        {"finite_set": []},
+        {"finite_set": 1},
+        {"union": []},
+        {"union": "nope"},
+        {"image_set": [{"int": "1"}]},
+        {"image_set": [{"int": "1"}, {"integers": None}]},
+        {"condition_set": [{"int": "1"}, {"int": "2"}, {"integers": None}]},
+        {"interval": [{"int": "1"}, {"int": "2"}]},
+        {"interval": [{"int": "1"}, {"int": "2"}, 1, False]},
+    )
+    for malformed in malformed_cases:
+        with pytest.raises(CalculatorError):
+            decode_symbolic_value(malformed)
+
+
+def test_complex_roots_and_finite_sets_round_trip_through_session_files(
+    tmp_path: Path,
+) -> None:
+    """Complex-root lists and solver FiniteSets survive a save/reload cycle.
+
+    ``x^2 + 1 = 0`` records ``[i, -i]`` and ``solveset(x^2 - 1, x)`` records
+    a ``FiniteSet`` — both reload exactly as encoded alongside the typed
+    relational from ``eq(x, 1)`` (issue 3).
+    """
+    from faridasadov_calculator.cas import format_symbolic_result
+    from faridasadov_calculator.persistence import (
+        load_session,
+        save_session,
+        session_to_data,
+    )
+
+    session = SymbolicSession()
+    for line in (
+        "x^2 + 1 = 0",
+        "sin(x) = 0",
+        "solveset(x^2 - 1, x)",
+        "eq(x, 1)",
+    ):
+        session.evaluate(line)
+    # The eq(x, 1) record is a typed relational in the file, not an
+    # unsupported value: the save below would raise without issue 3's tags.
+    encoded = session_to_data(session)
+    assert any(
+        isinstance(item.get("relational"), list) and item["relational"][0] == "Equality"
+        for item in encoded["history"]
+    )
+
+    path = tmp_path / "session.json"
+    save_session(session, path)
+    reloaded = SymbolicSession()
+    load_session(reloaded, path)
+
+    assert format_symbolic_result(reloaded.ans) == format_symbolic_result(session.ans)
+    assert [format_symbolic_result(v) for v in reloaded.history] == [
+        format_symbolic_result(v) for v in session.history
+    ]
+    assert reloaded.variables == session.variables
+
+
 def test_encode_decode_rejects_unsupported() -> None:
     from faridasadov_calculator.persistence import (
         decode_symbolic_value,
@@ -1932,3 +2066,23 @@ def test_cli_bit_width_flag_beats_config(tmp_path: Path) -> None:
     )
     assert code == 0
     assert "0b11111111" in out
+
+
+def test_session_save_failure_prints_error_and_exits_nonzero(tmp_path: Path) -> None:
+    """A failed session save must be loud (stderr) and fail the run (issue 4)."""
+    session_file = tmp_path / "session.json"
+    code, _out, err = _run_cli_capture(
+        [
+            "--language",
+            "en",
+            "--cas",
+            "--session-file",
+            str(session_file),
+            "-e",
+            "to_signed(x, 8)",
+        ]
+    )
+    assert code == 1
+    assert "could not save session file" in err
+    # The failed save must not leave a partial file behind.
+    assert not session_file.exists()

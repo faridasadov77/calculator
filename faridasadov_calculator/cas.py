@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .errors import CalculatorError
 from .evaluator import _PRECEDENCE, _validate_operation_limit
-from .functions import FUNCTIONS
+from .functions import FUNCTIONS, MAX_PERMUTATION_DEGREE
 from .number import MAX_DECIMAL_PRECISION, NumberStyle, coerce_style
 from .tokenizer import (
     Token,
@@ -1547,6 +1547,11 @@ def _replace_permutation_cycles(
         numbers = [int(part) for part in match.group().strip("()").split()]
         if len(set(numbers)) != len(numbers):
             raise CalculatorError("cas_function_error", function="permutation")
+        if max(numbers) >= MAX_PERMUTATION_DEGREE:
+            # Bound the degree before SymPy materialises the slot array: the
+            # literal is built during parsing, before any operation budget is
+            # charged, so an unbounded index here is a memory hazard.
+            raise CalculatorError("cas_limit", limit=MAX_PERMUTATION_DEGREE)
         index = 0
         placeholder = f"casperm_{index}"
         while (
@@ -1656,7 +1661,7 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
             ),
             "limit": sympy.limit,
             "integrate": sympy.integrate,
-            "solve": sympy.solve,
+            "solve": lambda *values: _cas_solve(sympy, values),
             "simplify": sympy.simplify,
             "expand": sympy.expand,
             "factor": sympy.factor,
@@ -1757,7 +1762,7 @@ def _combinatorics() -> Any:
 
 
 def _cycle_values(sympy: Any, values: Sequence[Any], function: str) -> list[int]:
-    """Validate cycle elements: distinct non-negative exact integers."""
+    """Validate cycle elements: distinct exact integers below the degree cap."""
     numbers: list[int] = []
     for value in values:
         if not getattr(value, "is_Integer", False) or int(value) < 0:
@@ -1765,6 +1770,9 @@ def _cycle_values(sympy: Any, values: Sequence[Any], function: str) -> list[int]
         numbers.append(int(value))
     if len(set(numbers)) != len(numbers):
         raise CalculatorError("cas_function_error", function=function)
+    if max(numbers, default=0) >= MAX_PERMUTATION_DEGREE:
+        # Reject before Permutation() allocates its degree-sized array.
+        raise CalculatorError("cas_limit", limit=MAX_PERMUTATION_DEGREE)
     return numbers
 
 
@@ -2336,6 +2344,34 @@ def parse_symbolic(
     budget = _OperationBudget(
         MAX_CAS_OPERATIONS if max_operations is None else max_operations
     )
+    return _parse_with_budget(
+        expression,
+        style,
+        names=names,
+        assumptions=assumptions,
+        unit_prefixes=unit_prefixes,
+        budget=budget,
+    )
+
+
+def _parse_with_budget(
+    expression: str,
+    style: NumberStyle | str,
+    *,
+    names: Mapping[str, Any] | None,
+    assumptions: Mapping[str, Mapping[str, bool]] | None,
+    unit_prefixes: bool,
+    budget: _OperationBudget,
+) -> Any:
+    """Parse one expression against an already-created operation budget.
+
+    All parts of a single evaluation — the two sides of an equation, a
+    limit/series point beside its expression — must charge the *same* budget;
+    otherwise ``1+2+3=1+2+3`` would pass ``max_operations=2`` by spending two
+    operations per side. Callers create the budget once and pass it here.
+    """
+    if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
+        raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
     normalized_style = coerce_style(style)
 
     def parse_part(source: str) -> Any:
@@ -2582,15 +2618,22 @@ def _auto_simplify(sympy: Any, expression: Any, *, expand_products: bool = True)
     with ``expand_products=False``, ``factor(x^2 - 1)`` stays
     ``(x - 1)*(x + 1)`` instead of being re-expanded, while polynomials that
     are not already a product (such as ``(x + 1)^2``) are still expanded as
-    documented. Container results (solution lists, eigenvalue tuples, sets)
-    are simplified element-wise — ``simplify`` only accepts SymPy ``Basic``
-    values and raises ``AttributeError`` on a list.
+    documented. Container results (solution lists, eigenvalue tuples) are
+    simplified element-wise — ``simplify`` only accepts SymPy ``Basic``
+    values and raises ``AttributeError`` on a list — while SymPy solution
+    sets are kept verbatim so their documented rendering stays stable.
     """
     if getattr(expression, "is_Permutation", False):
         # simplify() would mangle Cycle objects into Dicts.
         return expression
     if isinstance(expression, (_datetime, _date, _timedelta)):
         # Dates/durations are already canonical Python values.
+        return expression
+    set_type = getattr(sympy, "Set", None)
+    if set_type is not None and isinstance(expression, set_type):
+        # Solution sets are already complete descriptions; rewriting their
+        # members (``2*n*pi + pi`` → ``pi*(2*n + 1)``) would change the
+        # documented rendering without changing meaning.
         return expression
     if isinstance(expression, Mapping):
         return {
@@ -2705,36 +2748,39 @@ def _solve_expression(
     variables: Sequence[str] | None,
     names: Mapping[str, Any] | None,
     assumptions: Mapping[str, Mapping[str, bool]] | None,
-    max_operations: int,
+    budget: _OperationBudget,
     unit_prefixes: bool = False,
 ) -> Any:
     equality = _split_equation(expression, allow_nested=True)
     if equality is None:
-        equation = parse_symbolic(
+        equation = _parse_with_budget(
             expression,
             style,
             names=names,
             assumptions=assumptions,
-            max_operations=max_operations,
             unit_prefixes=unit_prefixes,
+            budget=budget,
         )
     else:
         left, right = equality
-        left_expression = parse_symbolic(
+        # Both sides charge the same budget: four additions in
+        # ``1+2+3=1+2+3`` must not pass ``max_operations=2`` by spending a
+        # fresh limit per side.
+        left_expression = _parse_with_budget(
             left,
             style,
             names=names,
             assumptions=assumptions,
-            max_operations=max_operations,
             unit_prefixes=unit_prefixes,
+            budget=budget,
         )
-        right_expression = parse_symbolic(
+        right_expression = _parse_with_budget(
             right,
             style,
             names=names,
             assumptions=assumptions,
-            max_operations=max_operations,
             unit_prefixes=unit_prefixes,
+            budget=budget,
         )
         try:
             equation = sympy.Eq(left_expression, right_expression)
@@ -2768,11 +2814,9 @@ def _solve_expression(
     except _expected_sympy_errors():
         raise CalculatorError("cas_operation_error", operation="solve") from None
     if len(solve_variables) == 1:
-        # ``solve`` returns a finite sample of periodic (or otherwise
-        # infinite) solution families: ``sin(x) = 0`` yields ``[0, pi]``
-        # instead of the real solution set ``n*pi``. Reporting that sample as
-        # if it were the whole answer is silently wrong, so check the set
-        # solver for a complete description and prefer it when it is infinite.
+        # ``solve`` returns a finite sample for periodic families and can
+        # disagree with the calculator's default (complex) domain; consult
+        # the set solver for a complete description.
         result = _complete_solution_set(sympy, equation, solve_variables[0], result)
     _check_result_size(sympy, result)
     return result
@@ -2781,37 +2825,113 @@ def _solve_expression(
 def _complete_solution_set(
     sympy: Any, equation: Any, variable: Any, finite_result: Any
 ) -> Any:
-    """Replace a truncated finite sample with a complete infinite solution set.
+    """Complete or correct a finite ``solve`` sample with ``solveset``.
 
-    ``sympy.solve`` is the primary solver because it covers the cases the
-    calculator documents (polynomials, rational equations, small systems) and
-    is what existing callers and tests pin. It returns only a *sample* for
-    periodic equations, though: ``sin(x) = 0`` gives ``[0, pi]`` and hides the
-    ``2*n*pi`` family. When ``solveset`` over the reals reports a solution
-    object that is not a ``FiniteSet`` (an ``ImageSet``, a ``Union`` of them,
-    ``Reals``, or an ``EmptySet``), that description is complete and is used
-    instead. Every failure falls back to the ``solve`` result: ``solveset`` is
-    slower and less reliable for systems and transcendental equations, so it
-    only overrides when it has something better to say.
+    The default solution domain is the **complex numbers** — the domain
+    ``sympy.solve``, in-session ``solve(...)`` and bare ``equation``
+    spellings all share — so ``x^2 + 1 = 0`` reports ``[-i, i]`` and
+    ``x^3 = 1`` keeps all three of its roots instead of the single real one
+    a real-only pass would leave behind. On top of that, genuinely infinite
+    solution families beat finite samples:
+
+    1. ``solveset`` over the complexes: a ``FiniteSet`` is the complete
+       finite answer and is rendered as a list; an empty set means the
+       equation has no solution in the default domain at all.
+    2. Otherwise the real-domain result is consulted: a finite real set
+       (``2^x = 3`` → ``log(3)/log(2)``) stays a plain list rather than
+       being replaced by the complex family, and a real family
+       (``sin(x) = 0`` → ``2*n*pi``) is returned as-is.
+    3. Whatever neither domain describes (a ``ConditionSet`` or a
+       ``solveset`` failure) falls back to ``solve``'s finite sample:
+       ``solveset`` is slower and less reliable, so it only overrides when
+       it has something better to say.
     """
     free: Any = getattr(equation, "free_symbols", set())
     if len(free) != 1:
         return finite_result
-    try:
-        complete = sympy.solveset(equation, variable, domain=sympy.S.Reals)
-    except _expected_sympy_errors():
-        return finite_result
-    if isinstance(complete, sympy.FiniteSet):
-        # A finite complete set already agrees with ``solve`` (or is a better
-        # answer for rational equations); render it in the familiar list form.
-        return list(complete)
-    if isinstance(complete, sympy.ConditionSet):
-        # Conditions such as ``x != 0`` add nothing over ``solve`` here.
-        return finite_result
-    if complete is sympy.S.EmptySet or complete.is_empty:
-        # ``solve`` already reports [] for a contradiction; keep that shape.
+
+    def solved(domain: Any) -> Any:
+        try:
+            return sympy.solveset(equation, variable, domain=domain)
+        except _expected_sympy_errors():
+            return None
+
+    def is_empty(value: Any) -> bool:
+        return value is not None and (
+            value is sympy.S.EmptySet or bool(getattr(value, "is_empty", False))
+        )
+
+    def is_family(value: Any) -> bool:
+        # A complete infinite description: an ImageSet, a Union of them,
+        # Reals/Complexes, ... — anything that is neither finite, empty, nor
+        # a conditional fallback.
+        return (
+            value is not None
+            and not isinstance(value, (sympy.FiniteSet, sympy.ConditionSet))
+            and not is_empty(value)
+        )
+
+    complex_set = solved(sympy.S.Complexes)
+    if isinstance(complex_set, sympy.FiniteSet):
+        # Complete finite answer over the default domain.
+        return list(complex_set)
+    if is_empty(complex_set):
+        # No solutions in the default domain (``2 = 3``, ``sqrt(x) = -1``).
         return []
-    return complete
+
+    real_set = solved(sympy.S.Reals)
+    if isinstance(real_set, sympy.FiniteSet):
+        # A finite real answer such as ``2^x = 3`` is what the user wants,
+        # even when the complex pass describes a family instead.
+        return list(real_set)
+    if is_family(real_set):
+        # Prefer the real family spelling (``{n*pi | n in Z}``) when both
+        # domains agree on an infinite solution set.
+        return real_set
+    if is_family(complex_set):
+        # No usable real description (``exp(x) = -1`` has no real root but
+        # a complete complex family): the complex family stands.
+        return complex_set
+    # Condition sets, failures, or an empty real pass with an unusable
+    # complex one: keep ``solve``'s sample (possibly []).
+    return finite_result
+
+
+def _cas_solve(sympy: Any, values: Sequence[Any]) -> Any:
+    """In-session ``solve(...)`` with the equation solver's own semantics.
+
+    Single-equation calls are completed through
+    :func:`_complete_solution_set` so every spelling agrees:
+    ``solve(x^2 + 1 = 0)`` reports ``[-i, i]`` and ``solve(sin(x) = 0)`` the
+    whole ``n*pi`` family, exactly like the bare ``x^2 + 1 = 0`` and
+    ``sin(x) = 0`` equations. Symbol lists, systems, and multi-symbol
+    unknowns keep plain ``sympy.solve`` behavior.
+    """
+    if not values:
+        # Bare ``solve()`` is rejected by the registry's arity check; this
+        # guard covers direct callers of the solver.
+        return []
+    result = sympy.solve(*values)
+    if any(isinstance(item, dict) for item in result):
+        # dict-style system solutions are not equation solution lists.
+        return result
+    equation = values[0]
+    if isinstance(equation, (list, tuple, dict)) or not isinstance(
+        equation, sympy.Basic
+    ):
+        return result
+    if len(values) == 1:
+        free = sorted(
+            getattr(equation, "free_symbols", set()), key=lambda symbol: symbol.name
+        )
+        if len(free) != 1:
+            return result
+        variable = free[0]
+    elif len(values) == 2 and isinstance(values[1], sympy.Symbol):
+        variable = values[1]
+    else:
+        return result
+    return _complete_solution_set(sympy, equation, variable, result)
 
 
 def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
@@ -3046,6 +3166,9 @@ def symbolic_operation(
         raise CalculatorError("cas_unknown_operation", operation=operation)
     normalized_style = coerce_style(style)
     sympy = _sympy()
+    # One budget for the whole operation: the expression, both equation
+    # sides, and any limit/series point all draw from the same counter.
+    budget = _OperationBudget(limit)
     if normalized_operation == "solve":
         return _solve_expression(
             sympy,
@@ -3054,16 +3177,16 @@ def symbolic_operation(
             variables=variables,
             names=names,
             assumptions=assumptions,
-            max_operations=limit,
+            budget=budget,
             unit_prefixes=unit_prefixes,
         )
-    parsed = parse_symbolic(
+    parsed = _parse_with_budget(
         expression,
         normalized_style,
         names=names,
         assumptions=assumptions,
-        max_operations=limit,
         unit_prefixes=unit_prefixes,
+        budget=budget,
     )
     if normalized_operation == "analyze":
         return _analyse(sympy, parsed)
@@ -3108,12 +3231,13 @@ def symbolic_operation(
             if direction not in {"+", "-"}:
                 raise CalculatorError("cas_invalid_direction")
             point_expression = (
-                parse_symbolic(
+                _parse_with_budget(
                     point,
                     normalized_style,
                     names=names,
                     assumptions=assumptions,
-                    max_operations=limit,
+                    unit_prefixes=False,
+                    budget=budget,
                 )
                 if isinstance(point, str)
                 else _exact_number(sympy, point, "point")
@@ -3127,12 +3251,13 @@ def symbolic_operation(
             ):
                 raise CalculatorError("cas_order_range", maximum=MAX_CAS_SERIES_ORDER)
             point_expression = (
-                parse_symbolic(
+                _parse_with_budget(
                     point,
                     normalized_style,
                     names=names,
                     assumptions=assumptions,
-                    max_operations=limit,
+                    unit_prefixes=False,
+                    budget=budget,
                 )
                 if isinstance(point, str)
                 else _exact_number(sympy, point, "point")
@@ -3285,6 +3410,9 @@ class SymbolicSession:
         self._ans: Any = None
         self._history: list[Any] = []
         self.last_assignment: str | None = None
+        # True when the last evaluate() returned a ``?`` report; the session
+        # still recorded the underlying value (see ``evaluate``).
+        self.last_query: bool = False
         self._unit_prefixes = unit_prefixes
 
     @property
@@ -3325,6 +3453,7 @@ class SymbolicSession:
         self._ans = None
         self._history.clear()
         self.last_assignment = None
+        self.last_query = False
 
     def _scope(self) -> dict[str, Any]:
         scope = self._variables.copy()
@@ -3503,9 +3632,20 @@ class SymbolicSession:
     def evaluate(
         self, expression: str, *, max_operations: int = MAX_CAS_OPERATIONS
     ) -> Any:
-        """Evaluate a symbolic expression, assignment, equation, or ``?`` query."""
+        """Evaluate a symbolic expression, assignment, equation, or ``?`` query.
+
+        A trailing ``?`` changes only what is *returned*: the session
+        records exactly what the input without ``?`` would record — the
+        evaluated value for expressions, the assigned value for
+        ``name = expr``, the solutions for equations — and returns an
+        :func:`_analyse` report about that value instead. The report itself
+        never enters ``ans`` or history, so ``ans + 1`` keeps working after
+        ``42?`` in both numeric and CAS sessions, and ``last_query`` marks
+        that the returned value is a report.
+        """
         _check_length(expression)
         self.last_assignment = None
+        self.last_query = False
         # Session statements: ``del name`` and ``who`` (see CalculatorSession).
         statement = expression.strip()
         words = statement.split()
@@ -3536,15 +3676,64 @@ class SymbolicSession:
             with contextlib.suppress(CalculatorError):
                 source = _latex_to_expression(source.strip(), self.style)
         if query:
-            result = symbolic_operation(
+            # ``?`` never changes what the session records: an assignment
+            # still assigns, an equation still solves, and a plain
+            # expression records the same canonical value the non-query
+            # path would — only the returned value becomes a report.
+            equality = _split_equation(source, allow_nested=True)
+            if equality is not None and equality[0].startswith("_"):
+                # History names (_12) are read-only session references.
+                raise CalculatorError(
+                    "cas_reserved_name", name=_normalize_word(equality[0])
+                )
+            if equality is not None and _valid_name(equality[0]):
+                name = _normalize_word(equality[0])
+                if (
+                    name in _RESERVED_CONSTANTS
+                    or name in _CAS_FUNCTION_NAMES
+                    or name in {"who", "who_ls"}
+                ):
+                    raise CalculatorError("cas_reserved_name", name=name)
+                value = parse_symbolic(
+                    equality[1],
+                    self.style,
+                    names=names,
+                    assumptions=self.assumptions,
+                    max_operations=max_operations,
+                    unit_prefixes=self._unit_prefixes,
+                )
+                self._variables[name] = value
+                self._record(value)
+                self.last_assignment = name
+                self.last_query = True
+                return _analyse(_sympy(), value)
+            if equality is not None:
+                solutions = symbolic_operation(
+                    source,
+                    "solve",
+                    self.style,
+                    names=names,
+                    assumptions=self.assumptions,
+                    max_operations=max_operations,
+                    unit_prefixes=self._unit_prefixes,
+                )
+                self._record(solutions)
+                self.last_query = True
+                return _analyse(_sympy(), solutions)
+            parsed = parse_symbolic(
                 source,
-                "analyze",
                 self.style,
                 names=names,
                 assumptions=self.assumptions,
                 max_operations=max_operations,
                 unit_prefixes=self._unit_prefixes,
             )
+            report = _analyse(_sympy(), parsed)
+            # Record the value the non-query ``evaluate`` path records
+            # (its canonical, non-expanding form), not the report dict.
+            self._record(_auto_simplify(_sympy(), parsed, expand_products=False))
+            self.last_query = True
+            return report
         elif _is_solver_call(source):
             # ``solve(x^2 - 4 = 0)``: the parser solves the equation argument
             # itself, so the session only has to guard and record the result.

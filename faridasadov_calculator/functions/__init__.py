@@ -27,6 +27,12 @@ from ..number import DECIMAL_CONTEXT
 
 MAX_EXACT_TRIG_MULTIPLE = 1_000_000
 MAX_FACTORIAL = 10_000
+# A SymPy Permutation materialises an array of ``degree`` slots, so a cycle
+# element such as ``(0 10000000)`` would allocate tens of megabytes (or raise
+# MemoryError) from a handful of input characters. Cycle literals, the
+# ``permutation()``/``cycle()`` functions, and session-file decoding all bound
+# element indices with this shared limit before constructing anything.
+MAX_PERMUTATION_DEGREE = 4096
 _MODULO_DIRECT_THRESHOLD = 10_000
 
 _ACTIVE_DECIMAL_CONTEXT: ContextVar[Context] = ContextVar(

@@ -818,6 +818,9 @@ class CalculatorSession:
         self._ans: float | Decimal | str | None = None
         self._history: list[float | Decimal | str] = []
         self.last_assignment: str | None = None
+        # True when the last evaluate() returned a ``?`` report; the session
+        # still recorded the underlying value (see ``evaluate``).
+        self.last_query: bool = False
         self._bit_width: int = 32
         self.bit_overflow: bool = False
         self._unit_prefixes = unit_prefixes
@@ -876,6 +879,7 @@ class CalculatorSession:
         self._ans = None
         self._history.clear()
         self.last_assignment = None
+        self.last_query = False
         self.bit_overflow = False
 
     def _names(self) -> dict[str, float | Decimal | str]:
@@ -940,7 +944,11 @@ class CalculatorSession:
         ``max_operations`` applies the same per-evaluation resource budget as
         the stateless API. A failed assignment leaves variables and ``ans``
         unchanged. Display functions like ``to_binary`` return strings. A
-        trailing ``?`` returns a :func:`describe_number` report instead.
+        trailing ``?`` returns a :func:`describe_number` report *about the
+        result*: the session records exactly what the input without ``?``
+        would record — ``ans``, history, and any assignment — and only the
+        returned value becomes the report (the report itself never enters
+        ``ans``).
         """
         query_position = (
             expression.index("?") if expression.rstrip().endswith("?") else -1
@@ -977,6 +985,7 @@ class CalculatorSession:
         _check_length(expression)
         _validate_operation_limit(max_operations)
         self.last_assignment = None
+        self.last_query = False
         self.bit_overflow = False
         # Session statements (calcpy/IPython style): ``del name`` removes a
         # variable and ``who`` lists the defined names. Neither creates a
@@ -1007,8 +1016,7 @@ class CalculatorSession:
                 max_operations=max_operations,
                 unit_prefixes=self._unit_prefixes,
             )
-            committed = self._commit(result)
-            return describe_number(committed) if query else committed
+            return self._queried(self._commit(result), query)
 
         if expression.find("=", equals + 1) >= 0:
             raise CalculatorError(
@@ -1031,7 +1039,7 @@ class CalculatorSession:
                 # Not an assignment: treat the input as an equation and solve
                 # it symbolically (calcpy-style automatic equation solving).
                 result = self._solve_equation(expression, max_operations=max_operations)
-                return self._commit(result)
+                return self._queried(self._commit(result), query)
             # A leading '=' is a character error, not an assignment: the split
             # point must be strictly greater than zero.
             return evaluator(
@@ -1067,7 +1075,23 @@ class CalculatorSession:
             raise _relocate(error, error.position + right_start) from None
         self._variables[name] = result  # type: ignore[assignment]
         self.last_assignment = name
-        return self._commit(result)
+        return self._queried(self._commit(result), query)
+
+    def _queried(
+        self, committed: float | Decimal | str, query: bool
+    ) -> float | Decimal | str | dict[str, Any]:
+        """Apply the ``?`` policy: record the value, return its report.
+
+        A query changes only what is *returned*: ``ans``, history, and
+        variables record exactly what the same input without ``?`` would
+        record, and the session returns :func:`describe_number`'s report
+        about that value instead of the value itself. The report itself
+        never enters ``ans``.
+        """
+        if not query:
+            return committed
+        self.last_query = True
+        return describe_number(committed)
 
     def _solve_equation(
         self,

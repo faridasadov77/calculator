@@ -232,3 +232,36 @@ def test_an_overflowing_decimal_keeps_its_decimal_type_but_becomes_a_string() ->
     assert isinstance(record["result"], str)
     assert record["result"] == "1e+999999999"
     assert record["number_type"] == "decimal"
+
+
+# ---------------------------------------------------------------------------
+# Defensive report serialisation: exotic values keep the record valid JSON.
+# ---------------------------------------------------------------------------
+
+
+def test_report_with_non_finite_float_is_string_tagged() -> None:
+    """`describe_number(inf)` must not emit a bare `Infinity` token."""
+    from faridasadov_calculator import describe_number
+
+    record = json.loads(_json_success(describe_number(float("inf"))))
+    result = cast(dict[str, object], record["result"])
+    assert result["value"] == "inf"
+    assert result["type"] == "float"
+
+
+def test_report_with_finite_decimal_value_stays_a_json_number() -> None:
+    """A round-trippable Decimal report value stays a JSON number token."""
+    from faridasadov_calculator import describe_number
+
+    record = json.loads(_json_success(describe_number(Decimal("1.5"))))
+    result = cast(dict[str, object], record["result"])
+    assert result["value"] == 1.5
+    assert result["type"] == "decimal"
+
+
+def test_report_item_falls_back_to_string_for_other_values() -> None:
+    """Anything json.dumps refuses (opaque objects) becomes a string tag."""
+    from faridasadov_calculator.cli._shared import _json_report_item
+
+    assert json.loads(_json_report_item(object())) is not None
+    assert isinstance(json.loads(_json_report_item(object())), str)

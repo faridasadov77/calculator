@@ -112,6 +112,12 @@ evaluates to `[-1]` and `2*x - 6 = 0` to `[3]`. A valid name on the left
 still performs an assignment (`x = 5`), and an empty left side (`= 1`) stays
 a character error.
 
+The default solution domain is the **complex numbers**, shared by every
+entry point — bare equations, in-session `solve(...)` calls, and `--solve`:
+`x^2 + 1 = 0` reports `[i, -i]` instead of `[]`, and `x^3 = 1` keeps all
+three of its roots. Equations SymPy cannot invert over the complex plane
+(such as `Abs(x) = 1`) report a solve error instead of a partial answer.
+
 Solving is independent of session values: a name is something to solve
 **for**, not a constant to substitute. After `x = 5`, `x + 1 = 0` still
 returns `[-1]`. Equations with infinitely many solutions report the whole
@@ -140,6 +146,18 @@ $ printf '6 * 7\nans / 2\n' | calculator --language en -
 Result: 42
 Result: 21
 ```
+
+A trailing `?` asks for a report about the result instead of the plain
+value: numeric sessions return a compact `describe_number` report (value,
+type, bases, factorization) and `--cas` returns an analysis report
+(expression with simplified/expanded/factored views). A query changes only
+what is *returned* — the session records exactly what the same input
+without `?` would record. `42?` prints the report while `ans` stays `42`
+and `ans + 1` still evaluates to `43`; `x = 2?` still assigns `x`; a
+queried equation still records its solutions. The report itself never
+enters `ans` or history. With `--json` the report is a structured `result`
+whose `number_type` is `"report"`, and an assignment's `assignment` field
+is kept.
 
 Expression (`-e`, accepted at most once) and file input modes cannot be
 combined. File opening and reading failures print a `Hata:` message to
@@ -229,8 +247,9 @@ Every record has a stable shape: `{"ok": true, "result": ..., "number_type":
 | --- | --- | --- |
 | `"float"` | a JSON number from binary64 arithmetic | `0.1 + 0.2` |
 | `"decimal"` | a JSON number carrying the full Decimal digits | `1/3 --precision 10` |
-| `"string"` | a JSON string from a display function (`to_hex`, `to_binary`, …) | `to_hex(255)` |
-| `"symbolic"` | a JSON string from a CAS operation | `--solve -e 'x^2=4'` |
+| `"string"` | a JSON string from a display function (`to_hex`, `to_binary`, …) or a rendered equation solution | `to_hex(255)` |
+| `"symbolic"` | a JSON string from a CAS operation, or a JSON array of strings for a solution list | `--solve -e 'x^2=4'` |
+| `"report"` | a structured analysis object from a trailing `?` (numeric or `--cas`) | `--json -e '42?'` |
 | `"complex"` | an object with numeric `real` and `imag` fields | `--complex -e 'sqrt(-4)'` |
 
 Decimal results are emitted as JSON numbers without converting them to
@@ -459,7 +478,8 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
 - **Symbolic CAS:** `--cas` starts a separate symbolic REPL; `--cas -e EXPR`
   evaluates one expression. Unknown identifiers become symbols, decimal
   literals are exact rationals, assignments and `ans` persist within a session,
-  and `?` requests a compact analysis. The safe grammar allows only arithmetic,
+  and `?` requests a compact analysis while the session records the value the
+  input would record without `?`. The safe grammar allows only arithmetic,
   implicit multiplication, and an explicit SymPy function allowlist; it never
   evaluates Python source. Examples:
 
@@ -509,8 +529,9 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   `--factor`, `--expand`, `--analyze`, `--limit`, and `--series` options use
   this CAS without changing the default numeric evaluator. `--wrt` selects a
   differentiation/integration variable, `--order` sets a derivative order,
-  `--latex` prints a LaTeX representation, and `--json` returns exact symbolic
-  text plus an `approx` field when useful. `--precision` controls only displayed
+  `--latex` prints a LaTeX representation, and `--json` returns the exact
+  symbolic value — text, a solution array, or a `?` report object tagged
+  `"report"` — plus an `approx` field when useful. `--precision` controls only displayed
   approximation (2–1000 digits); exact rational and `i` results stay exact.
   The Python API exposes `parse_symbolic`, `symbolic_operation`,
   `evaluate_symbolic`, and the stateful `SymbolicSession`.
@@ -885,13 +906,27 @@ A mutant that survives marks behaviour no test actually pins down.
 $ python -m pip install mutmut
 $ make mutation PYTHON=.venv/bin/python
 $ make mutation-results PYTHON=.venv/bin/python
+$ make mutation-gate PYTHON=.venv/bin/python
 ```
 
-The first run generates roughly 5,900 mutants and takes a while: each mutant
-costs one pytest invocation (limited to the tests that cover the function),
-so expect a couple of hours on a single core. Results are cached in
+The first run generates roughly 20,000 mutants and takes a while: each
+mutant costs one pytest invocation (limited to the tests that cover the
+function), so expect several hours on a single core. Results are cached in
 `mutants/` (git-ignored) and later runs only re-check what changed. Because
-the target is expensive, it is opt-in and is not part of `make check` or CI.
+the target is expensive it is not part of `make check` or pull-request CI;
+the nightly `Mutation testing` workflow runs it instead.
+
+That workflow does not stop at reporting. `make mutation-gate` re-reads the
+run's verdicts and fails when a mutant in the gated critical paths —
+`MUTATION_GATE_GLOBS`: `evaluator.py`, `persistence.py`, and `cli/_shared.py`
+— was not killed and is not accepted in
+`scripts/mutation_gate_baseline.txt` (759 accepted equivalent or defensive
+survivors; at the last gated run 2,844 of the 3,605 gated mutants were
+killed). A survivor outside the baseline therefore fails the nightly job,
+while the rest of the inventory stays advisory; a manual run accepts a
+`gate_globs` input to target the files a branch changed. After improving
+the tests, refresh the list with `make mutation-baseline` — it refuses to
+write from a partial run — and review the diff like code.
 
 The gate is deliberately set at the level the suite reached: **77.2% killed
 (4,563 of 5,914)** with 1,309 survivors, 35 timeouts and 7 segfaults at the
@@ -948,6 +983,7 @@ remainders. Behaviour that *did* matter and was unpinned is covered in
 | `tests/test_properties.py` | Hypothesis arithmetic identity checks |
 | `tests/test_math_regressions.py` | Exact roots, degree landmarks, statistical stability, identifier and number parsing, and operand overflow |
 | `tests/test_mutation_gaps.py` | behaviours that only mutation testing showed were unasserted (error detail values, boundary comparisons, `_parse_decimal` guards) |
+| `tests/test_mutation_gate.py` | the targeted mutation gate that fails the nightly run when a critical-path mutant survives (`scripts/mutation_gate.py`) |
 | `tests/test_bitwise_and_number_formats.py` | binary/hex/octal literals, underscore separators, bitwise operators, bit-counting functions, display functions, and bit-width overflow detection |
 
 ### Embedding the CLI

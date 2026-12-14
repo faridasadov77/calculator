@@ -17,6 +17,7 @@ from prompt_toolkit.formatted_text import FormattedText
 
 from faridasadov_calculator import (
     CalculatorError,
+    CalculatorSession,
     NumberStyle,
     SymbolicSession,
     evaluate_symbolic,
@@ -1186,7 +1187,13 @@ def test_equations_inside_solver_calls_are_accepted() -> None:
     session = SymbolicSession()
     assert session.evaluate("solve(x^2 - 4 = 0)") == [-2, 2]
     assert session.evaluate("solve(x^2 - 4 = 0, x)") == [-2, 2]
-    assert session.evaluate("solve(sin(x) = 0)") == [0, sympy.pi]
+    # Periodic equations report the whole family in every spelling, so the
+    # explicit solver call matches the bare equation instead of returning
+    # the finite ``[0, pi]`` sample. (Separate solveset calls bind fresh
+    # dummy symbols, so compare the rendered forms.)
+    assert format_symbolic_result(
+        session.evaluate("solve(sin(x) = 0)")
+    ) == format_symbolic_result(session.evaluate("sin(x) = 0"))
     assert session.evaluate("solve(x = 2)") == [2]
     approximate = session.evaluate("nsolve(sin(x) = x/2, x, 1)")
     assert abs(float(approximate) - 1.89549426703398) < 1e-10
@@ -1194,6 +1201,45 @@ def test_equations_inside_solver_calls_are_accepted() -> None:
     assert parse_symbolic("solve(x^2 = 4) * 0") == []
     assert str(parse_symbolic("solveset(x^2 = 4, x)")) == "{-2, 2}"
     assert symbolic_operation("solve(x^2 - 4 = 0)", "solve") == [-2, 2]
+
+
+def test_solver_spellings_agree_on_complex_roots_and_families() -> None:
+    """The default solution domain is the complex numbers, in every spelling.
+
+    A real-only ``solveset`` pass used to overwrite SymPy's complex roots:
+    ``x^2 + 1 = 0`` reported ``[]`` and ``x^3 = 1`` only ``[1]`` through the
+    equation entry points while explicit ``solve(...)`` calls returned the
+    full answer. Equations with infinitely many solutions report the whole
+    family consistently, and a finite real answer (``2^x = 3``) is kept even
+    when the complex domain describes a family.
+    """
+    session = SymbolicSession()
+    roots = {sympy.I, -sympy.I}
+    for spelling in ("x^2 + 1 = 0", "solve(x^2 + 1 = 0)", "solve(x^2 + 1)"):
+        result = session.evaluate(spelling)
+        assert isinstance(result, list), spelling
+        assert set(result) == roots, spelling
+    # The standalone --solve entry point resolves to the same solver.
+    assert set(symbolic_operation("x^2 + 1 = 0", "solve")) == roots
+    # x^3 = 1 keeps all three roots instead of the single real one.
+    cube_roots = {sympy.Integer(1)} | {
+        -sympy.Rational(1, 2) + sign * sympy.sqrt(3) * sympy.I / 2 for sign in (-1, 1)
+    }
+    for spelling in ("x^3 = 1", "solve(x^3 = 1)"):
+        result = session.evaluate(spelling)
+        assert isinstance(result, list) and set(result) == cube_roots, spelling
+    # Periodic equations render identically across spellings.
+    rendered = {
+        format_symbolic_result(session.evaluate(spelling))
+        for spelling in ("sin(x) = 0", "solve(sin(x) = 0)", "solve(sin(x))")
+    }
+    assert rendered == {"{2*n*pi or 2*n*pi + pi | n in Z}"}
+    # A finite real answer stays a list; exp(x) = 1 has a real root.
+    assert session.evaluate("2^x = 3") == [sympy.log(3) / sympy.log(2)]
+    assert session.evaluate("exp(x) = 1") == [0]
+    # Tautologies and contradictions keep the documented [] shape.
+    assert symbolic_operation("1 = 1", "solve") == []
+    assert symbolic_operation("2 = 3", "solve") == []
 
 
 def test_equations_inside_solver_calls_keep_argument_separators() -> None:
@@ -1421,3 +1467,159 @@ def test_auto_simplify_expand_products_flag_keeps_simplify_expanding() -> None:
     assert cas_module._auto_simplify(sympy, [product], expand_products=False) == [
         product
     ]
+
+
+def test_cas_query_policy_records_the_value_it_returns_a_report_about() -> None:
+    """``?`` changes only the returned value; the session records the value.
+
+    A queried assignment still assigns, a queried equation still solves, and
+    a plain expression records the same canonical value the non-query input
+    records — so ``ans`` stays usable and history holds values, not report
+    dicts (issue 8, Policy B).
+    """
+    session = SymbolicSession()
+
+    report = session.evaluate("42?")
+    assert isinstance(report, dict)
+    assert report["expression"] == 42
+    assert session.ans == 42
+    assert session.last_query is True
+    # ``ans + 1`` is arithmetic on the value, never on the report dict.
+    assert session.evaluate("ans + 1") == 43
+
+    report = session.evaluate("x=2?")
+    assert isinstance(report, dict) and report["expression"] == 2
+    assert session.variables["x"] == 2
+    assert session.ans == 2
+    assert session.last_assignment == "x"
+
+    # ``x`` is already bound to 2 above, so the equation uses a fresh name.
+    report = session.evaluate("y^2=4?")
+    assert isinstance(report, dict)
+    assert sorted(report["expression"]) == [-2, 2]
+    assert session.ans == [-2, 2]
+    # History records the solutions the non-query equation records.
+    assert session.history[-1] == [-2, 2]
+
+    # A fresh evaluation is not a query again.
+    session.evaluate("1")
+    assert session.last_query is False
+
+
+def test_numeric_query_policy_records_the_value_it_returns_a_report_about() -> None:
+    """The numeric session records values under ``?`` exactly as without it.
+
+    ``ans + 1`` keeps working after ``42?``, an assignment still assigns,
+    and history holds the value rather than the report dict (issue 8).
+    """
+    session = CalculatorSession()
+
+    report = session.evaluate("42?")
+    assert isinstance(report, dict)
+    assert report["value"] == 42
+    assert session.ans == 42
+    assert session.last_query is True
+    assert session.evaluate("ans + 1") == 43
+
+    report = session.evaluate("x=2?")
+    assert isinstance(report, dict)
+    assert session.variables["x"] == 2
+    assert session.ans == 2
+    assert session.last_assignment == "x"
+    # A queried equation returns the rendered roots; the session records
+    # them (``x`` is bound above, so the equation uses a fresh name).
+    report = session.evaluate("y^2=4?")
+    assert isinstance(report, dict) and report["value"] == "[-2, 2]"
+    assert session.ans == "[-2, 2]"
+    assert session.history[-1] == "[-2, 2]"
+    session.evaluate("1")
+    assert session.last_query is False
+
+
+# ---------------------------------------------------------------------------
+# Coverage: inner guards that public entry points normally pre-check.
+# ---------------------------------------------------------------------------
+
+
+def test_permutation_cycle_literal_rejects_oversized_degrees() -> None:
+    """The cycle-literal decoder bounds the degree before building cycles."""
+    with pytest.raises(CalculatorError) as error:
+        cas_module.parse_symbolic("(0 99999)")
+    assert error.value.code == "cas_limit"
+
+
+def test_cycle_function_rejects_oversized_degrees() -> None:
+    """``cycle(...)`` bounds the degree inside the value decoder."""
+    with pytest.raises(CalculatorError) as error:
+        cas_module.parse_symbolic("cycle(0, 99999)")
+    assert error.value.code == "cas_limit"
+
+
+def test_parse_with_budget_rejects_oversized_input_directly() -> None:
+    """The inner parser refuses oversized input even without a pre-check."""
+    from faridasadov_calculator.number import NumberStyle
+
+    with pytest.raises(CalculatorError) as error:
+        cas_module._parse_with_budget(
+            "1+" * 3000 + "1",
+            NumberStyle.DECIMAL_POINT,
+            names=None,
+            assumptions=None,
+            unit_prefixes=False,
+            budget=cas_module._OperationBudget(10),
+        )
+    assert error.value.code == "cas_limit"
+
+
+def test_exp_negative_one_yields_complex_solution_family() -> None:
+    """``exp(x) = -1`` is solvable over the default complex domain."""
+    session = cas_module.SymbolicSession()
+    assert (
+        cas_module.format_symbolic_result(session.evaluate("exp(x) = -1"))
+        == "{I*(2*n*pi + pi) | n in Z}"
+    )
+
+
+def test_solve_with_no_values_returns_empty_list_direct_call() -> None:
+    """The solver's empty-input guard covers direct (non-registry) callers."""
+    assert cas_module._cas_solve(cas_module._sympy(), []) == []
+
+
+def test_solve_dict_style_results_are_returned_unchanged() -> None:
+    """``solve(x*y)`` yields dict-style system solutions, not a variable."""
+    result = cas_module.parse_symbolic("solve(x*y)")
+    assert isinstance(result, list)
+    assert result and all(isinstance(item, dict) for item in result)
+
+
+def test_solve_returns_result_for_non_basic_equation() -> None:
+    """A matrix/tuple argument is not a single Basic equation to resolve."""
+    assert cas_module.parse_symbolic("solve(((1,2),(3,4)), x)") == []
+
+
+def test_solve_returns_result_for_container_equation() -> None:
+    """A python list equation is not a single Basic equation to resolve."""
+    sympy = cas_module._sympy()
+    x = sympy.Symbol("x")
+    assert cas_module._cas_solve(sympy, [[x**2 - 1], x]) == [(-1,), (1,)]
+
+
+def test_solve_skips_variable_resolution_without_free_symbols() -> None:
+    """``solve(5)`` has no free symbol to isolate."""
+    assert cas_module.parse_symbolic("solve(5)") == []
+
+
+def test_solve_skips_variable_resolution_for_multi_equation_calls() -> None:
+    """Three equations take the fallback branch and keep sympy's result."""
+    assert cas_module.parse_symbolic("solve(x, y, z)") == []
+
+
+def test_query_rejects_reserved_symbol_names() -> None:
+    """``?`` queries validate the assignment name like normal assignments."""
+    session = cas_module.SymbolicSession()
+    with pytest.raises(CalculatorError) as error:
+        session.evaluate("_1 = 5?")
+    assert error.value.code == "cas_reserved_name"
+    with pytest.raises(CalculatorError) as error:
+        session.evaluate("pi = 5?")
+    assert error.value.code == "cas_reserved_name"

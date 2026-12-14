@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import CalculatorError
-from .functions import AngleUnit
+from .functions import MAX_PERMUTATION_DEGREE, AngleUnit
 from .number import NumberStyle, coerce_style, validate_precision
 
 SESSION_FORMAT = 1
@@ -100,6 +100,19 @@ _ATOM_TEXT = {
     "ImaginaryUnit": "I",
     "Pi": "pi",
     "ComplexInfinity": "zoo",
+    "BooleanTrue": "true",
+    "BooleanFalse": "false",
+}
+
+# Relational classes SymPy spells longhand (``Eq`` is an alias of
+# ``Equality``); only these six are session-encodable.
+_RELATIONAL_TYPES = {
+    "Equality": "Eq",
+    "Unequality": "Ne",
+    "StrictLessThan": "Lt",
+    "LessThan": "Le",
+    "StrictGreaterThan": "Gt",
+    "GreaterThan": "Ge",
 }
 
 
@@ -329,8 +342,59 @@ def encode_symbolic_value(value: Any) -> Any:
         }
     if isinstance(value, sympy.MatrixSymbol):
         return {"matrix_symbol": [value.name, int(value.rows), int(value.cols)]}
+    if value is sympy.S.true or value is sympy.S.false:
+        return {"atom": "true" if value is sympy.S.true else "false"}
+    type_name = type(value).__name__
+    if type_name in _RELATIONAL_TYPES:
+        # ``Eq``/``Ne``/... are supported session results (``eq(x, 1)``) but
+        # are not numbers, functions, or sets; encode them type-specifically
+        # so a round-trip rebuilds the same relation. SymPy spells them
+        # longhand (``Eq`` is an alias of ``Equality``), so the class name
+        # selects the allow-listed tag.
+        return {
+            "relational": [
+                type_name,
+                encode_symbolic_value(value.lhs),
+                encode_symbolic_value(value.rhs),
+            ]
+        }
     if isinstance(value, sympy.Set):
-        return {"set": [encode_symbolic_value(item) for item in value.args]}
+        # SymPy sets must keep their type: a session that stored
+        # ``sin(x) = 0``'s ``Union(ImageSet(...), ...)`` has to reload the
+        # same set, not a Python ``set`` of its parts.
+        if value is sympy.S.EmptySet:
+            return {"empty_set": None}
+        if value is sympy.S.Integers:
+            return {"integers": None}
+        if value is sympy.S.Reals:
+            return {"reals": None}
+        if value is sympy.S.Complexes:
+            return {"complexes": None}
+        if isinstance(value, sympy.FiniteSet):
+            return {
+                "finite_set": [
+                    encode_symbolic_value(item)
+                    for item in sorted(value, key=lambda item: str(item))
+                ]
+            }
+        if isinstance(value, sympy.Union):
+            return {"union": [encode_symbolic_value(item) for item in value.args]}
+        if isinstance(value, sympy.ImageSet):
+            return {"image_set": [encode_symbolic_value(item) for item in value.args]}
+        if isinstance(value, sympy.ConditionSet):
+            return {
+                "condition_set": [encode_symbolic_value(item) for item in value.args]
+            }
+        if isinstance(value, sympy.Interval):
+            return {
+                "interval": [
+                    encode_symbolic_value(value.start),
+                    encode_symbolic_value(value.end),
+                    bool(value.left_open),
+                    bool(value.right_open),
+                ]
+            }
+        raise _unsupported()
     type_name = type(value).__name__
     if type_name in {"Add", "Mul", "Pow"}:
         return {
@@ -549,7 +613,10 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
         permutation_result: Any | None = None
         for cycle in payload:
             if not isinstance(cycle, list) or any(
-                isinstance(value, bool) or not isinstance(value, int) or value < 0
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+                or value >= MAX_PERMUTATION_DEGREE
                 for value in cycle
             ):
                 raise _unsupported()
@@ -574,10 +641,79 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
             "E": sympy.E,
             "I": sympy.I,
             "pi": sympy.pi,
+            "true": sympy.S.true,
+            "false": sympy.S.false,
         }
         if payload not in atoms:
             raise _unsupported()
         return atoms[payload]
+    if tag == "relational":
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 3
+            or not isinstance(payload[0], str)
+            or payload[0] not in _RELATIONAL_TYPES
+        ):
+            raise _unsupported()
+        sympy = _sympy()
+        left = _decode(payload[1], local_symbols)
+        right = _decode(payload[2], local_symbols)
+        return getattr(sympy, _RELATIONAL_TYPES[payload[0]])(left, right)
+    if tag in {"empty_set", "integers", "reals", "complexes"}:
+        if payload is not None:
+            raise _unsupported()
+        sympy = _sympy()
+        singletons = {
+            "empty_set": sympy.S.EmptySet,
+            "integers": sympy.S.Integers,
+            "reals": sympy.S.Reals,
+            "complexes": sympy.S.Complexes,
+        }
+        return singletons[tag]
+    if tag in {"finite_set", "union", "image_set", "condition_set"}:
+        if not isinstance(payload, list):
+            raise _unsupported()
+        # The encoder never writes empty collections: an empty result is
+        # always the ``empty_set`` singleton instead.
+        if not payload or len(payload) > MAX_SESSION_COLLECTION_ITEMS:
+            raise _unsupported()
+        items = [_decode(item, local_symbols) for item in payload]
+        sympy = _sympy()
+        if tag == "finite_set":
+            return sympy.FiniteSet(*items)
+        if tag == "union":
+            return sympy.Union(*items)
+        if tag == "image_set":
+            if len(items) < 2 or not isinstance(items[0], sympy.Lambda):
+                raise _unsupported()
+            # ``solveset`` binds its family parameter with a ``Dummy``
+            # (printed ``_n``). The encoder stores only the name, so rebuild
+            # the parameter as a Dummy: a plain Symbol sorts differently
+            # inside products and would render the documented
+            # ``{2*n*pi | n in Z}`` as ``{2*pi*n | n in Z}`` after a reload.
+            lam = items[0]
+            mapping = {
+                var: sympy.Dummy(var.name, **var.assumptions0) for var in lam.variables
+            }
+            rebuilt = sympy.Lambda(
+                tuple(mapping[var] for var in lam.variables),
+                lam.expr.xreplace(mapping),
+            )
+            return sympy.ImageSet(rebuilt, *items[1:])
+        if not isinstance(items[0], (sympy.Symbol, tuple)):
+            raise _unsupported()
+        return sympy.ConditionSet(*items)
+    if tag == "interval":
+        if (
+            not isinstance(payload, list)
+            or len(payload) != 4
+            or type(payload[2]) is not bool
+            or type(payload[3]) is not bool
+        ):
+            raise _unsupported()
+        start = _decode(payload[0], local_symbols)
+        end = _decode(payload[1], local_symbols)
+        return _sympy().Interval(start, end, payload[2], payload[3])
     raise _unsupported()
 
 

@@ -244,3 +244,11 @@ def test_small_loan_rate_schedule_uses_stable_payment() -> None:
     assert result.monthly_payment == Decimal("100.00")
     assert result.total_paid == Decimal("1200.00")
     assert result.payments_made == 12
+
+
+def test_loan_payment_extreme_rate_reports_overflow() -> None:
+    from faridasadov_calculator.errors import CalculatorError
+
+    with pytest.raises(CalculatorError) as exc:
+        monthly_loan_payment(10**20, Decimal("1e999999999"), 12)
+    assert exc.value.code == "overflow"

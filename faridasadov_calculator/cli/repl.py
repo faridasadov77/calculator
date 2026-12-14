@@ -111,7 +111,9 @@ def _run_batch(
                     ),
                     file=stdout,
                 )
-            elif active_session.last_assignment is not None:
+            elif active_session.last_assignment is not None and not (
+                active_session.last_query
+            ):
                 _safe_print(
                     f"{active_session.last_assignment} = "
                     f"{_format_symbolic_cli(result, precision=precision, latex=latex)}",
@@ -130,7 +132,9 @@ def _run_batch(
                 ),
                 file=stdout,
             )
-        elif active_session.last_assignment is not None:
+        elif active_session.last_assignment is not None and not (
+            active_session.last_query
+        ):
             _safe_print(
                 f"{active_session.last_assignment} = {_format_result(result)}",
                 file=stdout,

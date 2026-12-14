@@ -138,6 +138,7 @@ def test_cli_operation_budget_batch_input(input_mode: str, tmp_path: Path) -> No
 
 
 def test_cli_operation_budget_json_stdin_mode() -> None:
+    """Implicit JSON streams behave like batch input: errors exit non-zero."""
     stdout, stderr = StringIO(), StringIO()
     status = run(
         ["--language", "en", "--max-operations", "1", "--json"],
@@ -146,7 +147,7 @@ def test_cli_operation_budget_json_stdin_mode() -> None:
         stderr=stderr,
     )
     records = [json.loads(line) for line in stdout.getvalue().splitlines()]
-    assert status == 0
+    assert status == 1
     assert records[0]["error"]["code"] == "resource_limit"
     assert records[1]["result"] == 42
     assert stderr.getvalue() == ""

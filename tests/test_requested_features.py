@@ -371,9 +371,11 @@ def test_cli_json_batch_reports_structured_errors_and_persists_assignments() -> 
 
 def test_cli_json_stream_without_file_is_machine_readable() -> None:
     stdout, stderr = StringIO(), StringIO()
+    # JSON streams read to EOF (no REPL quit words), so ``q`` below would be
+    # an ordinary expression; the input simply ends instead.
     status = run(
         ["--json"],
-        stdin=StringIO("x=4\nx*2\nq\n"),
+        stdin=StringIO("x=4\nx*2\n"),
         stdout=stdout,
         stderr=stderr,
     )

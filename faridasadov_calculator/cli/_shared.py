@@ -196,22 +196,69 @@ def _result_number_type(result: float | Decimal | str) -> str:
     return "decimal" if isinstance(result, Decimal) else "float"
 
 
+def _json_report_item(item: Any) -> str:
+    """Serialize one ``describe_number`` field as a JSON value token.
+
+    The report mixes strings, booleans, integers, a possibly-huge Decimal
+    ``value``, and the ``factorint`` map (integer keys), none of which fit
+    the plain number path — ``json.dumps`` of a Decimal or of raw multiline
+    text is what used to break the record.
+    """
+    if isinstance(item, bool):
+        return "true" if item else "false"
+    if isinstance(item, str):
+        return json.dumps(item, ensure_ascii=True)
+    if isinstance(item, dict):
+        pairs = ",".join(
+            f"{json.dumps(str(key))}:{_json_report_item(value)}"
+            for key, value in item.items()
+        )
+        return "{" + pairs + "}"
+    if isinstance(item, (Decimal, float)):
+        if isinstance(item, float) and not math.isfinite(item):
+            # ``inf``/``nan`` are not JSON number tokens; string-tag them
+            # like an out-of-range Decimal so the record always parses.
+            return json.dumps(str(item), ensure_ascii=True)
+        return _json_number(item)
+    if isinstance(item, int):
+        return str(item)
+    return json.dumps(str(item), ensure_ascii=True)
+
+
+def _json_report(report: dict[str, Any]) -> str:
+    """Render a numeric ``?`` analysis report as one JSON object."""
+    fields = ",".join(
+        f"{json.dumps(key)}:{_json_report_item(value)}" for key, value in report.items()
+    )
+    return "{" + fields + "}"
+
+
 def _json_success(
-    result: float | Decimal | str,
+    result: float | Decimal | str | dict[str, Any],
     *,
     assignment: str | None = None,
     line: int | None = None,
 ) -> str:
-    """Render one JSON Lines numeric success record."""
-    rendered = (
-        json.dumps(result, ensure_ascii=True)
-        if isinstance(result, str)
-        else _json_number(result)
-    )
+    """Render one JSON Lines numeric success record.
+
+    A ``?`` analysis report (a ``describe_number`` dictionary) is serialized
+    as a structured object tagged ``"report"``; every other result keeps the
+    plain number/string shapes.
+    """
+    if isinstance(result, dict):
+        rendered = _json_report(result)
+        number_type = "report"
+    else:
+        rendered = (
+            json.dumps(result, ensure_ascii=True)
+            if isinstance(result, str)
+            else _json_number(result)
+        )
+        number_type = _result_number_type(result)
     fields = [
         '"ok":true',
         f'"result":{rendered}',
-        f'"number_type":{json.dumps(_result_number_type(result))}',
+        f'"number_type":{json.dumps(number_type)}',
     ]
     if assignment is not None:
         fields.append(f'"assignment":{json.dumps(assignment, ensure_ascii=True)}')
@@ -230,6 +277,10 @@ def _json_symbolic_success(
 ) -> str:
     """Render a JSON Lines symbolic success record."""
     payload = symbolic_json_result(result, precision=precision or 15)
+    if isinstance(result, dict):
+        # A ``?`` analysis report: same tag the numeric session uses, so a
+        # consumer can find reports by ``number_type`` in either mode.
+        payload["number_type"] = "report"
     if assignment is not None:
         payload["assignment"] = assignment
     if line is not None:

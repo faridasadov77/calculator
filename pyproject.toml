@@ -95,7 +95,9 @@ pytest_add_cli_args = ["-p", "no:cacheprovider"]
 strict = true
 python_version = "3.10"
 files = ["faridasadov_calculator", "tests", "calculator.py"]
-exclude = ["^build/", "^dist/"]
+# mutants/ is mutmut's generated copy of the source (with trampolines);
+# checking it would duplicate every module name.
+exclude = ["^build/", "^dist/", "^mutants/"]
 
 # mpmath ships no py.typed marker, so its untyped stubs would fail strict
 # mode; the reference tests only need it to compute, not to type-check.

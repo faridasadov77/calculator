@@ -53,16 +53,24 @@ the tests actually pin the behaviour:
 python -m pip install mutmut
 make mutation PYTHON=.venv/bin/python        # full run, slow; results cached in mutants/
 make mutation-results PYTHON=.venv/bin/python
+make mutation-gate PYTHON=.venv/bin/python   # fail if a critical-path mutant survived
 ```
 
 It is opt-in for pull requests but runs nightly in the `Mutation testing`
 workflow (`.github/workflows/mutation.yml`), which posts surviving mutants to
-the job summary. Read surviving mutants with `mutmut show <mutant-name>`: some
-are equivalent mutants that no test can kill, but a survivor in user-visible
-behaviour (a wrong result, a lost error detail, a boundary that moves) is a
-missing test. Add it to `tests/test_mutation_gaps.py` rather than widening an
-existing assertion. New or changed tests are automatically re-checked on the
-next run.
+the job summary and then runs `make mutation-gate`: mutants matching
+`MUTATION_GATE_GLOBS` (the evaluator, persistence, and JSON-record modules)
+must be killed unless they are named in `scripts/mutation_gate_baseline.txt`,
+so the nightly job fails when a *new* survivor appears in a critical path.
+After a full run, refresh that baseline with `make mutation-baseline` and
+review the diff like code — new lines acknowledge survivors, removed lines
+tighten the ratchet.
+
+Read surviving mutants with `mutmut show <mutant-name>`: some are equivalent
+mutants that no test can kill, but a survivor in user-visible behaviour (a
+wrong result, a lost error detail, a boundary that moves) is a missing test.
+Add it to `tests/test_mutation_gaps.py` rather than widening an existing
+assertion. New or changed tests are automatically re-checked on the next run.
 
 ## Scheduled checks
 

@@ -6,6 +6,8 @@ direction — fails here. Prose claims that have no table are pinned by hand
 below, each with a pointer to the sentence it locks down.
 """
 
+import json
+import shlex
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from faridasadov_calculator import (
     NumberStyle,
     evaluate_expression,
     main,
+    run,
 )
 
 _README = Path(__file__).resolve().parents[1] / "README.md"
@@ -161,6 +164,109 @@ def test_test_layout_table_lists_every_test_file() -> None:
     documented = {Path(path).name for path in paths}
     present = {path.name for path in (_README.parent / "tests").glob("test_*.py")}
     assert documented == present
+
+
+# ---------------------------------------------------------------------------
+# "number_type" JSON table: every example must produce its documented shape.
+# ---------------------------------------------------------------------------
+
+_JSON_TYPE_HEADER = ["`number_type`", "`result` is", "Example"]
+
+
+def _json_example_argv(example: str) -> list[str]:
+    """Turn one table example cell into ``run`` argv that emits its record."""
+    if example.startswith("-"):
+        argv = shlex.split(example)
+    else:
+        expression, separator, flags = example.partition(" --")
+        argv = ["-e", expression]
+        if separator:
+            argv.extend(shlex.split(separator + flags))
+    if "--json" not in argv:
+        argv.insert(0, "--json")
+    return argv
+
+
+def _json_shape_matches(kind: str, result: object) -> bool:
+    """Check ``result`` against the shape the table's prose column claims."""
+    if kind in {"float", "decimal"}:
+        return isinstance(result, (int, float)) and not isinstance(result, bool)
+    if kind == "string":
+        return isinstance(result, str)
+    if kind == "symbolic":
+        # A CAS string, or the solution-list array of strings.
+        return isinstance(result, (str, list))
+    if kind == "report":
+        return isinstance(result, dict)
+    if kind == "complex":
+        return isinstance(result, dict) and {"real", "imag"} <= result.keys()
+    raise AssertionError(f"unknown number_type row {kind!r}")
+
+
+@pytest.mark.parametrize("row", _table(_JSON_TYPE_HEADER))
+def test_json_number_type_table_examples_match_documented_shapes(
+    row: list[str],
+) -> None:
+    from io import StringIO
+
+    kind = _code(row[0]).strip('"')
+    example = _code(row[2])
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        _json_example_argv(example),
+        stdin=StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0 and stderr.getvalue() == "", example
+    record = json.loads(stdout.getvalue())
+    assert record["ok"] is True
+    assert record["number_type"] == kind, example
+    assert _json_shape_matches(kind, record["result"]), example
+
+
+def test_symbolic_solution_list_is_a_json_array_of_strings() -> None:
+    """The table's ``--solve -e 'x^2=4'`` example really is ``["-2","2"]``."""
+    from io import StringIO
+
+    stdout, stderr = StringIO(), StringIO()
+    status = run(
+        ["--json", "--solve", "-e", "x^2=4"],
+        stdin=StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0 and stderr.getvalue() == ""
+    record = json.loads(stdout.getvalue())
+    assert record == {
+        "ok": True,
+        "result": ["-2", "2"],
+        "number_type": "symbolic",
+    }
+
+
+def test_query_report_record_is_tagged_report_in_both_modes() -> None:
+    """Trailing ``?`` records carry ``number_type: "report"`` everywhere."""
+    from io import StringIO
+
+    def record(*arguments: str) -> dict[str, object]:
+        stdout, stderr = StringIO(), StringIO()
+        status = run(
+            ["--json", *arguments],
+            stdin=StringIO(),
+            stdout=stdout,
+            stderr=stderr,
+        )
+        assert status == 0 and stderr.getvalue() == ""
+        parsed: dict[str, object] = json.loads(stdout.getvalue())
+        return parsed
+
+    numeric = record("-e", "42?")
+    assert numeric["number_type"] == "report"
+    assert isinstance(numeric["result"], dict)
+    symbolic = record("--cas", "-e", "42?")
+    assert symbolic["number_type"] == "report"
+    assert isinstance(symbolic["result"], dict)
 
 
 # ---------------------------------------------------------------------------

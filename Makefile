@@ -33,3 +33,29 @@ mutation:
 # Summarize survived/not-checked mutants from the last run.
 mutation-results:
 	$(PYTHON) -m mutmut results
+
+# Targeted mutation gate. `mutmut run` exits 0 even when mutants survive,
+# so this target re-reads the last run's verdicts (`mutmut results --all true`)
+# through scripts/mutation_gate.py and fails when a mutant matching one of
+# MUTATION_GATE_GLOBS was not killed and is not named in the accepted-
+# survivors baseline. Globs are fnmatch patterns over mutmut's dotted mutant
+# names (e.g. `faridasadov_calculator.evaluator.*`); they are quoted so the
+# shell cannot expand them. Override to gate a different set, such as the
+# files changed on a branch:
+#   make mutation-gate MUTATION_GATE_GLOBS='faridasadov_calculator.cas.*'
+MUTATION_GATE_GLOBS ?= faridasadov_calculator.evaluator.* faridasadov_calculator.persistence.* faridasadov_calculator.cli._shared.*
+MUTATION_GATE_BASELINE ?= scripts/mutation_gate_baseline.txt
+
+mutation-gate:
+	$(PYTHON) -m mutmut results --all true | \
+		$(PYTHON) scripts/mutation_gate.py --globs '$(MUTATION_GATE_GLOBS)' \
+			--baseline '$(MUTATION_GATE_BASELINE)'
+
+# Refresh the accepted-survivors baseline from the last run's verdicts.
+# Run this only after a FULL `make mutation` and review the diff: new
+# entries acknowledge survivors, removed entries tighten the ratchet.
+# Refuses to write when gated mutants were never checked (a partial run).
+mutation-baseline:
+	$(PYTHON) -m mutmut results --all true | \
+		$(PYTHON) scripts/mutation_gate.py --globs '$(MUTATION_GATE_GLOBS)' \
+			--baseline '$(MUTATION_GATE_BASELINE)' --write-baseline

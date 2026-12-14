@@ -677,9 +677,14 @@ def _latex_tokens(source: str) -> list[tuple[str, str]]:
 class _LatexParser:
     """Recursive-descent conversion of LaTeX tokens to calculator syntax."""
 
-    def __init__(self, tokens: list[tuple[str, str]]) -> None:
+    def __init__(
+        self,
+        tokens: list[tuple[str, str]],
+        style: NumberStyle = NumberStyle.DECIMAL_POINT,
+    ) -> None:
         self.tokens = tokens
         self.pos = 0
+        self.style = style
         self._bar_depth = 0
 
     def _peek(self) -> tuple[str, str]:
@@ -971,13 +976,22 @@ class _LatexParser:
             raise self._error()
         self._next()  # \end
         self._parse_group_raw()
-        return "(" + ",".join("(" + ",".join(cells) + ")" for cells in rows) + ")"
+        # Rows are always ','-separated; cells follow the number style, so a
+        # decimal-comma session keeps ',' for decimals and uses ';' for cells.
+        cell_separator = _cell_separator(self.style)
+        return (
+            "("
+            + ",".join("(" + cell_separator.join(cells) + ")" for cells in rows)
+            + ")"
+        )
 
 
 _NAME_LIKE_RE = re.compile(r"^[^\W\d][\w]*$", re.UNICODE)
 
 
-def _latex_to_expression(source: str) -> str:
+def _latex_to_expression(
+    source: str, style: NumberStyle | str = NumberStyle.DECIMAL_POINT
+) -> str:
     """Convert a LaTeX math string to calculator expression syntax.
 
     Supports fractions, roots, powers/subscripts, Greek names, common
@@ -985,10 +999,11 @@ def _latex_to_expression(source: str) -> str:
     and ``|..|`` absolutes, factorial/percent postfixes, ``^\\circ`` degrees,
     and matrix environments. Conversion is purely textual; the result is
     parsed by the safe calculator grammar, never evaluated as Python.
+    ``style`` selects the matrix cell separator the converted text uses.
     """
     if not isinstance(source, str) or not source.strip():
         raise CalculatorError("invalid_expression")
-    return _LatexParser(_latex_tokens(source)).parse()
+    return _LatexParser(_latex_tokens(source), coerce_style(style)).parse()
 
 
 def parse_latex(
@@ -1009,7 +1024,7 @@ def parse_latex(
     literals are exact rationals, with ``i`` as the imaginary unit.
     """
     return parse_symbolic(
-        _latex_to_expression(expression),
+        _latex_to_expression(expression, style),
         style,
         names=names,
         assumptions=assumptions,
@@ -1131,8 +1146,13 @@ def _replace_latex_segments(
     *,
     names: Mapping[str, Any] | None,
     parse_cell: Callable[[str], Any],
+    style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
 ) -> tuple[str, dict[str, Any]]:
-    """Replace ``$...$`` / ``$$...$$`` segments with parsed placeholders."""
+    """Replace ``$...$`` / ``$$...$$`` segments with parsed placeholders.
+
+    ``style`` is the session number style, used only to decide whether matrix
+    literals inside a converted segment separate cells with ``,`` or ``;``.
+    """
     normalized_names = _normalise_names(names)
     latex_values: dict[str, Any] = {}
     pieces: list[str] = []
@@ -1164,7 +1184,7 @@ def _replace_latex_segments(
         if content_end < 0:
             break
         content = expression[content_start:content_end]
-        converted = _latex_to_expression(content)
+        converted = _latex_to_expression(content, style=style)
         placeholder_index = 0
         placeholder = f"caslatex_{placeholder_index}"
         while (
@@ -1183,6 +1203,11 @@ def _replace_latex_segments(
     return "".join(pieces), latex_values
 
 
+def _cell_separator(style: NumberStyle) -> str:
+    """Separator between cells of a literal matrix row for ``style``."""
+    return ";" if style in _SEMICOLON_CELL_STYLES else ","
+
+
 def _matrix_rows(source: str, style: NumberStyle) -> list[list[str]] | None:
     stripped = source.strip()
     if len(stripped) < 6 or stripped[0] != "(" or stripped[-1] != ")":
@@ -1190,16 +1215,7 @@ def _matrix_rows(source: str, style: NumberStyle) -> list[list[str]] | None:
     row_parts = _split_top_level(stripped[1:-1], ",")
     if len(row_parts) < 2:
         return None
-    cell_separator = (
-        ";"
-        if style
-        in (
-            NumberStyle.DECIMAL_COMMA,
-            NumberStyle.GROUPED_POINT,
-            NumberStyle.GROUPED_COMMA,
-        )
-        else ","
-    )
+    cell_separator = _cell_separator(style)
     rows: list[list[str]] = []
     for row in row_parts:
         if len(row) < 2 or row[0] != "(" or row[-1] != ")":
@@ -1961,6 +1977,63 @@ class _OperationBudget:
         self.used += 1
 
 
+def _guarded_operand(sympy: Any, value: Any) -> Any:
+    """Wrap a container operand so arithmetic failures stay calculator errors.
+
+    Matrix arithmetic raises before the RPN loop can catch it (``Matrix ^
+    Matrix``, or adding matrices of different shapes), so container operands
+    are wrapped in a proxy that converts any exception from an operator into
+    ``cas_operation_error``. Everything else — including plain SymPy numbers —
+    is returned unchanged.
+    """
+    if not isinstance(value, sympy.MatrixBase):
+        return value
+    binary = {
+        "+": lambda other: value + other,
+        "-": lambda other: value - other,
+        "*": lambda other: value * other,
+        "/": lambda other: value / other,
+        "**": lambda other: value**other,
+        "%": lambda other: sympy.Mod(value, other),
+    }
+
+    class _GuardedMatrix:
+        """A matrix operand whose raised operators report calculator errors."""
+
+        matrix = value
+
+        def _apply(self, operation: str, other: Any) -> Any:
+            other = getattr(other, "matrix", other)
+            try:
+                return binary[operation](other)
+            except Exception:
+                # ShapeError, TypeError, ...: the operators below only compute
+                # matrix arithmetic, so any failure is an operation error.
+                raise CalculatorError(
+                    "cas_operation_error", operation=operation
+                ) from None
+
+        def __add__(self, other: Any) -> Any:
+            return self._apply("+", other)
+
+        def __sub__(self, other: Any) -> Any:
+            return self._apply("-", other)
+
+        def __mul__(self, other: Any) -> Any:
+            return self._apply("*", other)
+
+        def __truediv__(self, other: Any) -> Any:
+            return self._apply("/", other)
+
+        def __pow__(self, other: Any) -> Any:
+            return self._apply("**", other)
+
+        def __mod__(self, other: Any) -> Any:
+            return self._apply("%", other)
+
+    return _GuardedMatrix()
+
+
 def _is_operation(token: str) -> bool:
     return (
         token
@@ -1986,6 +2059,32 @@ def _check_power_size(base: Any, exponent: Any) -> None:
             raise CalculatorError("cas_limit", limit=MAX_CAS_RESULT_LENGTH)
     elif getattr(base, "is_number", False) and power > MAX_CAS_NUMERIC_EXPONENT:
         raise CalculatorError("cas_limit", limit=MAX_CAS_NUMERIC_EXPONENT)
+
+
+def _binary(sympy: Any, operator: str, left: Any, right: Any) -> Any:
+    """Apply one arithmetic operator, mapping failures to calculator errors.
+
+    Allow-listed functions may return containers (solution lists returned by
+    ``solve(...)``, matrices), so operands are not always SymPy numbers:
+    ``solve(...) + 1``, ``%`` of a list, or a power of two differently shaped
+    matrices must report ``cas_operation_error`` instead of leaking a Python
+    ``TypeError``/``ShapeError`` traceback.
+    """
+    left, right = _guarded_operand(sympy, left), _guarded_operand(sympy, right)
+    try:
+        if operator == "%":
+            return sympy.Mod(left, right)
+        if operator == "+":
+            return left + right
+        if operator == "-":
+            return left - right
+        if operator == "/":
+            return left / right
+        if operator == "**":
+            return left**right
+        return left * right
+    except Exception:
+        raise CalculatorError("cas_operation_error", operation=operator) from None
 
 
 def _evaluate_rpn(
@@ -2037,32 +2136,36 @@ def _evaluate_rpn(
                 stack.append(functions["xor"](left, right))
             elif token == "+":
                 dated = _datetime_binary(sympy, "+", left, right)
-                stack.append(dated if dated is not None else left + right)
+                stack.append(
+                    dated if dated is not None else _binary(sympy, "+", left, right)
+                )
             elif token == "-":
                 dated = _datetime_binary(sympy, "-", left, right)
-                stack.append(dated if dated is not None else left - right)
+                stack.append(
+                    dated if dated is not None else _binary(sympy, "-", left, right)
+                )
             elif token in ("*", "*u"):
                 if isinstance(left, (_datetime, _timedelta)) or isinstance(
                     right, (_datetime, _timedelta)
                 ):
                     raise CalculatorError("invalid_expression")
                 # "*u" grouped implicit unit products; it multiplies here.
-                stack.append(left * right)
+                stack.append(_binary(sympy, "*", left, right))
             elif token == "/":
                 if isinstance(left, (_datetime, _timedelta)) or isinstance(
                     right, (_datetime, _timedelta)
                 ):
                     raise CalculatorError("invalid_expression")
-                stack.append(left / right)
+                stack.append(_binary(sympy, "/", left, right))
             elif token == "%":
-                stack.append(sympy.Mod(left, right))
+                stack.append(_binary(sympy, "%", left, right))
             elif isinstance(left, (_datetime, _timedelta)) or isinstance(
                 right, (_datetime, _timedelta)
             ):
                 raise CalculatorError("invalid_expression")
             else:
                 _check_power_size(left, right)
-                stack.append(left**right)
+                stack.append(_binary(sympy, "**", left, right))
             continue
         if "#" in token:
             name, separator, arity_text = token.rpartition("#")
@@ -2210,8 +2313,11 @@ def parse_symbolic(
     normalized_style = coerce_style(style)
 
     def parse_part(source: str) -> Any:
+        equations, source = _equation_call_arguments(
+            source, normalized_style, names=names, parse_cell=parse_part
+        )
         prepared, latex_values = _replace_latex_segments(
-            source, names=names, parse_cell=parse_part
+            source, names=names, parse_cell=parse_part, style=normalized_style
         )
         prepared, datetime_values = _replace_datetime_literals(prepared, names=names)
         bound_names = dict(names or {})
@@ -2236,6 +2342,7 @@ def parse_symbolic(
         combined_names = dict(names or {})
         combined_names.update(datetime_values)
         combined_names.update(latex_values)
+        combined_names.update(equations)
         combined_names.update(matrices)
         combined_names.update(bounds)
         combined_names.update(permutations)
@@ -2256,9 +2363,23 @@ def parse_symbolic(
     return parse_part(expression)
 
 
-def _split_equation(expression: str) -> tuple[str, str] | None:
+def _equation_span(
+    expression: str, *, allow_nested: bool = False
+) -> tuple[int, int] | None:
+    """Locate the ``=`` of an equation-like fragment.
+
+    Returns ``(start, position)`` — always ``(0, position)`` — or ``None``
+    when the fragment has no ``=`` to split at. ``=`` characters inside
+    parentheses belong to a solver-call argument such as
+    ``solve(x^2 - 4 = 0)``; they are reported as an error by default and
+    accepted (and ignored) with ``allow_nested=True``, which is how the
+    session tells ``solve(x = 1)`` apart from a malformed ``(x) = 1``.
+    Several top-level ``=``, a comparison operator such as ``<=``, and an
+    empty side always raise ``cas_invalid_equation``.
+    """
     depth = 0
     position: int | None = None
+    nested = 0
     for index, character in enumerate(expression):
         if character == "(":
             depth += 1
@@ -2266,19 +2387,32 @@ def _split_equation(expression: str) -> tuple[str, str] | None:
             depth -= 1
         elif character == "=":
             if (
-                position is not None
-                or depth != 0
-                or (index > 0 and expression[index - 1] in "=!<>")
+                (index > 0 and expression[index - 1] in "=!<>")
                 or (index + 1 < len(expression) and expression[index + 1] == "=")
+                or (position is not None and depth == 0)
             ):
                 raise CalculatorError("cas_invalid_equation", position=index)
-            position = index
+            if depth:
+                nested = index
+            else:
+                position = index
     if position is None:
+        if nested and not allow_nested:
+            raise CalculatorError("cas_invalid_equation", position=nested)
         return None
-    left, right = expression[:position].strip(), expression[position + 1 :].strip()
-    if not left or not right:
+    if not expression[:position].strip() or not expression[position + 1 :].strip():
         raise CalculatorError("cas_invalid_equation", position=position)
-    return left, right
+    return 0, position
+
+
+def _split_equation(
+    expression: str, *, allow_nested: bool = False
+) -> tuple[str, str] | None:
+    """Split ``left = right`` at its top-level ``=`` (see :func:`_equation_span`)."""
+    span = _equation_span(expression, allow_nested=allow_nested)
+    if span is None:
+        return None
+    return expression[: span[1]].strip(), expression[span[1] + 1 :].strip()
 
 
 def _valid_name(name: str) -> bool:
@@ -2287,6 +2421,113 @@ def _valid_name(name: str) -> bool:
         and name[0].isalpha()
         and all(character.isalnum() or character in "_\u0307" for character in name[1:])
     )
+
+
+# Allow-listed functions whose arguments may name equations, so an ``=``
+# inside ``solve(x^2 - 4 = 0)`` is equation syntax rather than a nested
+# assignment (which the grammar reserves for whole expressions).
+_EQUATION_FUNCTION_NAMES = frozenset({"solve", "solveset", "nonlinsolve", "nsolve"})
+# ``name(`` at a word boundary: the head of a direct function call.
+_FUNCTION_HEAD_RE = re.compile(r"\b([^\W\d]\w*)\s*\(")
+# Number styles whose literal matrices separate cells with ';' (the ','
+# character is the decimal mark in these).
+_SEMICOLON_CELL_STYLES = frozenset(
+    {
+        NumberStyle.DECIMAL_COMMA,
+        NumberStyle.GROUPED_POINT,
+        NumberStyle.GROUPED_COMMA,
+    }
+)
+# Number styles whose function-call arguments are separated with ','.
+_COMMA_STYLES = frozenset(
+    {
+        NumberStyle.DECIMAL_POINT,
+        NumberStyle.GROUPED_POINT,
+    }
+)
+
+
+def _top_level_equals(source: str) -> int:
+    """Index of the first ``=`` outside parentheses, or -1 when there is none."""
+    depth = 0
+    for index, character in enumerate(source):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif character == "=" and depth == 0:
+            return index
+    return -1
+
+
+def _equation_call_arguments(
+    source: str,
+    style: NumberStyle,
+    *,
+    names: Mapping[str, Any] | None,
+    parse_cell: Callable[[str], Any],
+) -> tuple[dict[str, Any], str]:
+    """Rewrite ``=``-bearing arguments of solver calls into ``Eq(...)`` values.
+
+    ``solve(x^2 - 4 = 0)`` is the natural way to write an equation, but the
+    calculator grammar reserves ``=`` for whole-expression equations and
+    assignments, so an ``=`` inside a call is rejected by the tokenizer. Every
+    top-level argument of an allow-listed solver call that contains a top-level
+    ``=`` is therefore parsed as ``Eq(left, right)`` and bound to a placeholder
+    name, exactly like a matrix literal or a bound summation call.
+
+    Returns the placeholder values and the rewritten expression; input without
+    such a call is returned unchanged, with an empty placeholder mapping.
+    """
+    if "=" not in source:
+        return {}, source
+    # Placeholders are numbered from the number of names already in scope, so
+    # they cannot collide with a session variable or a user symbol.
+    index = len(_normalise_names(names)) + 1
+    replacements: dict[str, Any] = {}
+    pieces: list[str] = []
+    cursor = 0
+    search = 0
+    while True:
+        match = _FUNCTION_HEAD_RE.search(source, search)
+        if match is None:
+            break
+        open_index = match.end() - 1
+        close_index = _matching_paren(source, open_index)
+        search = match.end()
+        name = match.group(1).casefold()
+        if close_index is None or name not in _EQUATION_FUNCTION_NAMES:
+            continue
+        inner = source[open_index + 1 : close_index]
+        separator = "," if style in _COMMA_STYLES else ";"
+        rewritten: list[str] = []
+        for start, end in _split_top_level_spans(inner, separator):
+            argument = inner[start:end]
+            position = _top_level_equals(argument)
+            if position < 0:
+                rewritten.append(argument)
+                continue
+            # ``Eq`` is written with the style's own argument separator, so a
+            # decimal-comma session reads ``Eq(l; r)`` and keeps ',' decimal.
+            left = argument[:position].strip()
+            right = argument[position + 1 :].strip()
+            if not left or not right:
+                raise CalculatorError(
+                    "cas_invalid_equation",
+                    position=open_index + 1 + start + position,
+                )
+            placeholder = f"caseq_{index}"
+            index += 1
+            replacements[placeholder] = parse_cell(f"Eq({left}{separator} {right})")
+            rewritten.append(f" {placeholder} ")
+        pieces.append(source[cursor : open_index + 1])
+        pieces.append(separator.join(rewritten))
+        cursor = close_index
+        search = close_index
+    if not replacements:
+        return {}, source
+    pieces.append(source[cursor:])
+    return replacements, "".join(pieces)
 
 
 # "f(a, b) := a^2 + b^2" style definitions: a name, a parenthesis parameter
@@ -2307,19 +2548,56 @@ def _find_variable(sympy: Any, expression: Any, name: str) -> Any:
     return sympy.Symbol(normalized)
 
 
-def _auto_simplify(sympy: Any, expression: Any) -> Any:
+def _auto_simplify(sympy: Any, expression: Any, *, expand_products: bool = True) -> Any:
+    """Canonicalise an expression, optionally keeping its factored shape.
+
+    ``evaluate`` is the generic path every in-session expression takes, so it
+    must not silently undo the shape an allow-listed function produced:
+    with ``expand_products=False``, ``factor(x^2 - 1)`` stays
+    ``(x - 1)*(x + 1)`` instead of being re-expanded, while polynomials that
+    are not already a product (such as ``(x + 1)^2``) are still expanded as
+    documented. Container results (solution lists, eigenvalue tuples, sets)
+    are simplified element-wise — ``simplify`` only accepts SymPy ``Basic``
+    values and raises ``AttributeError`` on a list.
+    """
     if getattr(expression, "is_Permutation", False):
         # simplify() would mangle Cycle objects into Dicts.
         return expression
     if isinstance(expression, (_datetime, _date, _timedelta)):
         # Dates/durations are already canonical Python values.
         return expression
+    if isinstance(expression, Mapping):
+        return {
+            _auto_simplify(sympy, key, expand_products=expand_products): (
+                _auto_simplify(sympy, value, expand_products=expand_products)
+            )
+            for key, value in expression.items()
+        }
+    if isinstance(expression, list):
+        return [
+            _auto_simplify(sympy, item, expand_products=expand_products)
+            for item in expression
+        ]
+    if isinstance(expression, (tuple, set, frozenset)):
+        return type(expression)(
+            _auto_simplify(sympy, item, expand_products=expand_products)
+            for item in expression
+        )
     try:
         if expression.is_polynomial():
-            return sympy.expand(expression)
+            if expand_products or not isinstance(expression, sympy.Mul):
+                return sympy.expand(expression)
+            # A product of polynomials is already in its most useful form
+            # (it may be a factorization); expanding would only lose it.
+            return expression
     except (AttributeError, TypeError, ValueError):
         pass
-    return sympy.simplify(expression)
+    try:
+        return sympy.simplify(expression)
+    except Exception:
+        # simplify() assumes a SymPy Basic; sturdier results such as matrices
+        # are kept as they are rather than crashing the session.
+        return expression
 
 
 def _expanded_term_estimate(sympy: Any, expression: Any) -> int:
@@ -2364,7 +2642,9 @@ def _guard_expansion(sympy: Any, expression: Any, operation: str) -> None:
         "analyze",
     }:
         return
-    if operation in {"factor", "solve", "analyze"}:
+    if operation in {"factor", "solve", "analyze"} and isinstance(
+        expression, sympy.Basic
+    ):
         for power in expression.atoms(sympy.Pow):
             exponent = power.exp
             if exponent.is_Integer and (
@@ -2374,6 +2654,21 @@ def _guard_expansion(sympy: Any, expression: Any, operation: str) -> None:
                 raise CalculatorError("cas_limit", limit=MAX_CAS_EXPANSION_POWER)
     if _expanded_term_estimate(sympy, expression) > MAX_CAS_RESULT_OPERATIONS:
         raise CalculatorError("cas_limit", limit=MAX_CAS_RESULT_OPERATIONS)
+
+
+def _is_solver_call(source: str) -> bool:
+    """True when ``source`` is exactly one allow-listed solver call.
+
+    In-session ``solve(...)``/``nsolve(...)`` calls already solve during
+    parsing, so the session must not split an ``=`` in their arguments into
+    an assignment, nor hand the resulting list to the equation solver again.
+    """
+    text = source.strip()
+    match = _FUNCTION_HEAD_RE.match(text)
+    if match is None or match.group(1).casefold() not in _EQUATION_FUNCTION_NAMES:
+        return False
+    open_index = text.rindex("(", 0, match.end())
+    return _matching_paren(text, open_index) == len(text) - 1
 
 
 def _solve_expression(
@@ -2387,7 +2682,7 @@ def _solve_expression(
     max_operations: int,
     unit_prefixes: bool = False,
 ) -> Any:
-    equality = _split_equation(expression)
+    equality = _split_equation(expression, allow_nested=True)
     if equality is None:
         equation = parse_symbolic(
             expression,
@@ -2415,7 +2710,20 @@ def _solve_expression(
             max_operations=max_operations,
             unit_prefixes=unit_prefixes,
         )
-        equation = sympy.Eq(left_expression, right_expression)
+        try:
+            equation = sympy.Eq(left_expression, right_expression)
+        except Exception:
+            # A container (for example a solution list produced by a nested
+            # solver call) is not a valid equation side.
+            raise CalculatorError("cas_operation_error", operation="solve") from None
+    if isinstance(equation, list):
+        # An in-session solver call (``solve(...)``) already produced the
+        # solutions while parsing; there is nothing left to solve. Run the
+        # expansion guard on its parts so limits still apply.
+        for item in equation:
+            _guard_expansion(sympy, item, "solve")
+        _check_result_size(sympy, equation)
+        return equation
     _guard_expansion(sympy, equation, "solve")
     free_symbols = sorted(
         getattr(equation, "free_symbols", set()), key=lambda symbol: symbol.name
@@ -2492,14 +2800,21 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
     or oversized candidate is simply omitted.
     """
     _guard_expansion(sympy, expression, "analyze")
-    symbols = sorted(expression.free_symbols, key=lambda symbol: symbol.name)
+    symbols = sorted(
+        getattr(expression, "free_symbols", set()), key=lambda symbol: symbol.name
+    )
     analysis: dict[str, Any] = {
         "expression": expression,
         "simplified": _auto_simplify(sympy, expression),
-        "expanded": sympy.expand(expression),
-        "factored": sympy.factor(expression),
-        "variables": tuple(symbols),
     }
+    # Container results (solution lists, eigenvalue tuples) and values the
+    # transforms cannot handle simply get no algebraic view of their own; the
+    # ``simplified`` entry above always describes them.
+    for key, transform in (("expanded", sympy.expand), ("factored", sympy.factor)):
+        candidate = _best_effort(transform, expression)
+        if candidate is not None:
+            analysis[key] = candidate
+    analysis["variables"] = tuple(symbols)
     with contextlib.suppress(Exception):
         approximation = sympy.N(expression, 16)
         if approximation != expression:
@@ -2566,6 +2881,30 @@ def _safe_call(function: Callable[..., Any], *arguments: Any) -> Any:
         return function(*arguments)
     except Exception:
         return None
+
+
+def _best_effort(transform: Callable[..., Any], value: Any) -> Any:
+    """Apply ``transform`` (``None`` when it fails), preserving containers.
+
+    ``sympy.expand``/``sympy.factor`` only accept a single ``Basic`` value, so
+    the ``?`` report of a container result (a solution list from
+    ``solve(...)``) is built item by item.
+    """
+    if isinstance(value, Mapping):
+        items = {}
+        for key, item in value.items():
+            transformed_key = _best_effort(transform, key)
+            transformed_item = _best_effort(transform, item)
+            if transformed_key is None or transformed_item is None:
+                return None
+            items[transformed_key] = transformed_item
+        return items
+    if isinstance(value, (list, tuple, set, frozenset)):
+        transformed = [_best_effort(transform, item) for item in value]
+        if any(item is None for item in transformed):
+            return None
+        return type(value)(transformed)
+    return _safe_call(transform, value)
 
 
 class _suppress_pole_error:
@@ -2707,7 +3046,12 @@ def symbolic_operation(
         raise CalculatorError("invalid_expression")
     _guard_expansion(sympy, parsed, normalized_operation)
     if normalized_operation in {"evaluate", "simplify"}:
-        result = _auto_simplify(sympy, parsed)
+        # ``evaluate`` shows an in-session call's own result, so it keeps the
+        # factored shape ``factor(...)`` produced; ``--simplify`` keeps its
+        # established fully expanded polynomial form.
+        result = _auto_simplify(
+            sympy, parsed, expand_products=normalized_operation != "evaluate"
+        )
     elif normalized_operation == "expand":
         result = sympy.expand(parsed)
     elif normalized_operation == "factor":
@@ -3156,7 +3500,7 @@ class SymbolicSession:
             # Bare LaTeX input (no $...$ delimiters): convert textually and
             # let the normal safe grammar parse the result.
             with contextlib.suppress(CalculatorError):
-                source = _latex_to_expression(source.strip())
+                source = _latex_to_expression(source.strip(), self.style)
         if query:
             result = symbolic_operation(
                 source,
@@ -3167,8 +3511,20 @@ class SymbolicSession:
                 max_operations=max_operations,
                 unit_prefixes=self._unit_prefixes,
             )
+        elif _is_solver_call(source):
+            # ``solve(x^2 - 4 = 0)``: the parser solves the equation argument
+            # itself, so the session only has to guard and record the result.
+            result = symbolic_operation(
+                source,
+                "evaluate",
+                self.style,
+                names=names,
+                assumptions=self.assumptions,
+                max_operations=max_operations,
+                unit_prefixes=self._unit_prefixes,
+            )
         else:
-            equality = _split_equation(source)
+            equality = _split_equation(source, allow_nested=True)
             if equality is not None and equality[0].startswith("_"):
                 # History names (_12) are read-only session references.
                 raise CalculatorError(

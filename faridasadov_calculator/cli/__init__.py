@@ -1270,12 +1270,16 @@ def _main(
             angle_unit=angle_unit,
             unit_prefixes=args.unit_prefixes,
         )
-        _maybe_load_session(
-            single_session,
-            getattr(args, "session_file", None),
-            lang=lang,
-            stream=stderr,
-        )
+        if not args.cas:
+            # A CAS run loads the file into the symbolic session created
+            # below; loading it into the numeric one as well would only warn
+            # about the (expected) session-kind mismatch.
+            _maybe_load_session(
+                single_session,
+                getattr(args, "session_file", None),
+                lang=lang,
+                stream=stderr,
+            )
         symbolic_assignment: str | None = None
         try:
             _validate_single_expression(args.expression)

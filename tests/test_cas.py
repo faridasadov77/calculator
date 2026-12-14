@@ -44,6 +44,7 @@ from faridasadov_calculator.cas import (
     _split_top_level,
     _symbol,
     _to_cas_rpn,
+    parse_latex,
 )
 from faridasadov_calculator.cli import run
 from faridasadov_calculator.core import Token, TokenType
@@ -1067,3 +1068,356 @@ def test_infinite_set_renderer_rejects_a_two_parameter_lambda() -> None:
         sympy.Lambda((n, m), n + m), sympy.S.Integers, sympy.S.Integers
     )
     assert _render_infinite_set(sympy, image) is None
+
+
+# ---------------------------------------------------------------------------
+# Container results from allow-listed functions (solutions, eigen-data, ...)
+# ---------------------------------------------------------------------------
+
+
+def test_solution_lists_are_rendered_instead_of_crashing() -> None:
+    """``solve``/``eigenvects``/``nullspace`` return lists, not ``Basic``."""
+    session = SymbolicSession()
+    assert session.evaluate("solve(x^2 - 4)") == [-2, 2]
+    # ``?`` used to raise AttributeError from the size guard.
+    assert session.evaluate("solve(x^2 - 4)?")["expression"] == [-2, 2]
+    assert session.evaluate("nullspace(((1,2),(2,4)))") == [
+        sympy.ImmutableMatrix([[-2], [1]])
+    ]
+    eigenvalues = session.evaluate("eigenvects(((2,0),(0,3)))")
+    assert [value for value, _multiplicity, _vectors in eigenvalues] == [2, 3]
+    assert format_symbolic_result([-2, sympy.Integer(2)]) == "[-2, 2]"
+    assert symbolic_json_result([sympy.Integer(-2)])["result"] == ["-2"]
+
+
+def test_cli_and_batch_sessions_survive_container_results(tmp_path: Any) -> None:
+    """The CLI catches only ValueError, so containers must not leak a traceback."""
+    status, output, error = _run_cli("--cas", "-e", "solve(x^2 - 4)")
+    assert status == 0 and output.strip() == "Result: [-2, 2]" and not error
+
+    status, output, error = _run_cli(
+        "--cas", "-", input_text="solve(x^2 - 4)\nnullspace(((2,0),(0,3)))\n2+3\n"
+    )
+    assert status == 0 and not error
+    assert output.splitlines()[0] == "Result: [-2, 2]"
+    assert output.splitlines()[-1] == "Result: 5"
+
+    # ``--cas -e`` loads the session file only into the symbolic session, so a
+    # valid file no longer produces a session-kind warning.
+    status, output, error = _run_cli(
+        "--cas", "--session-file", str(tmp_path / "cas.json"), "-e", "third = 1/3"
+    )
+    assert status == 0 and not error
+    status, output, error = _run_cli(
+        "--cas", "--session-file", str(tmp_path / "cas.json"), "-e", "third + 1"
+    )
+    assert status == 0 and output.strip() == "Result: 4/3" and not error
+
+    # An interactive session keeps going after a container result, and the
+    # session file is still written (it used to be skipped by the crash).
+    session_file = tmp_path / "session.json"
+    status, output, error = _run_cli(
+        "--cas",
+        "--session-file",
+        str(session_file),
+        input_text="third = 1/3\nsolve(x^2 - 4)\n",
+    )
+    assert status == 0 and not error
+    assert json.loads(session_file.read_text(encoding="utf-8"))["variables"] == {
+        "third": {"rational": ["1", "3"]}
+    }
+
+
+def test_container_operands_report_calculator_errors() -> None:
+    for expression, operation in (
+        ("solve(x^2 - 4) + 1", "+"),
+        ("solve(x^2 - 4) % 2", "%"),
+        ("((1,2),(3,4))^((1,2),(3,4))", "**"),
+        ("((1,2),(3,4))+((1,2,3),(4,5,6))", "+"),
+        ("((1,2),(3,4))%2", "%"),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            parse_symbolic(expression)
+        assert caught.value.code == "cas_operation_error"
+        assert caught.value.details["operation"] == operation
+    # Ordinary matrix arithmetic still works, including through the guards.
+    matrix = sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    assert parse_symbolic("((1,2),(3,4))+((1,2),(3,4))") == 2 * matrix
+    assert parse_symbolic("((1,2),(3,4))^2") == matrix**2
+    assert parse_symbolic("((1,2),(3,4))/2") == matrix / 2
+
+
+def test_auto_simplify_keeps_factored_forms_and_simplifies_containers() -> None:
+    x = sympy.Symbol("x")
+    # A product is already in its most useful shape: expanding would undo
+    # ``factor`` and ``factor_terms``.
+    assert SymbolicSession().evaluate("factor(x^2 - 1)") == (x - 1) * (x + 1)
+    assert SymbolicSession().evaluate("factor_terms(x^2 + x)") == x * (x + 1)
+    # Unevaluated input is still expanded, as before.
+    assert SymbolicSession().evaluate("(x+1)^3") == x**3 + 3 * x**2 + 3 * x + 1
+    # Containers are simplified element-wise.
+    assert cas_module._auto_simplify(
+        sympy, [sympy.sin(x) ** 2 + sympy.cos(x) ** 2]
+    ) == [1]
+    assert cas_module._auto_simplify(sympy, (x + x,)) == (2 * x,)
+    assert cas_module._auto_simplify(sympy, {x: x + x}) == {x: 2 * x}
+    # A value simplify() cannot handle is kept rather than crashing.
+    assert cas_module._auto_simplify(sympy, object()).__class__ is object
+
+
+def test_analysis_of_container_results_is_best_effort() -> None:
+    report = SymbolicSession().evaluate("solve(x^2 - 4)?")
+    assert report["simplified"] == [-2, 2]
+    assert report["expanded"] == [-2, 2]
+    assert report["variables"] == ()
+    # A container that cannot be transformed is dropped from the report.
+    assert cas_module._best_effort(sympy.expand, [object()]) is None
+    assert cas_module._best_effort(sympy.expand, {1: object()}) is None
+    assert cas_module._best_effort(sympy.expand, {1: (2,)}) == {1: (2,)}
+    assert cas_module._best_effort(sympy.expand, {1}) == {1}
+
+
+# ---------------------------------------------------------------------------
+# Equations written inside solver calls: solve(x^2 - 4 = 0)
+# ---------------------------------------------------------------------------
+
+
+def test_equations_inside_solver_calls_are_accepted() -> None:
+    session = SymbolicSession()
+    assert session.evaluate("solve(x^2 - 4 = 0)") == [-2, 2]
+    assert session.evaluate("solve(x^2 - 4 = 0, x)") == [-2, 2]
+    assert session.evaluate("solve(sin(x) = 0)") == [0, sympy.pi]
+    assert session.evaluate("solve(x = 2)") == [2]
+    approximate = session.evaluate("nsolve(sin(x) = x/2, x, 1)")
+    assert abs(float(approximate) - 1.89549426703398) < 1e-10
+    # The equation argument may sit next to ordinary expressions.
+    assert parse_symbolic("solve(x^2 = 4) * 0") == []
+    assert str(parse_symbolic("solveset(x^2 = 4, x)")) == "{-2, 2}"
+    assert symbolic_operation("solve(x^2 - 4 = 0)", "solve") == [-2, 2]
+
+
+def test_equations_inside_solver_calls_keep_argument_separators() -> None:
+    assert parse_symbolic("solve(x^2 = 4, x)", "point") == [-2, 2]
+    assert parse_symbolic("solve(x^2 - 4 = 0, x)", "point") == [-2, 2]
+    # A decimal-comma session keeps ',' decimal and separates arguments with
+    # ';', including inside the rewritten equation.
+    comma = SymbolicSession("comma")
+    assert comma.evaluate("solve(x^2 - 4 = 0)") == [-2, 2]
+    assert parse_symbolic("solve(x^2 - 4 = 0; x)", "comma") == [-2, 2]
+    assert parse_symbolic("((1,5;2,5),(3,5;4,5))", "comma") == sympy.ImmutableMatrix(
+        [
+            [sympy.Rational(3, 2), sympy.Rational(5, 2)],
+            [sympy.Rational(7, 2), sympy.Rational(9, 2)],
+        ]
+    )
+
+
+def test_malformed_equations_inside_solver_calls_are_reported() -> None:
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("solve(x^2 =)")
+    assert caught.value.code == "cas_invalid_equation"
+    # The caret points at the '=' of the broken equation, not at the call.
+    assert caught.value.position == 10
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("solve(= 4)")
+    assert caught.value.code == "cas_invalid_equation"
+    # ``=`` outside a solver call is still rejected by the grammar, at the
+    # same code and position as before (the argument rewrite leaves it alone).
+    with pytest.raises(CalculatorError) as caught:
+        parse_symbolic("sin(x = 1)")
+    assert caught.value.code == "invalid_character"
+    assert caught.value.position == 6
+
+
+def test_decimal_comma_latex_matrix_uses_semicolon_cells() -> None:
+    """``\\begin{pmatrix}`` must follow the session's cell separator."""
+    matrix = r"\begin{pmatrix}1&2\\3&4\end{pmatrix}"
+    assert parse_latex(matrix) == sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    assert parse_latex(matrix, "comma") == sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    assert SymbolicSession("comma").evaluate(f"${matrix}$") == sympy.ImmutableMatrix(
+        [[1, 2], [3, 4]]
+    )
+
+
+def test_nested_equality_errors_keep_their_codes() -> None:
+    session = SymbolicSession()
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("sin(x = 1)")
+    assert caught.value.code == "invalid_character"
+    # A malformed outer equation that hides a nested solver argument.
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("solve(x = 1) = 1")
+    assert caught.value.code == "cas_operation_error"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("solve(x^2 - 4) = 1")
+    assert caught.value.code == "cas_operation_error"
+
+
+def test_solver_calls_are_not_assignments_in_the_session() -> None:
+    """``solve(...)`` is not an assignment even with an inner ``=``."""
+    session = SymbolicSession()
+    session.evaluate("solve(x^2 - 4 = 0)")
+    assert dict(session.variables) == {}
+    assert session.last_assignment is None
+    assert session.ans == [-2, 2]
+
+
+def test_equation_call_arguments_helper_edge_cases() -> None:
+    assert cas_module._top_level_equals("x = 1") == 2
+    assert cas_module._top_level_equals("f(x = 1)") == -1
+    assert cas_module._top_level_equals("f(x) = 1") == 5
+    assert cas_module._top_level_equals("x") == -1
+    for source in ("solve x = 1", "solve(x = 1", "solve(x)"):
+        # A head that cannot be a direct call, an unbalanced call, and a call
+        # with no equation argument are all left exactly as they are.
+        assert cas_module._equation_call_arguments(
+            source,
+            NumberStyle.DECIMAL_POINT,
+            names=None,
+            parse_cell=parse_symbolic,
+        ) == ({}, source)
+
+
+def test_equation_call_arguments_propagate_parser_failures() -> None:
+    def broken(_source: str) -> Any:
+        raise RuntimeError("parser exploded")
+
+    # The equation half is parsed recursively; a failure inside it escapes
+    # unchanged so the real diagnostic is never masked.
+    with pytest.raises(RuntimeError, match="parser exploded"):
+        cas_module._equation_call_arguments(
+            "solve(x = 1)",
+            NumberStyle.DECIMAL_POINT,
+            names=None,
+            parse_cell=broken,
+        )
+
+
+def test_nested_equation_is_rejected_outside_solver_calls() -> None:
+    with pytest.raises(CalculatorError) as caught:
+        cas_module._split_equation("sin(x = 1)")
+    assert caught.value.code == "cas_invalid_equation"
+    assert caught.value.position == 6
+    assert cas_module._split_equation("solve(x = 1)", allow_nested=True) is None
+    assert cas_module._split_equation("sin(x) + 1") is None
+
+
+def test_auto_simplify_errors_and_matrix_results() -> None:
+    class Exploding:
+        def is_polynomial(self) -> bool:
+            return False
+
+    fake_sympy = SimpleNamespace(
+        simplify=lambda _value: (_ for _ in ()).throw(RuntimeError("boom"))
+    )
+    # A value simplify() cannot handle is returned unchanged.
+    exploding = Exploding()
+    assert cas_module._auto_simplify(fake_sympy, exploding) is exploding
+
+    # simplify() raising is not propagated: the value is kept as it is.
+    def reject(_value: Any) -> Any:
+        raise CalculatorError("cas_limit", limit=1)
+
+    rejected = Exploding()
+    assert (
+        cas_module._auto_simplify(SimpleNamespace(simplify=reject), rejected)
+        is rejected
+    )
+
+    # Matrix cells are simplified through the container branch.
+    matrix = parse_symbolic("((sin(x)^2+cos(x)^2,0),(0,1))")
+    assert cas_module._auto_simplify(sympy, matrix) == sympy.ImmutableMatrix(
+        [[1, 0], [0, 1]]
+    )
+
+
+def test_guarded_matrix_operators_all_map_to_calculator_errors() -> None:
+    from faridasadov_calculator.cas import _binary
+
+    matrix = sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    shapes = sympy.ImmutableMatrix([[1, 2, 3], [4, 5, 6]])
+    for operator, other in (
+        ("-", shapes),
+        ("*", sympy.ImmutableMatrix([[1, 2], [3, 4], [5, 6]])),
+        ("/", matrix),
+        ("%", matrix),
+    ):
+        with pytest.raises(CalculatorError) as caught:
+            _binary(sympy, operator, matrix, other)
+        assert caught.value.code == "cas_operation_error"
+        assert caught.value.details["operation"] == operator
+    # Valid matrix arithmetic still succeeds through the guard.
+    assert _binary(sympy, "*", matrix, shapes) == matrix * shapes
+    assert _binary(sympy, "-", matrix, matrix) == sympy.zeros(2, 2)
+
+
+def test_guarded_matrix_modulo_and_shape_errors() -> None:
+    from faridasadov_calculator.cas import _binary, _guarded_operand
+
+    matrix = sympy.ImmutableMatrix([[1, 2], [3, 4]])
+    with pytest.raises(CalculatorError) as caught:
+        _binary(sympy, "%", matrix, sympy.Integer(2))
+    assert caught.value.code == "cas_operation_error"
+    guarded = _guarded_operand(sympy, matrix)
+    with pytest.raises(CalculatorError) as caught:
+        guarded % sympy.ImmutableMatrix([[1], [2]])
+    assert caught.value.code == "cas_operation_error"
+    # A guarded operand unwraps a guarded counterpart, so matrix products of
+    # matching shapes keep working.
+    assert _binary(sympy, "*", matrix, matrix) == matrix * matrix
+
+
+def test_analysis_rejects_invalid_operands_safely() -> None:
+    x = sympy.Symbol("x")
+    # Container results are analysed element-wise instead of crashing.
+    report = cas_module._analyse(sympy, {x: sympy.Integer(1)})
+    assert report["simplified"] == {x: 1}
+    assert report["expanded"] == report["factored"] == {x: 1}
+
+
+def test_analysis_raises_when_nothing_can_be_expanded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+
+    def reject(*_arguments: Any, **_keywords: Any) -> Any:
+        raise RuntimeError("expand failed")
+
+    # The report keeps its element-wise fallback when ``factor`` fails, and
+    # omits a view it cannot compute (here: the expanded one).
+    monkeypatch.setattr(sympy, "factor", reject)
+    report = cas_module._analyse(sympy, [x + x, x**2 - 1])
+    assert report["simplified"] == [2 * x, x**2 - 1]
+    assert "factored" not in report
+    assert report["expanded"] == [2 * x, x**2 - 1]
+
+
+def test_analysis_drops_a_view_it_cannot_compute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+
+    def reject(*_arguments: Any, **_keywords: Any) -> Any:
+        raise RuntimeError("expand failed")
+
+    monkeypatch.setattr(sympy, "factor", reject)
+    # A container keeps its other views; only the failing one is omitted.
+    report = cas_module._analyse(sympy, [x + x, x**2 - 1])
+    assert report["expanded"] == [2 * x, x**2 - 1]
+    assert "factored" not in report
+    # A plain expression whose factor view fails omits the key entirely.
+    assert "factored" not in cas_module._analyse(sympy, x**2 + x)
+
+
+def test_auto_simplify_expand_products_flag_keeps_simplify_expanding() -> None:
+    x = sympy.Symbol("x")
+    product = (x - 1) * (x + 1)
+    # ``--simplify`` and ``?`` keep their fully expanded polynomial form.
+    assert symbolic_operation("(x - 1)*(x + 1)", "simplify") == x**2 - 1
+    assert cas_module._auto_simplify(sympy, product) == x**2 - 1
+    assert cas_module._analyse(sympy, product)["simplified"] == x**2 - 1
+    # Only the generic in-session ``evaluate`` path keeps the product.
+    assert cas_module._auto_simplify(sympy, product, expand_products=False) == product
+    assert cas_module._auto_simplify(sympy, [product], expand_products=False) == [
+        product
+    ]

@@ -313,7 +313,10 @@ def tokenize(
                 i += 1
         elif (
             ch == ","
-            and style != NumberStyle.DECIMAL_COMMA
+            # CAS mode tokenizes with ``allow_unknown_names`` and separates
+            # call arguments with ',' even when numbers use decimal commas;
+            # literal matrices then use ';' for cells.
+            and (style != NumberStyle.DECIMAL_COMMA or allow_unknown_names)
             and not grouped
             and not (
                 style == NumberStyle.AUTO
@@ -326,7 +329,13 @@ def tokenize(
             and function_call_parens[-1]
         ) or (
             ch == ";"
-            and (style == NumberStyle.DECIMAL_COMMA or grouped)
+            and (
+                style == NumberStyle.DECIMAL_COMMA
+                or grouped
+                # CAS mode separates call arguments with ',' in every style,
+                # so ';' is what a decimal-comma matrix literal uses there.
+                or allow_unknown_names
+            )
             and function_call_parens
             and function_call_parens[-1]
         ):

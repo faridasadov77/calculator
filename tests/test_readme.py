@@ -244,3 +244,32 @@ def test_cli_result_round_trips(
     )
     main([])
     assert "Sonuç: 0.3333333333333333\n" in capsys.readouterr().out
+
+
+def test_documented_cas_solver_and_factor_examples() -> None:
+    """The CAS solver/factor sentences stay true to the implementation.
+
+    Pins the README paragraph: solver calls accept an equation argument with
+    or without ``= 0``, multi-value results print as their own value, and an
+    in-session ``factor(...)`` keeps its factored shape while plain factored
+    input is still expanded.
+    """
+    from io import StringIO
+
+    from faridasadov_calculator import run
+
+    def cli(*arguments: str) -> str:
+        stdout, stderr = StringIO(), StringIO()
+        status = run(
+            ["--language", "en", "--cas", *arguments],
+            stdin=StringIO(),
+            stdout=stdout,
+            stderr=stderr,
+        )
+        assert status == 0 and stderr.getvalue() == ""
+        return stdout.getvalue().strip()
+
+    assert cli("-e", "factor(x^2 - 1)") == "Result: (x - 1)*(x + 1)"
+    assert cli("-e", "solve(x^2 - 4 = 0)") == "Result: [-2, 2]"
+    assert cli("-e", "solve(x^2 - 4)") == "Result: [-2, 2]"
+    assert cli("-e", "(x + 1)^2") == "Result: x^2 + 2*x + 1"

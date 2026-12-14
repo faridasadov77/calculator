@@ -495,6 +495,16 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   `cas_invalid_name`, or `cas_reserved_name`; calling a defined function with
   the wrong number of arguments reports `cas_function_arguments`.
 
+  Solver functions accept an equation as their argument, with or without the
+  `= 0` form: `solve(x^2 - 4 = 0)`, `solve(x^2 - 4)`, and
+  `nsolve(sin(x) = x/2, x, 1)` all work in a session. Functions that return
+  several values — `solve`, `solveset`, `nonlinsolve`, `eigenvals`,
+  `eigenvects`, `nullspace` — are printed as their own value, for example
+  `Result: [-2, 2]`; `?` reports them too instead of failing. In-session
+  `factor(...)`/`factor_terms(...)` keep their factored shape
+  (`(x - 1)*(x + 1)`), while plain factored input such as `(x + 1)^2` is
+  still expanded, so `factor(x^2 - 1)` and `--factor -e 'x^2 - 1'` agree.
+
   The standalone `--simplify`, `--differentiate`, `--solve`, `--integrate`,
   `--factor`, `--expand`, `--analyze`, `--limit`, and `--series` options use
   this CAS without changing the default numeric evaluator. `--wrt` selects a

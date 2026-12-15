@@ -521,11 +521,14 @@ def test_broken_pipe_exits_without_flushing_errors() -> None:
 
 
 def test_batch_failure_broken_pipe_exits_quietly(tmp_path: Path) -> None:
-    """A failed batch line exits 1 quietly even when the pipe is gone.
+    """An already-closed pipe exits 1 quietly, without promising later lines.
 
     Regression: the ``sys.exit(1)`` path skipped main()'s in-handler flush,
     so the shutdown flush printed ``Exception ignored ... BrokenPipeError``
     and CPython exited with status 120 instead of the documented status 1.
+    Depending on stdout buffering, the first result write may fail before the
+    second line is evaluated, or the second line's diagnostic may already have
+    reached stderr. Both orderings satisfy the broken-pipe contract.
     """
     source = tmp_path / "expressions.txt"
     source.write_text("1+1\n1/0\n", encoding="utf-8")
@@ -546,9 +549,54 @@ def test_batch_failure_broken_pipe_exits_quietly(tmp_path: Path) -> None:
     process.stdout.close()
     stderr = process.stderr.read() if process.stderr is not None else ""
     assert process.wait(timeout=30) == 1, stderr
-    assert "Line 2: Error: Division or modulo by zero is undefined" in stderr
+    assert stderr in {
+        "",
+        "Line 2: Error: Division or modulo by zero is undefined\n",
+    }
     assert "Exception ignored" not in stderr
     assert "BrokenPipe" not in stderr
+
+
+def test_batch_disconnect_after_error_is_written_exits_quietly() -> None:
+    """A consumer can leave after a stderr diagnostic; the next write is quiet."""
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-u",
+            "-m",
+            "faridasadov_calculator",
+            "--language",
+            "en",
+            "-",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    assert process.stdin is not None
+    assert process.stdout is not None
+    assert process.stderr is not None
+    try:
+        # Hold back the second line until the first error is observable. This
+        # removes the race where the child could otherwise finish before the
+        # parent closes its read end of stdout.
+        process.stdin.write("1/0\n")
+        process.stdin.flush()
+        assert process.stderr.readline() == (
+            "Line 1: Error: Division or modulo by zero is undefined\n"
+        )
+        process.stdout.close()
+        process.stdin.write("1+1\n")
+        process.stdin.close()
+        remaining_stderr = process.stderr.read()
+        assert process.wait(timeout=30) == 1, remaining_stderr
+        assert remaining_stderr == ""
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=30)
 
 
 # ---------------------------------------------------------------------------

@@ -210,10 +210,13 @@ The default keeps binary64 behavior for ordinary values and uses Decimal only
 for values outside binary64's normal range. Decimal precision is significant
 precision, not a fixed-point currency/rounding policy.
 
-Use `--max-operations N` to cap the arithmetic operators and function calls in
-each expression. It is available with `-e`, file or stdin batch input, JSON
-stdin, and interactive input. The default is unlimited for numeric evaluation
-and 512 operations for the CAS. A zero budget allows a literal but rejects
+Use `--max-operations N` to set the operation/work budget for each expression.
+It is available with `-e`, file or stdin batch input, JSON stdin, and
+interactive input. Numeric evaluation defaults to **10,000 work units**
+(`DEFAULT_MAX_OPERATIONS`); the CAS keeps its separate default of **512
+operations**. Ordinary operators cost one unit, while expensive powers,
+factorials, combinatorics, wide/variadic built-ins, and high-precision Decimal
+functions consume additional units. A zero budget allows a literal but rejects
 any operation or function call:
 
 ```console
@@ -221,10 +224,14 @@ $ calculator --language en --max-operations 2 -e "1 + 2 * 3"
 Result: 7
 ```
 
-Exhausting the budget reports a `resource_limit` error. This is an operation
-count, not a wall-clock timeout; use a process-level timeout or isolation when
-a hard deadline is required. Embedded callers can pass the same option through
-`run(argv)`, for example `run(["--max-operations", "100", "-e", "1 + 2"])`.
+Exhausting the budget reports a `resource_limit` error. The budget is a
+deterministic abstract work count, **not a wall-clock timeout**, and it resets
+for each expression rather than bounding a whole batch. Python callers can pass
+`max_operations=N` to override the numeric default, or `max_operations=None`
+to disable it for trusted input only. Use process-level timeouts and resource
+limits for untrusted workloads. Embedded callers can pass the CLI option
+through `run(argv)`, for example
+`run(["--max-operations", "100", "-e", "1 + 2"])`.
 
 Add `--json` for machine-readable output. Each evaluated input is one JSON
 object; batch and stream errors are JSON records on stdout too, so stdout stays
@@ -540,8 +547,10 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   matrix functions (`det`, `trace`, `inv`, `rank`, `eigenvals`, and others) are
   allowlisted. In decimal-comma mode, use semicolons between cells within each
   row, such as `((1,5;2,5),(3,5;4,5))`. Expressions are limited to 4096
-  characters, 512 operations by default, 64 symbols, a 32×32 matrix, and
-  bounded symbolic result size/expansion. Matrix cells and the surrounding
+  characters, 512 operations by default, 192 levels of parenthesis/brace/unary
+  nesting, 64 symbols, a 32×32 matrix, and bounded symbolic result
+  size/expansion. Excessive nesting reports `cas_limit` rather than leaking
+  Python's `RecursionError`. Matrix cells and the surrounding
   expression share one operation budget.
 
 - **Legacy polynomial helper:** `simplify_polynomial()` remains available for
@@ -820,8 +829,9 @@ standalone offline calculators; the separate `calculator-tools` command emits
 JSON for these workflows. The package ships inline type information for type checkers via
 PEP 561. Import supported symbols from `faridasadov_calculator` (see its
 `__all__`), including `evaluate_display`, `evaluate_for_display`,
-`CalculatorSession`, `AngleUnit`, `MAX_EXPRESSION_LENGTH`, and
-`MAX_DECIMAL_PRECISION`. This replaces the old installed top-level `calculator`
+`CalculatorSession`, `AngleUnit`, `MAX_EXPRESSION_LENGTH`,
+`DEFAULT_MAX_OPERATIONS`, `MAX_CAS_NESTING_DEPTH`, and `MAX_DECIMAL_PRECISION`.
+This replaces the old installed top-level `calculator`
 module: update imports from `calculator` to `faridasadov_calculator` when
 upgrading. `calculator.py` remains a compatibility shim for running from a
 checkout, but is not installed. The existing `calculator` command is unchanged;
@@ -858,6 +868,12 @@ session.evaluate("rate = 0.2")
 session.evaluate("100 * rate")  # 20.0
 session.ans  # 20.0
 ```
+
+Omitting `max_operations` in `session.evaluate(...)` applies the same 10,000-unit
+numeric default as `evaluate_expression`; pass `max_operations=N` per call to
+change it or `max_operations=None` for trusted unlimited evaluation. Automatic
+equation solving still uses the CAS default (512 operations) when the session
+budget is omitted.
 
 `CalculatorSession(bit_width=32)` and `session.set_bit_width(width)` select
 only the signed range (1–64 bits) used for the `session.bit_overflow` warning.
@@ -998,10 +1014,26 @@ Pass `--max-operations N` in `argv` to apply the per-expression budget while
 embedding the CLI; it works in single-expression, batch, stdin and interactive
 modes. Use `calculator --version` to print the installed version.
 
+If a downstream consumer closes stdout, the executable exits with status 1 and
+no broken-pipe traceback on the next output write or flush. At that point it
+may stop before reading later batch lines, so diagnostics for those later lines
+are **not** guaranteed; diagnostics already written to stderr remain valid.
+Embedded `run()` returns 1 for the same output failure but leaves stream cleanup
+to its caller.
+
 `evaluate_display` accepts a legacy `result` argument, but now validates it
 against the raw evaluation and raises `ValueError` if it is stale.
 
 ## Numerical behavior and input safety
+
+> **Safe parsing is not unlimited—or fully isolated—computation.** Expressions
+> are parsed with an allow-listed grammar and never with Python `eval()`, so
+> they cannot execute Python source. That security property does not by itself
+> bound CPU time or memory. Ordinary numeric API and CLI evaluation therefore
+> has a default **10,000-unit operation/work budget** per expression, while the
+> symbolic CAS has separate limits including **512 operations**, 4,096 input
+> characters, and 192 nesting levels. Both budgets count abstract work, not
+> elapsed time; services still need process isolation and hard deadlines.
 
 Normal-range expressions use IEEE-754 binary64 floats by default, so ordinary
 rounding and cancellation remain visible: `0.1 + 0.2 - 0.3` is about
@@ -1051,12 +1083,50 @@ does not impose a total file-size or line-count limit. A whitespace-only
 expression within the limit is empty in the API/`-e` and skipped in batch and
 interactive modes.
 
-The character cap is an input-size bound, not a CPU-time budget: an expression
-within the cap can still contain many expensive high-precision function calls.
-Set `--max-operations N` in the CLI or `max_operations=N` in the Python API to
-bound arithmetic operators and function calls per expression. This is not a
-wall-clock timeout; applications evaluating untrusted expressions should also
-enforce a process-level timeout or resource limit.
+The character cap is only an input-size bound. Numeric calls also draw from a
+shared per-evaluation work budget (`DEFAULT_MAX_OPERATIONS == 10_000` unless
+`max_operations` is overridden). Each operator or function token costs one
+unit; work hidden behind that token is charged too. Examples include exponent
+bit length in Decimal powers, factor counts in factorial/`ncr`/`npr`, extra
+arguments and wide limbs in aggregate built-ins, and precision above 50 digits
+in Decimal constants and iterative functions. Display-mode validation and
+rendering share the same counter, and budget exhaustion raises
+`CalculatorError(code="resource_limit", limit=N)` before the next charge.
+
+These weights are deterministic work estimates, not timings or byte counts.
+They make short expensive expressions and long ordinary expressions subject to
+one configurable control, but they cannot guarantee a deadline on every Python
+build, platform, or SymPy operation. Passing `max_operations=None` in Python
+disables the numeric budget and should be reserved for trusted input. The CAS
+has its own 512-operation default and `cas_limit`/`resource_limit` policies.
+
+### Recommended limits for untrusted or service-provided input
+
+The numeric default is a safety net for ordinary use, not a substitute for a
+service security boundary. For hostile or multi-tenant input:
+
+1. **Bound the request before parsing.** Enforce a smaller application-level
+   expression cap (for example 4,096 characters or less), UTF-8 validity, and a
+   maximum number of batch expressions. The built-in 100,000-character numeric
+   cap and per-expression budget do not bound total batch work.
+2. **Choose a tighter work budget.** Start with `max_operations=512`–`2_000`
+   (CLI: `--max-operations 512`) and tune from measured legitimate workloads.
+   Keep the budget enabled; do not forward a caller's request for unlimited
+   work.
+3. **Fix modest numeric precision.** Prefer the default float mode or an
+   application-selected `precision=50` (CLI: `--precision 50`) rather than
+   letting users request 1,000-digit transcendental calculations. Budget
+   weights reduce high-precision work but do not make it free.
+4. **Isolate execution.** Evaluate in a killable worker process or constrained
+   container with a wall-clock timeout and OS CPU/address-space limits, and
+   bound result/output sizes. Kill or recycle timed-out workers; an operation
+   counter cannot interrupt native code already running inside Python,
+   Decimal, or SymPy.
+
+For example, a service can call
+`evaluate_expression(source, max_operations=512, precision=50)` inside that
+worker boundary and map `resource_limit` to a client error without exposing a
+traceback.
 
 Python API exceptions retain Turkish `str(error)` messages for compatibility;
 use `error.localized("en")` for English, or inspect stable `error.code`,

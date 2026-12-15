@@ -3,7 +3,9 @@
 import math
 import operator
 import sys
+from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from decimal import (
     ROUND_CEILING,
     ROUND_DOWN,
@@ -20,13 +22,18 @@ from decimal import (
 from enum import Enum
 from functools import lru_cache
 from types import MappingProxyType
-from typing import Callable, Mapping, NoReturn, cast
+from typing import Callable, Iterator, Mapping, NoReturn, cast
 
 from ..errors import CalculatorError
 from ..number import DECIMAL_CONTEXT
 
 MAX_EXACT_TRIG_MULTIPLE = 1_000_000
 MAX_FACTORIAL = 10_000
+# Public numeric evaluations have a finite default budget. One arithmetic
+# operator or function call costs one unit; primitives whose input controls
+# internal iteration or arbitrary-precision work consume additional units.
+# These are deterministic work units, never a wall-clock time estimate.
+DEFAULT_MAX_OPERATIONS = 10_000
 # A SymPy Permutation materialises an array of ``degree`` slots, so a cycle
 # element such as ``(0 10000000)`` would allocate tens of megabytes (or raise
 # MemoryError) from a handful of input characters. Cycle literals, the
@@ -38,6 +45,54 @@ _MODULO_DIRECT_THRESHOLD = 10_000
 _ACTIVE_DECIMAL_CONTEXT: ContextVar[Context] = ContextVar(
     "calculator_decimal_context", default=DECIMAL_CONTEXT
 )
+
+
+@dataclass(slots=True)
+class _WorkBudget:
+    """Mutable counter scoped to one public numeric evaluation."""
+
+    limit: int | None
+    used: int = 0
+
+    def consume(self, amount: int = 1) -> None:
+        if self.limit is None:
+            return
+        if amount > self.limit - self.used:
+            raise CalculatorError("resource_limit", limit=self.limit)
+        self.used += amount
+
+
+_ACTIVE_WORK_BUDGET: ContextVar[_WorkBudget | None] = ContextVar(
+    "calculator_work_budget", default=None
+)
+
+
+@contextmanager
+def _work_budget(limit: int | None) -> Iterator[_WorkBudget]:
+    """Share a budget across parsing and any display-mode re-evaluation."""
+    active = _ACTIVE_WORK_BUDGET.get()
+    if active is not None:
+        yield active
+        return
+    budget = _WorkBudget(limit)
+    token = _ACTIVE_WORK_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _ACTIVE_WORK_BUDGET.reset(token)
+
+
+def _consume_work(amount: int = 1) -> None:
+    """Charge work to the active public evaluation, if there is one."""
+    budget = _ACTIVE_WORK_BUDGET.get()
+    if budget is not None:
+        budget.consume(amount)
+
+
+def _consume_extra_work(estimated: int, *, included: int = 1) -> None:
+    """Charge work beyond what the operator/function token already paid for."""
+    if estimated > included:
+        _consume_work(estimated - included)
 
 
 def _decimal_context() -> Context:
@@ -110,6 +165,10 @@ def _constant_value(name: str, precision: int | None) -> float | Decimal:
     """Return a built-in constant in the active numeric mode."""
     if precision is None:
         return CONSTANTS[name]
+    # Charge logical constant work even when the generator's cache is warm;
+    # budget outcomes must not depend on which earlier calls populated it.
+    if name in {"pi", "tau", "e"}:
+        _consume_extra_work(precision, included=50)
     context = _context_for_precision(precision)
     with localcontext(context):
         if name == "pi":
@@ -290,6 +349,34 @@ def _sub(a: float | Decimal, b: float | Decimal) -> float | Decimal:
     return _check_decimal_result(result, nonzero_inputs=False)
 
 
+def _decimal_power_work(base: Decimal, exponent: Decimal) -> int:
+    """Estimate Decimal exponentiation work without expanding a huge exponent.
+
+    Integral powers use exponentiation by squaring, so their iteration count
+    grows with the exponent's bit length, not with the number of result digits.
+    For an exponent too wide to convert cheaply, four work steps per decimal
+    digit are a conservative upper estimate of that bit length.
+    """
+    if base in (0, 1, -1) or exponent.is_zero():
+        return 1
+    magnitude = exponent.copy_abs()
+    if magnitude == magnitude.to_integral_value():
+        adjusted = magnitude.adjusted()
+        steps = int(magnitude).bit_length() if adjusted <= 18 else (adjusted + 1) * 4
+    else:
+        # Fractional powers use Decimal's transcendental path. Its precision
+        # scaling is accounted for below, just like an eight-step integer pow.
+        steps = 8
+    precision_scale = max(1, (_decimal_context().prec + 49) // 50)
+    return max(1, steps * precision_scale)
+
+
+def _decimal_power(base: Decimal, exponent: Decimal) -> Decimal:
+    """Charge estimated power work before entering Decimal's implementation."""
+    _consume_extra_work(_decimal_power_work(base, exponent), included=8)
+    return base**exponent
+
+
 def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
     """Raise ValueError if a ** b would overflow, be complex, or divide by zero.
 
@@ -303,7 +390,7 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         except OverflowError:
             with localcontext(_decimal_context()):
                 try:
-                    dec_result = _to_decimal(a) ** _to_decimal(b)
+                    dec_result = _decimal_power(_to_decimal(a), _to_decimal(b))
                 except DecimalOverflow:
                     raise CalculatorError("overflow") from None
                 except InvalidOperation:
@@ -319,7 +406,7 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         if result == 0.0 and a != 0.0:
             with localcontext(_decimal_context()):
                 try:
-                    dec_result = _to_decimal(a) ** _to_decimal(b)
+                    dec_result = _decimal_power(_to_decimal(a), _to_decimal(b))
                 except DecimalOverflow:
                     raise CalculatorError("overflow") from None
                 except InvalidOperation:
@@ -329,7 +416,7 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
             return result
         with localcontext(_decimal_context()):
             try:
-                dec_result = _to_decimal(a) ** _to_decimal(b)
+                dec_result = _decimal_power(_to_decimal(a), _to_decimal(b))
             except DecimalOverflow:
                 raise CalculatorError("overflow") from None
             except InvalidOperation:
@@ -342,7 +429,7 @@ def _check_power(a: float | Decimal, b: float | Decimal) -> float | Decimal:
         raise CalculatorError("zero_power")
     with localcontext(_decimal_context()):
         try:
-            dec_result = dec_a**dec_b
+            dec_result = _decimal_power(dec_a, dec_b)
         except DecimalOverflow:
             raise CalculatorError("overflow") from None
         except InvalidOperation:
@@ -802,6 +889,9 @@ def _factorial(a: float | Decimal) -> float | Decimal:
         if a > MAX_FACTORIAL:
             raise CalculatorError("overflow")
     integer = int(a)
+    # math.factorial performs O(n) big-integer multiplications. Include small
+    # factorials in the call's base unit, but charge larger ones up front.
+    _consume_extra_work(integer, included=16)
     exact = math.factorial(integer)
     if isinstance(a, Decimal) or integer > 170:
         with localcontext(_decimal_context()):
@@ -861,6 +951,8 @@ def _combination(
     if n > MAX_FACTORIAL:
         raise CalculatorError("overflow")
     integer_n, integer_r = int(n), int(r)
+    factors = integer_r if ordered else min(integer_r, integer_n - integer_r)
+    _consume_extra_work(factors, included=16)
     if ordered:
         result = math.perm(integer_n, integer_r)
     else:
@@ -922,6 +1014,11 @@ def _integer_aggregate(
         elif not math.isfinite(value) or value != math.floor(value):
             raise CalculatorError("domain")
         integers.append(int(value))
+    # Arity accounting in _apply_function covers one 64-bit limb per value.
+    # Euclidean gcd/lcm work also grows with the width of every wide operand.
+    wide_limbs = sum(max(0, (abs(value).bit_length() - 1) // 64) for value in integers)
+    if wide_limbs:
+        _consume_work(wide_limbs)
     result = 1 if lcm else 0
     combine = math.lcm if lcm else math.gcd
     if not lcm or 0 not in integers:
@@ -1193,6 +1290,43 @@ _DISPLAY_FUNCTIONS = frozenset(
         "bytes_to_hex",
     }
 )
+_VARIADIC_WORK_FUNCTIONS = frozenset(
+    {
+        "min",
+        "max",
+        "hypot",
+        "mean",
+        "median",
+        "stdev",
+        "variance",
+        "gcd",
+        "lcm",
+        "sum",
+        "product",
+    }
+)
+_DECIMAL_SERIES_FUNCTIONS = frozenset(
+    {
+        "sqrt",
+        "cbrt",
+        "sin",
+        "cos",
+        "tan",
+        "asin",
+        "acos",
+        "atan",
+        "atan2",
+        "exp",
+        "hypot",
+        "ln",
+        "log",
+        "log2",
+        "mean",
+        "median",
+        "stdev",
+        "variance",
+    }
+)
 
 
 def _apply_function(
@@ -1203,6 +1337,12 @@ def _apply_function(
     display_roots: bool,
 ) -> float | Decimal | str:
     """Call one validated function with its parsed arguments and angle policy."""
+    if name in _VARIADIC_WORK_FUNCTIONS:
+        _consume_extra_work(len(arguments), included=2)
+    if name in _DECIMAL_SERIES_FUNCTIONS and any(
+        isinstance(argument, Decimal) for argument in arguments
+    ):
+        _consume_extra_work(_decimal_context().prec, included=50)
     if name in _DISPLAY_FUNCTIONS:
         return FUNCTIONS[name](*arguments)
     if name in _TRIG_NAMES:

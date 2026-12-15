@@ -14,18 +14,36 @@ to an installed distribution. The command-line executable remains `calculator`.
 
 ## Resource budgets
 
-`evaluate_expression` and `CalculatorSession.evaluate` accept optional
-`max_operations`. It counts arithmetic operators and function invocations,
-rejecting further work with a structured `CalculatorError`
-(`code == "resource_limit"`) once the configured per-evaluation limit would be
-exceeded. The default `None` preserves prior behavior. This is an operation
-count, not a time deadline.
+Ordinary numeric evaluation was previously unlimited unless callers supplied
+`max_operations`. It now defaults to `DEFAULT_MAX_OPERATIONS` (**10,000
+abstract work units per expression**) across `evaluate_expression`,
+`eval_rpn`, display evaluators, `CalculatorSession.evaluate`, complex mode, and
+the CLI. The CAS retains its separate default of 512 operations; automatic
+equation solving from an otherwise default numeric session still uses that CAS
+budget.
 
-The CLI now exposes the same setting as `--max-operations N` for `-e`, batch
-files, stdin and interactive input. It applies separately to each expression;
-embedded callers pass it through `run(argv)`, just like any other CLI option.
-The flag is not a wall-clock timeout, so isolate workloads that need a hard
-deadline.
+`max_operations` remains the configuration keyword and `--max-operations N` is
+the CLI control for `-e`, batch files, stdin, and interactive input. Ordinary
+operators still cost one unit, but expensive work inside a valid expression is
+now charged as well: large Decimal powers, factorials and combinatorics,
+variadic/wide-integer built-ins, and high-precision Decimal functions can
+exhaust a budget before their syntax-token count reaches `N`. Callers that used
+a very small `max_operations` as a literal token count may therefore need to
+raise it for trusted expensive calculations. Exhaustion raises the structured
+`CalculatorError` (`code == "resource_limit"`, `details["limit"] == N`).
+
+Trusted Python callers that require the old unlimited numeric behavior must now
+pass `max_operations=None` **explicitly**; omitting the argument selects the
+10,000-unit default. The CLI always has a finite default. Budgets reset per
+expression, so they do not cap an entire batch.
+
+An operation/work count is **not a time deadline** or a memory limit. Safe
+allow-listed parsing prevents Python code execution, not resource exhaustion.
+For untrusted or service-provided input, enforce a smaller request/batch cap,
+start with a tighter budget such as 512–2,000 units, fix modest Decimal
+precision (for example 50 digits), and evaluate in an isolated worker with a
+wall-clock timeout and OS CPU/memory limits. See
+[README: Numerical behavior and input safety](README.md#numerical-behavior-and-input-safety).
 
 ## calcpy-compatible syntax and solving
 

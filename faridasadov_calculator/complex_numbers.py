@@ -6,6 +6,7 @@ from typing import Callable
 
 from .errors import CalculatorError
 from .evaluator import _parse_expression, _validate_operation_limit
+from .functions import DEFAULT_MAX_OPERATIONS
 from .number import NumberStyle
 
 _BINARY: dict[str, Callable[[complex, complex], complex]] = {
@@ -53,7 +54,7 @@ def evaluate_complex(
     expression: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
     *,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
     unit_prefixes: bool = False,
 ) -> complex:
     """Evaluate with imaginary unit ``i`` and principal branches (radians).

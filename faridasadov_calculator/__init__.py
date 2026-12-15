@@ -3,6 +3,7 @@
 from ._version import __version__
 from .cas import (
     MAX_CAS_EXPRESSION_LENGTH,
+    MAX_CAS_NESTING_DEPTH,
     MAX_CAS_OPERATIONS,
     SymbolicSession,
     evaluate_symbolic,
@@ -17,6 +18,7 @@ from .cli import main, parse_style, run
 from .complex_numbers import evaluate_complex
 from .core import (
     CONSTANTS,
+    DEFAULT_MAX_OPERATIONS,
     FUNCTIONS,
     MAX_EXPRESSION_LENGTH,
     MAX_FACTORIAL,
@@ -104,12 +106,14 @@ __all__ = [
     "CalculatorSession",
     "CircleResult",
     "CompoundInterestResult",
+    "DEFAULT_MAX_OPERATIONS",
     "DiscountResult",
     "FUNCTIONS",
     "FuelCostResult",
     "LoanPayment",
     "LoanSummary",
     "MAX_CAS_EXPRESSION_LENGTH",
+    "MAX_CAS_NESTING_DEPTH",
     "MAX_CAS_OPERATIONS",
     "MAX_DECIMAL_PRECISION",
     "MAX_EXPRESSION_LENGTH",

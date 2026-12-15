@@ -227,6 +227,25 @@ def test_latex_dollar_segments_in_session() -> None:
     assert session.evaluate(r"\frac{1}{2}") == sympy.Rational(1, 2)
 
 
+def test_deep_latex_nesting_stays_in_the_calculator_error_family() -> None:
+    deep_parentheses = "(" * 165 + "1" + ")" * 165
+    deep_fractions = "1"
+    deep_roots = "1"
+    for _ in range(141):
+        deep_fractions = r"\frac{" + deep_fractions + "}{1}"
+        deep_roots = r"\sqrt{" + deep_roots + "}"
+
+    # Bare parse_latex and the $...$ session path use the same converter.
+    with pytest.raises(CalculatorError) as error:
+        parse_latex(deep_parentheses)
+    assert error.value.code == "invalid_expression"
+
+    for source in (deep_parentheses, deep_fractions, deep_roots):
+        with pytest.raises(CalculatorError) as error:
+            SymbolicSession().evaluate(f"${source}$")
+        assert error.value.code == "invalid_expression"
+
+
 def test_latex_rejects_unsupported() -> None:
     with pytest.raises(CalculatorError):
         parse_latex(r"\frac{\partial}{\partial x}")

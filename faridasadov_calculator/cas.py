@@ -1025,7 +1025,12 @@ def _latex_to_expression(
     """
     if not isinstance(source, str) or not source.strip():
         raise CalculatorError("invalid_expression")
-    return _LatexParser(_latex_tokens(source), coerce_style(style)).parse()
+    try:
+        return _LatexParser(_latex_tokens(source), coerce_style(style)).parse()
+    except RecursionError:
+        # Recursive descent must report deeply nested user input through the
+        # calculator's ValueError family rather than leaking a traceback.
+        raise CalculatorError("invalid_expression") from None
 
 
 def parse_latex(
@@ -1591,6 +1596,64 @@ Integral Derivative Sum Product Rational
 """
 
 
+def _heurisch_antiderivative(sympy: Any, expression: Any, variable: Any) -> Any:
+    """Use SymPy's heuristic integrator as a fallback for missed antiderivatives."""
+    heuristic = importlib.import_module("sympy.integrals.heurisch").heurisch
+    return heuristic(expression, variable)
+
+
+def _integrate_with_fallback(sympy: Any, *arguments: Any) -> Any:
+    """Avoid returning a spurious zero when SymPy's rational integrator regresses.
+
+    SymPy 1.14.0 returns zero for some nonzero rational integrands such as
+    ``1/(1 + x**8)``. A zero antiderivative cannot differentiate to a nonzero
+    integrand, so retry supported one-variable integrals with ``heurisch`` and
+    verify the candidate before exposing it. If the fallback cannot produce a
+    verified primitive, keep the unevaluated integral instead of claiming zero.
+    """
+    result = sympy.integrate(*arguments)
+    if result != 0:
+        return result
+    expression, *limits = arguments
+    if (
+        expression == 0
+        or not isinstance(expression, sympy.Expr)
+        or getattr(expression, "is_Matrix", False)
+        or len(limits) != 1
+    ):
+        return result
+
+    limit = limits[0]
+    bounds: tuple[Any, Any] | None = None
+    if isinstance(limit, sympy.Symbol):
+        variable = limit
+    elif (
+        isinstance(limit, (tuple, sympy.Tuple))
+        and len(limit) == 3
+        and isinstance(limit[0], sympy.Symbol)
+    ):
+        variable = limit[0]
+        bounds = (limit[1], limit[2])
+    else:
+        return result
+
+    try:
+        candidate = _heurisch_antiderivative(sympy, expression, variable)
+        if (
+            candidate is not None
+            and sympy.simplify(sympy.diff(candidate, variable) - expression) == 0
+        ):
+            if bounds is None:
+                return candidate
+            lower, upper = bounds
+            return sympy.simplify(
+                candidate.subs(variable, upper) - candidate.subs(variable, lower)
+            )
+    except _expected_sympy_errors():
+        pass
+    return sympy.Integral(expression, limit)
+
+
 def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
     names = _SYMPY_REGISTRY_NAMES.split()
     registry: dict[str, Callable[..., Any]] = {
@@ -1660,7 +1723,7 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
                 else sympy.simplify(sympy.log(values[0]) / sympy.log(values[1]))
             ),
             "limit": sympy.limit,
-            "integrate": sympy.integrate,
+            "integrate": lambda *arguments: _integrate_with_fallback(sympy, *arguments),
             "solve": lambda *values: _cas_solve(sympy, values),
             "simplify": sympy.simplify,
             "expand": sympy.expand,
@@ -2975,7 +3038,8 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
             symbol.name: sympy.diff(expression, symbol) for symbol in symbols
         }
         analysis["integrals"] = {
-            symbol.name: sympy.integrate(expression, symbol) for symbol in symbols
+            symbol.name: _integrate_with_fallback(sympy, expression, symbol)
+            for symbol in symbols
         }
         if len(symbols) == 1:
             try:
@@ -3226,7 +3290,7 @@ def symbolic_operation(
                 raise CalculatorError("cas_order_range", maximum=MAX_CAS_SERIES_ORDER)
             result = sympy.diff(parsed, target, order)
         elif normalized_operation == "integrate":
-            result = sympy.integrate(parsed, target)
+            result = _integrate_with_fallback(sympy, parsed, target)
         elif normalized_operation == "limit":
             if direction not in {"+", "-"}:
                 raise CalculatorError("cas_invalid_direction")

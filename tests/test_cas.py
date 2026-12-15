@@ -140,6 +140,103 @@ def test_symbolic_operations_cover_algebra_and_calculus() -> None:
     assert evaluate_symbolic("sqrt(2)") == sympy.sqrt(2)
 
 
+def test_rational_integration_rejects_sympys_spurious_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+    integrand = 1 / (1 + x**8)
+    results: list[Any] = []
+    original_integrate = cas_module._integrate_with_fallback
+
+    def capture_result(sympy_module: Any, *arguments: Any) -> Any:
+        result = original_integrate(sympy_module, *arguments)
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(cas_module, "_integrate_with_fallback", capture_result)
+    status, output, error = _run_cli("--integrate", "-e", "1/(1+x**8)")
+
+    assert status == 0 and output.startswith("Result: ") and not error
+    assert output.strip() != "Result: 0"
+    assert len(results) == 1
+    assert sympy.simplify(sympy.diff(results[0], x) - integrand) == 0
+
+
+def test_integrate_zero_fallback_is_used_by_api_and_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+    monkeypatch.setattr(sympy, "integrate", lambda *_args: sympy.S.Zero)
+
+    expected = x**2 / 2
+    assert symbolic_operation("x", "integrate") == expected
+    assert parse_symbolic("integrate(x,x)") == expected
+    assert parse_symbolic("integrate(x,(x,0,1))") == sympy.Rational(1, 2)
+
+    status, output, error = _run_cli("--integrate", "-e", "x")
+    assert status == 0 and output.strip() == "Result: x^2/2" and not error
+
+
+def test_integrate_fallback_supports_definite_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+    monkeypatch.setattr(sympy, "integrate", lambda *_args: sympy.S.Zero)
+    monkeypatch.setattr(
+        cas_module,
+        "_heurisch_antiderivative",
+        lambda _sympy, _expression, variable: variable**2 / 2,
+    )
+
+    assert cas_module._integrate_with_fallback(sympy, x, (x, 0, 1)) == sympy.Rational(
+        1, 2
+    )
+
+
+@pytest.mark.parametrize("candidate", [None, sympy.S.Zero])
+def test_integrate_fallback_keeps_unverified_results_unevaluated(
+    candidate: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    x = sympy.Symbol("x")
+    monkeypatch.setattr(sympy, "integrate", lambda *_args: sympy.S.Zero)
+    monkeypatch.setattr(
+        cas_module, "_heurisch_antiderivative", lambda *_args: candidate
+    )
+
+    assert cas_module._integrate_with_fallback(sympy, x, x) == sympy.Integral(x, x)
+
+
+def test_integrate_fallback_keeps_unevaluated_integral_on_sympy_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x = sympy.Symbol("x")
+    monkeypatch.setattr(sympy, "integrate", lambda *_args: sympy.S.Zero)
+
+    def fail_heuristic(*_args: Any) -> Any:
+        raise RuntimeError("heuristic integration failed")
+
+    monkeypatch.setattr(cas_module, "_heurisch_antiderivative", fail_heuristic)
+    assert cas_module._integrate_with_fallback(sympy, x, x) == sympy.Integral(x, x)
+
+
+def test_integrate_fallback_ignores_unsupported_zero_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    x, y = sympy.symbols("x y")
+    matrix = sympy.ImmutableMatrix([[1]])
+    monkeypatch.setattr(sympy, "integrate", lambda *_args: sympy.S.Zero)
+
+    for arguments in (
+        (sympy.S.Zero, x),
+        (sympy.true, x),
+        (matrix, x),
+        (x,),
+        (x, x, y),
+        (x, "not-a-variable"),
+    ):
+        assert cas_module._integrate_with_fallback(sympy, *arguments) == 0
+
+
 def x_squared_plus_two_x_plus_one() -> sympy.Expr:
     x = sympy.Symbol("x")
     return x**2 + 2 * x + 1
@@ -341,6 +438,22 @@ def test_cli_cas_interactive_and_batch_sessions() -> None:
     assert status == 0 and not error
     assert "third = 1/3" in output
     assert "Result: x + 1" in output
+
+
+def test_cli_json_batch_records_deep_latex_error_and_continues() -> None:
+    deep_latex = "$" + "(" * 165 + "1" + ")" * 165 + "$"
+    status, output, error = _run_cli(
+        "--cas", "--json", "-", input_text=f"{deep_latex}\n2+3\n"
+    )
+    records = [json.loads(line) for line in output.splitlines()]
+
+    assert status == 1
+    assert records[0]["ok"] is False
+    assert records[0]["line"] == 1
+    assert records[0]["error"]["code"] == "invalid_expression"
+    assert records[1]["ok"] is True
+    assert records[1]["line"] == 2
+    assert error == ""
 
 
 def test_numeric_cli_default_remains_unchanged() -> None:

@@ -207,3 +207,10 @@ def test_write_baseline_refuses_partial_runs_without_touching_the_file(
     assert "not checked" in capsys.readouterr().err
     # The refusal leaves the previous baseline untouched.
     assert baseline.read_text(encoding="utf-8") == "old\n"
+
+
+def test_gate_does_not_accept_unchecked_baseline_mutants() -> None:
+    name = "x.y.a__mutmut_1"
+    failures, matched, _ = gate([f"{name}: not checked"], ["x.y.*"], {name})
+    assert failures == [(name, "not checked")]
+    assert matched == failures

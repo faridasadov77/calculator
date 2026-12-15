@@ -26,9 +26,18 @@ check: test lint typecheck format-check
 # PYTHONPATH: some tests spawn `python -S ...` child processes, which skip
 # site-packages; the mutated modules import mutmut's trampoline, so make that
 # importable for the children too.
+#
+# MUTATION_GLOBS scopes which mutants are run (mutmut accepts fnmatch
+# patterns as mutant names). It defaults to the gate globs to reduce the
+# nightly workload; a full
+# 20k-mutant inventory run is opt-in via `MUTATION_GLOBS=` (empty) or an
+# explicit glob list, e.g.:
+#   make mutation MUTATION_GLOBS='faridasadov_calculator.cas.*'
+MUTATION_GLOBS ?= $(MUTATION_GATE_GLOBS)
+export MUTATION_GLOBS MUTATION_GATE_GLOBS MUTATION_GATE_BASELINE
 mutation:
-	PYTHONPATH="$$($(PYTHON) -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
-		$(PYTHON) -m mutmut run
+	set -f; PYTHONPATH="$$($(PYTHON) -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+		$(PYTHON) -m mutmut run $$MUTATION_GLOBS
 
 # Summarize survived/not-checked mutants from the last run.
 mutation-results:
@@ -48,14 +57,15 @@ MUTATION_GATE_BASELINE ?= scripts/mutation_gate_baseline.txt
 
 mutation-gate:
 	$(PYTHON) -m mutmut results --all true | \
-		$(PYTHON) scripts/mutation_gate.py --globs '$(MUTATION_GATE_GLOBS)' \
-			--baseline '$(MUTATION_GATE_BASELINE)'
+		$(PYTHON) scripts/mutation_gate.py --globs "$$MUTATION_GATE_GLOBS" \
+			--baseline "$$MUTATION_GATE_BASELINE"
 
 # Refresh the accepted-survivors baseline from the last run's verdicts.
-# Run this only after a FULL `make mutation` and review the diff: new
+# Run this only after a `make mutation` that covered every gated mutant
+# (the default gate-glob run qualifies) and review the diff: new
 # entries acknowledge survivors, removed entries tighten the ratchet.
 # Refuses to write when gated mutants were never checked (a partial run).
 mutation-baseline:
 	$(PYTHON) -m mutmut results --all true | \
-		$(PYTHON) scripts/mutation_gate.py --globs '$(MUTATION_GATE_GLOBS)' \
-			--baseline '$(MUTATION_GATE_BASELINE)' --write-baseline
+		$(PYTHON) scripts/mutation_gate.py --globs "$$MUTATION_GATE_GLOBS" \
+			--baseline "$$MUTATION_GATE_BASELINE" --write-baseline

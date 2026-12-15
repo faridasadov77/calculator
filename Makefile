@@ -1,4 +1,4 @@
-.PHONY: test lint typecheck format-check check mutation mutation-results
+.PHONY: test lint typecheck format-check check wheel verify mutation mutation-results
 
 # Interpreter used by the targets. Override on the command line if needed,
 # e.g. `make mutation PYTHON=.venv/bin/python`.
@@ -17,6 +17,14 @@ format-check:
 	$(PYTHON) -m ruff format --check .
 
 check: test lint typecheck format-check
+
+# Packaging verification mirrors the contributor guide and clean-checkout CI.
+# Override WHEEL_DIR to keep build artifacts somewhere else.
+WHEEL_DIR ?= dist
+wheel:
+	$(PYTHON) -m pip wheel . --wheel-dir "$(WHEEL_DIR)"
+
+verify: check wheel
 
 # Mutation testing. Line/branch coverage can be 100% while the tests still
 # fail to notice changed behaviour; mutmut edits the source and checks that

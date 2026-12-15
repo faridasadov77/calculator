@@ -89,9 +89,12 @@ def _run_batch(
                     else max_operations,
                 )
             else:
-                result = active_session.evaluate(
-                    expr, raw=raw, max_operations=max_operations
-                )
+                if max_operations is None:
+                    result = active_session.evaluate(expr, raw=raw)
+                else:
+                    result = active_session.evaluate(
+                        expr, raw=raw, max_operations=max_operations
+                    )
         except ValueError as error:
             if json_output:
                 _safe_print(_json_error(error, language, line=line_number), file=stdout)

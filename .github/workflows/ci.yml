@@ -30,6 +30,26 @@ jobs:
       - name: Check formatting
         run: python -m ruff format --check .
 
+  clean-checkout:
+    name: Clean checkout
+    # Exercise CONTRIBUTING.md verbatim in a fresh environment so a missing
+    # extra (for example Hypothesis) cannot be mistaken for a source failure.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Create a fresh virtual environment
+        run: python -m venv "$RUNNER_TEMP/contributor-venv"
+      - name: Install documented development dependencies
+        run: >-
+          "$RUNNER_TEMP/contributor-venv/bin/python" -m pip install -e ".[dev]"
+      - name: Run documented tests, static checks, and wheel build
+        run: make verify PYTHON="$RUNNER_TEMP/contributor-venv/bin/python"
+
   quality:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

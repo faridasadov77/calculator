@@ -31,6 +31,7 @@ from .functions import _OPERATORS as _OPERATORS
 from .functions import _TRIG_NAMES as _TRIG_NAMES
 from .functions import (
     CONSTANTS,
+    DEFAULT_MAX_OPERATIONS,
     FUNCTIONS,
     MAX_EXACT_TRIG_MULTIPLE,
     MAX_FACTORIAL,
@@ -145,6 +146,7 @@ __all__ = [
     "CalculatorError",
     "CalculatorSession",
     "DECIMAL_CONTEXT",
+    "DEFAULT_MAX_OPERATIONS",
     "FUNCTIONS",
     "MAX_DECIMAL_PRECISION",
     "MAX_EXACT_TRIG_MULTIPLE",

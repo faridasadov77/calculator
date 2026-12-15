@@ -185,10 +185,18 @@ example, division by zero).
 ## Numeric precision and resource budgets
 
 Ordinary evaluation uses binary floating point. For high precision, specify
-Decimal precision. When evaluating user-provided expressions, set an operation
-budget to bound the number of arithmetic operators and function calls. This is
-not a wall-clock timeout; isolate untrusted workloads in a process if a hard
-deadline is required.
+Decimal precision. Numeric evaluation has a default budget of
+`DEFAULT_MAX_OPERATIONS == 10_000` abstract work units per expression. Ordinary
+operators cost one unit; expensive powers, factorials, combinatorics,
+variadic/wide-integer built-ins, and high-precision Decimal operations consume
+additional units. Override it with `max_operations=N`. Trusted Python callers
+can explicitly pass `max_operations=None` for unlimited work, but omitting the
+argument no longer means unlimited.
+
+Safe parsing prevents Python code execution; it does not guarantee a wall-clock
+deadline or memory ceiling. The budget is a deterministic work count, not a
+timer. Isolate untrusted workloads in a killable process with OS resource
+limits when a hard deadline is required.
 
 ```python
 from faridasadov_calculator import evaluate_expression
@@ -197,11 +205,13 @@ approximate = evaluate_expression("0.1 + 0.2")
 precise = evaluate_expression("1/7", precision=80, max_operations=100)
 ```
 
-A budget exhaustion raises `CalculatorError` with code `resource_limit`. The
-existing expression-length bound and function-specific limits remain in force.
-The CLI provides the same per-expression budget as `--max-operations N` in
-single-expression, file/stdin batch, JSON stdin, and interactive modes. The
-embedded `run()` accepts it through its normal `argv` argument:
+A budget exhaustion raises `CalculatorError` with code `resource_limit` and
+`details["limit"] == N`. The existing expression-length bound and
+function-specific limits remain in force. The CLI has the same 10,000-unit
+numeric default and accepts `--max-operations N` in single-expression,
+file/stdin batch, JSON stdin, and interactive modes. CAS mode retains its
+512-operation default (plus 4,096-character and 192-level nesting limits). The
+embedded `run()` accepts the flag through its normal `argv` argument:
 
 ```python
 from faridasadov_calculator import run
@@ -209,22 +219,29 @@ from faridasadov_calculator import run
 status = run(["--language", "en", "--max-operations", "100", "-e", "1 + 2"])
 ```
 
-Like the API budget, this counts operations rather than elapsed time; use
-process isolation or a timeout when a hard deadline is needed.
+Like the API budget, this counts abstract work rather than elapsed time and
+resets for every expression; use process isolation or a timeout when a hard
+deadline or whole-batch bound is needed.
 
 ## Minimal web endpoint sketch
 
-Validate request size at the HTTP layer as well as passing an operation budget
-to the evaluator. Translate calculator errors to client errors; avoid returning
-internal tracebacks.
+Validate request size (for example, at most 4,096 characters) and batch counts
+at the HTTP layer. For untrusted numeric expressions, start with a tighter
+budget such as 512–2,000 units and fix modest precision (such as 50 digits)
+instead of accepting user-selected precision. Run this code inside a worker
+with wall-clock and memory limits, translate calculator errors to client
+errors, and avoid returning internal tracebacks.
 
 ```python
 from faridasadov_calculator import CalculatorError, evaluate_expression
 
 
 def calculate(expression: str) -> dict[str, object]:
+    if len(expression) > 4_096:
+        return {"error": "expression_too_long", "message": "Maximum 4096 characters"}
     try:
-        return {"result": str(evaluate_expression(expression, max_operations=2_000))}
+        result = evaluate_expression(expression, max_operations=512, precision=50)
+        return {"result": str(result)}
     except CalculatorError as error:
         return {
             "error": error.code,

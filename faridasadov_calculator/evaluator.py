@@ -13,13 +13,14 @@ from decimal import (
     Underflow as DecimalUnderflow,
 )
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, overload
 
 from .errors import CalculatorError
 from .functions import (
     _ACTIVE_DECIMAL_CONTEXT,
     _TRIG_NAMES,
     CONSTANTS,
+    DEFAULT_MAX_OPERATIONS,
     FUNCTIONS,
     OPERATORS,
     AngleUnit,
@@ -29,12 +30,14 @@ from .functions import (
     _checked,
     _coerce_angle_unit,
     _constant_value,
+    _consume_work,
     _context_for_precision,
     _divide,
     _function_token,
     _multiply,
     _named_value,
     _number_token_value,
+    _work_budget,
 )
 from .number import NumberStyle, coerce_style, validate_precision
 from .tokenizer import (
@@ -246,39 +249,40 @@ def eval_rpn(
     display_roots: bool = False,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
 ) -> float | Decimal | str:
-    """Evaluate Reverse Polish Notation with optional Decimal precision and angle units.
+    """Evaluate Reverse Polish Notation with a bounded per-call work budget.
 
     ``int`` and ``Decimal`` operands are accepted alongside ``float``
     (``bool`` is not). When ``precision`` is supplied, numeric operands are
     converted to Decimal and all arithmetic uses that many significant digits.
-    Display functions return strings.
+    Display functions return strings. ``max_operations=None`` disables the
+    work budget for trusted input; it is an abstract work limit, not a timer.
     """
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
     context = _context_for_precision(precision)
-    context_token = _ACTIVE_DECIMAL_CONTEXT.set(context)
-    try:
-        with localcontext(context):
-            return _eval_rpn(
-                rpn,
-                display_roots=display_roots,
-                precision=precision,
-                angle_unit=angle_unit,
-                max_operations=max_operations,
-            )
-    except (DecimalOverflow, OverflowError):
-        raise CalculatorError("overflow") from None
-    except DecimalUnderflow:
-        raise CalculatorError("underflow") from None
-    except ZeroDivisionError:  # Also covers decimal.DivisionByZero.
-        raise CalculatorError("division_zero") from None
-    except InvalidOperation:
-        raise CalculatorError("domain") from None
-    finally:
-        _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
+    with _work_budget(max_operations):
+        context_token = _ACTIVE_DECIMAL_CONTEXT.set(context)
+        try:
+            with localcontext(context):
+                return _eval_rpn(
+                    rpn,
+                    display_roots=display_roots,
+                    precision=precision,
+                    angle_unit=angle_unit,
+                )
+        except (DecimalOverflow, OverflowError):
+            raise CalculatorError("overflow") from None
+        except DecimalUnderflow:
+            raise CalculatorError("underflow") from None
+        except ZeroDivisionError:  # Also covers decimal.DivisionByZero.
+            raise CalculatorError("division_zero") from None
+        except InvalidOperation:
+            raise CalculatorError("domain") from None
+        finally:
+            _ACTIVE_DECIMAL_CONTEXT.reset(context_token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,16 +305,12 @@ def _eval_rpn(
     display_roots: bool,
     precision: int | None,
     angle_unit: AngleUnit,
-    max_operations: int | None = None,
 ) -> float | Decimal | str:
     stack: list[float | Decimal | str | _Percentage] = []
-    operations = 0
 
     for token in rpn:
         if isinstance(token, str) and token != "(":
-            operations += 1
-            if max_operations is not None and operations > max_operations:
-                raise CalculatorError("resource_limit", limit=max_operations)
+            _consume_work()
         if isinstance(token, Decimal) or (
             isinstance(token, (int, float)) and not isinstance(token, bool)
         ):
@@ -423,7 +423,7 @@ def evaluate_expression(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
     unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Evaluate an expression using binary64 floats or optional Decimal precision.
@@ -460,23 +460,29 @@ def evaluate_expression(
     keyed by lowercase canonical name (for example ``names={"ans": previous}``;
     identifiers in ``expr`` match case-insensitively). The API is stateless by
     default; built-in functions and ``pi``/``e``/``tau`` cannot be shadowed.
+
+    Each call has a ``DEFAULT_MAX_OPERATIONS`` work budget unless overridden.
+    Ordinary operators cost one unit and expensive primitives may consume
+    more. This deterministic work count is not a wall-clock timeout; pass
+    ``max_operations=None`` only for trusted input that needs unlimited work.
     """
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(
-        expr,
-        style,
-        names=names,
-        precision=precision,
-        unit_prefixes=unit_prefixes,
-    )
-    return eval_rpn(
-        rpn,
-        precision=precision,
-        angle_unit=angle_unit,
-        max_operations=max_operations,
-    )
+    with _work_budget(max_operations):
+        rpn = _parse_expression(
+            expr,
+            style,
+            names=names,
+            precision=precision,
+            unit_prefixes=unit_prefixes,
+        )
+        return eval_rpn(
+            rpn,
+            precision=precision,
+            angle_unit=angle_unit,
+            max_operations=max_operations,
+        )
 
 
 def _parse_expression(
@@ -512,7 +518,7 @@ def _eval_display_rpn(
     *,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
 ) -> float | Decimal | str:
     """Evaluate validated RPN under the CLI exact-root display convention."""
     precision = validate_precision(precision)
@@ -581,27 +587,29 @@ def evaluate_display(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
     unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Evaluate with the CLI exact-root convention, parsing the expression once.
 
     ``result`` is an optional raw result retained for compatibility. It is
     checked against the expression and a mismatch raises ``ValueError``.
+    ``max_operations`` shares one work budget across validation and display.
     """
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(
-        expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
-    )
-    return _eval_display_rpn(
-        rpn,
-        result,
-        precision=precision,
-        angle_unit=angle_unit,
-        max_operations=max_operations,
-    )
+    with _work_budget(max_operations):
+        rpn = _parse_expression(
+            expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
+        )
+        return _eval_display_rpn(
+            rpn,
+            result,
+            precision=precision,
+            angle_unit=angle_unit,
+            max_operations=max_operations,
+        )
 
 
 def evaluate_for_display(
@@ -611,19 +619,23 @@ def evaluate_for_display(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
     unit_prefixes: bool = False,
 ) -> float | Decimal | str:
     """Apply the CLI convention while parsing once and retaining raw errors."""
     precision = validate_precision(precision)
     _validate_operation_limit(max_operations)
     angle_unit = _coerce_angle_unit(angle_unit)
-    rpn = _parse_expression(
-        expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
-    )
-    return _eval_display_rpn(
-        rpn, precision=precision, angle_unit=angle_unit, max_operations=max_operations
-    )
+    with _work_budget(max_operations):
+        rpn = _parse_expression(
+            expr, style, names=names, precision=precision, unit_prefixes=unit_prefixes
+        )
+        return _eval_display_rpn(
+            rpn,
+            precision=precision,
+            angle_unit=angle_unit,
+            max_operations=max_operations,
+        )
 
 
 _MAX_PRESENTATION_BITS = 4096
@@ -772,6 +784,13 @@ def format_integer_bases(
         if not low <= integer <= high:
             overflow = " ≠"
     return f"{sign}{magnitude} = {sign}0x{magnitude:x} = {sign}0b{binary}{overflow}"
+
+
+class _DefaultOperationBudget:
+    """Distinguish an omitted session budget from an explicit ``None``."""
+
+
+_DEFAULT_OPERATION_BUDGET = _DefaultOperationBudget()
 
 
 class CalculatorSession:
@@ -930,19 +949,37 @@ class CalculatorSession:
         }
     )
 
+    @overload
+    def evaluate(
+        self, expression: str, *, raw: bool = False
+    ) -> float | Decimal | str | dict[str, Any]: ...
+
+    @overload
     def evaluate(
         self,
         expression: str,
         *,
         raw: bool = False,
-        max_operations: int | None = None,
+        max_operations: int | None,
+    ) -> float | Decimal | str | dict[str, Any]: ...
+
+    def evaluate(
+        self,
+        expression: str,
+        *,
+        raw: bool = False,
+        max_operations: int | None | _DefaultOperationBudget = (
+            _DEFAULT_OPERATION_BUDGET
+        ),
     ) -> float | Decimal | str | dict[str, Any]:
         """Evaluate an expression or ``name = expression`` in this session.
 
         By default the CLI exact-root display convention is used. Set ``raw``
         for the same unadjusted numerical semantics as ``evaluate_expression``.
-        ``max_operations`` applies the same per-evaluation resource budget as
-        the stateless API. A failed assignment leaves variables and ``ans``
+        Omitting ``max_operations`` applies ``DEFAULT_MAX_OPERATIONS`` to
+        numeric work and keeps the CAS default for automatic equation solving;
+        an explicit ``None`` disables the numeric work budget. A failed
+        assignment leaves variables and ``ans``
         unchanged. Display functions like ``to_binary`` return strings. A
         trailing ``?`` returns a :func:`describe_number` report *about the
         result*: the session records exactly what the input without ``?``
@@ -950,6 +987,12 @@ class CalculatorSession:
         returned value becomes the report (the report itself never enters
         ``ans``).
         """
+        if isinstance(max_operations, _DefaultOperationBudget):
+            default_budget = True
+            operation_limit: int | None = DEFAULT_MAX_OPERATIONS
+        else:
+            default_budget = False
+            operation_limit = max_operations
         query_position = (
             expression.index("?") if expression.rstrip().endswith("?") else -1
         )
@@ -963,7 +1006,8 @@ class CalculatorSession:
             return self._evaluate_inner(
                 stripped,
                 raw=raw,
-                max_operations=max_operations,
+                max_operations=operation_limit,
+                default_budget=default_budget,
                 query=query_position >= 0,
             )
         except CalculatorError as error:
@@ -979,6 +1023,7 @@ class CalculatorSession:
         *,
         raw: bool,
         max_operations: int | None,
+        default_budget: bool,
         query: bool,
     ) -> float | Decimal | str | dict[str, Any]:
         """Evaluate one (already query-stripped) session statement."""
@@ -1038,7 +1083,10 @@ class CalculatorSession:
             if target:
                 # Not an assignment: treat the input as an equation and solve
                 # it symbolically (calcpy-style automatic equation solving).
-                result = self._solve_equation(expression, max_operations=max_operations)
+                result = self._solve_equation(
+                    expression,
+                    max_operations=None if default_budget else max_operations,
+                )
                 return self._queried(self._commit(result), query)
             # A leading '=' is a character error, not an assignment: the split
             # point must be strictly greater than zero.

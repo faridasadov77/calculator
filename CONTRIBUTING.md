@@ -5,25 +5,48 @@ behavior changes, then submit a focused pull request with a regression test.
 
 ## Development setup
 
-Use Python 3.10 or newer and install the project in editable mode with its
-quality tools:
+Use Python 3.10 or newer and install the project in editable mode with all test
+and quality dependencies. On Linux or macOS (or another POSIX shell with
+`make`):
 
 ```sh
-python -m venv .venv
-. .venv/bin/activate  # Windows: .venv\\Scripts\\activate
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install -e ".[dev]"
-make check
+make verify
 ```
 
-If `make` is unavailable, run the same checks individually, including the CI
-coverage gate:
+`make verify` runs the complete test/quality suite (`make check`) and builds a
+wheel into `dist/` (`make wheel`). Set `PYTHON=.venv/bin/python` when invoking
+`make` without activating the environment, or `WHEEL_DIR=...` to choose another
+wheel destination.
+
+On Windows PowerShell, create and activate the environment with native paths:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e ".[dev]"
+```
+
+(For Command Prompt, activate with `.venv\Scripts\activate.bat` instead.) If
+`make` is unavailable—on Windows or any other platform—run the full equivalent
+suite and packaging check explicitly:
 
 ```sh
 python -m pytest --cov=faridasadov_calculator --cov-branch --cov-report=term-missing --cov-fail-under=100
 python -m ruff check .
 python -m mypy
 python -m ruff format --check .
+python -m pip wheel . --wheel-dir dist
 ```
+
+Always install `.[test]` (included in `.[dev]`) before attributing a collection
+error to the code: Hypothesis, pytest-cov, and the independent `mpmath` oracle
+are test dependencies, not runtime dependencies. CI's **Clean checkout** job
+mirrors this document in a fresh virtual environment: editable `.[dev]`
+installation followed by `make verify`. This distinguishes incomplete local
+setup from genuine test, quality, or packaging failures.
 
 ## Making changes
 
@@ -40,8 +63,8 @@ python -m ruff format --check .
 - Assert on *values*, not just presence: a test that checks only an error code
   or a substring lets a mutated detail, message or boundary slip through.
   Mutation testing found several such gaps; see `tests/test_mutation_gaps.py`.
-- Run `make check` and verify packaging changes with a wheel build before
-  requesting review.
+- Run `make verify` (or the explicit commands above, including the wheel build)
+  before requesting review.
 
 ## Mutation testing
 

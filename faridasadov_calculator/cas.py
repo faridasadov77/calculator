@@ -42,6 +42,9 @@ _CAS_PRECEDENCE = {**_PRECEDENCE, "sqrt#1": 8}
 
 MAX_CAS_EXPRESSION_LENGTH = 4096
 MAX_CAS_OPERATIONS = 512
+# Keep recursive matrix/LaTeX/bound-call preprocessing and SymPy tree walks
+# comfortably below Python's recursion limit on every supported interpreter.
+MAX_CAS_NESTING_DEPTH = 192
 MAX_CAS_SYMBOLS = 64
 MAX_CAS_RESULT_OPERATIONS = 20_000
 MAX_CAS_RESULT_LENGTH = 20_000
@@ -2397,7 +2400,9 @@ def parse_symbolic(
     rationals. Only the allow-listed SymPy functions listed in the docs can be
     called. Python source, attribute access, keywords, imports, and statements
     are not accepted. ``max_operations`` bounds arithmetic and function calls
-    across the entire expression, including all matrix cells.
+    across the entire expression, including all matrix cells. Parenthesis,
+    brace, and unary nesting are also bounded by ``MAX_CAS_NESTING_DEPTH`` so
+    adversarial input cannot exhaust Python's call stack.
     ``unit_prefixes=True`` resolves the engineering prefixes ``k``, ``M``,
     ``G``, ``m``, ``u``/``µ``/``μ``, ``n`` and ``p`` to numeric constants.
     """
@@ -2415,6 +2420,47 @@ def parse_symbolic(
         unit_prefixes=unit_prefixes,
         budget=budget,
     )
+
+
+def _check_symbolic_nesting(expression: str) -> None:
+    """Reject excessive structural or unary nesting with an iterative scan.
+
+    Shunting-yard token conversion is iterative, but matrix cells, LaTeX
+    fragments, and bound-call arguments recursively re-enter ``parse_part``.
+    Character and operation budgets alone therefore do not bound Python call
+    depth. Double-quoted datetime payloads are skipped just as in the other
+    CAS scanners; malformed delimiters are left for the normal parser errors.
+    """
+    depth = 0
+    unary_run = 0
+    index = 0
+    while index < len(expression):
+        character = expression[index]
+        if character == '"':
+            index += 1
+            while index < len(expression) and expression[index] != '"':
+                index += 2 if expression[index] == "\\" else 1
+            index += 1
+            unary_run = 0
+            continue
+        if character.isspace():
+            index += 1
+            continue
+        if character in "([{":
+            depth += 1
+            if depth > MAX_CAS_NESTING_DEPTH:
+                raise CalculatorError("cas_limit", limit=MAX_CAS_NESTING_DEPTH)
+            unary_run = 0
+        elif character in ")]}":
+            depth = max(0, depth - 1)
+            unary_run = 0
+        elif character in "+-−–~√":
+            unary_run += 1
+            if unary_run > MAX_CAS_NESTING_DEPTH:
+                raise CalculatorError("cas_limit", limit=MAX_CAS_NESTING_DEPTH)
+        else:
+            unary_run = 0
+        index += 1
 
 
 def _parse_with_budget(
@@ -2435,6 +2481,7 @@ def _parse_with_budget(
     """
     if len(expression) > MAX_CAS_EXPRESSION_LENGTH:
         raise CalculatorError("cas_limit", limit=MAX_CAS_EXPRESSION_LENGTH)
+    _check_symbolic_nesting(expression)
     normalized_style = coerce_style(style)
 
     def parse_part(source: str) -> Any:
@@ -2485,7 +2532,12 @@ def _parse_with_budget(
             unit_prefixes=unit_prefixes,
         )
 
-    return parse_part(expression)
+    try:
+        return parse_part(expression)
+    except RecursionError:
+        # Keep a defense-in-depth boundary even if a future preprocessor adds
+        # recursion not measured by the structural scan above.
+        raise CalculatorError("cas_limit", limit=MAX_CAS_NESTING_DEPTH) from None
 
 
 def _equation_span(

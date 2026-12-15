@@ -21,6 +21,7 @@ from ..cas import (
 from ..complex_numbers import evaluate_complex
 from ..core import (
     CONSTANTS,
+    DEFAULT_MAX_OPERATIONS,
     FUNCTIONS,
     MAX_EXPRESSION_LENGTH,
     AngleUnit,
@@ -305,9 +306,15 @@ def _build_parser(
         "--max-operations",
         type=int,
         metavar="N",
-        help="maximum arithmetic operators and function calls per expression"
+        help=(
+            "operation/work budget per expression, not a time limit "
+            f"(default: {DEFAULT_MAX_OPERATIONS} numeric, {MAX_CAS_OPERATIONS} CAS)"
+        )
         if english
-        else "ifade başına aritmetik işlem ve fonksiyon çağrısı üst sınırı",
+        else (
+            "ifade başına işlem/iş yükü bütçesi; süre sınırı değildir "
+            f"(varsayılan: sayısal {DEFAULT_MAX_OPERATIONS}, CAS {MAX_CAS_OPERATIONS})"
+        ),
     )
     parser.add_argument(
         "--unit-prefixes",
@@ -541,7 +548,7 @@ def _evaluate_for_display(
     names: Mapping[str, int | float | Decimal] | None = None,
     precision: int | None = None,
     angle_unit: AngleUnit | str = AngleUnit.RADIANS,
-    max_operations: int | None = None,
+    max_operations: int | None = DEFAULT_MAX_OPERATIONS,
     unit_prefixes: bool = False,
 ) -> float | Decimal:
     """Select raw API semantics or the CLI exact-root display convention."""
@@ -552,7 +559,9 @@ def _evaluate_for_display(
         names=names,
         precision=precision,
         angle_unit=angle_unit,
-        max_operations=max_operations,
+        max_operations=(
+            DEFAULT_MAX_OPERATIONS if max_operations is None else max_operations
+        ),
         unit_prefixes=unit_prefixes,
     )
 
@@ -783,9 +792,12 @@ def _preview_result(
 
     preview_session = _NumericPreviewSession(session, expression)
     try:
-        result = preview_session.evaluate(
-            expression, raw=raw, max_operations=max_operations
-        )
+        if max_operations is None:
+            result = preview_session.evaluate(expression, raw=raw)
+        else:
+            result = preview_session.evaluate(
+                expression, raw=raw, max_operations=max_operations
+            )
     except ValueError:
         # Incomplete and invalid prefixes are normal while the user is typing.
         return None
@@ -1178,7 +1190,11 @@ def _main(
                 result = evaluate_complex(
                     args.expression,
                     single_session.style,
-                    max_operations=max_operations,
+                    max_operations=(
+                        DEFAULT_MAX_OPERATIONS
+                        if max_operations is None
+                        else max_operations
+                    ),
                     unit_prefixes=single_session._unit_prefixes,
                 )
             elif symbolic:
@@ -1235,9 +1251,12 @@ def _main(
                     value, *args.convert, precision=single_session.precision
                 )
             else:
-                result = single_session.evaluate(
-                    args.expression, raw=args.raw, max_operations=max_operations
-                )
+                if max_operations is None:
+                    result = single_session.evaluate(args.expression, raw=args.raw)
+                else:
+                    result = single_session.evaluate(
+                        args.expression, raw=args.raw, max_operations=max_operations
+                    )
         except ValueError as error:
             if args.json:
                 print(_json_error(error, lang))
@@ -1605,9 +1624,12 @@ def _main(
                         f"{_format_symbolic_cli(result, precision=precision, latex=args.latex)}"
                     )
             else:
-                result = session.evaluate(
-                    expr, raw=args.raw, max_operations=max_operations
-                )
+                if max_operations is None:
+                    result = session.evaluate(expr, raw=args.raw)
+                else:
+                    result = session.evaluate(
+                        expr, raw=args.raw, max_operations=max_operations
+                    )
                 if args.json:
                     print(_json_success(result, assignment=session.last_assignment))
                 elif session.last_assignment is not None and not session.last_query:

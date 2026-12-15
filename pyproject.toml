@@ -87,8 +87,11 @@ addopts = "-q"
 [tool.mutmut]
 source_paths = ["faridasadov_calculator", "calculator.py"]
 # The tests read these from the repository root; mutmut runs tests inside
-# mutants/, so they have to be copied next to the mutated source.
-also_copy = ["README.md", "docs"]
+# mutants/, so they have to be copied next to the mutated source. `scripts/`
+# is needed because tests/test_mutation_gate.py imports scripts.mutation_gate;
+# without it the stats collection fails and `mutmut run` exits 1 before any
+# mutant gets a verdict.
+also_copy = ["README.md", "docs", "scripts"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 
 [tool.mypy]

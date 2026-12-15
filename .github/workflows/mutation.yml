@@ -1,16 +1,8 @@
 name: Mutation testing
 
-# Line and branch coverage prove code ran; mutation testing proves the tests
-# would notice a change in behaviour. A full run rewrites every module and is
-# far too slow for a pull request (roughly 20k mutants, a few hours), so it
-# runs nightly and on demand. Surviving mutants are an inventory for
-# `tests/test_mutation_gaps.py`; the job reports them and then gates a
-# targeted subset — `MUTATION_GATE_GLOBS` by default, or the `gate_globs`
-# input on a manual run — so a survivor in a critical path that is not in
-# `scripts/mutation_gate_baseline.txt` fails the job while accepted
-# equivalent mutants elsewhere stay advisory. The job also fails when the
-# suite can no longer run against mutated sources, which catches a broken
-# harness early.
+# Nightly runs exercise the gated critical paths. A full inventory is available
+# on manual dispatch; mutmut itself does not fail for survivors, so the gate
+# compares verdicts with the reviewed baseline.
 on:
   schedule:
     # 03:43 UTC every day. Off-peak and off the hour.
@@ -24,6 +16,15 @@ on:
           files changed on a branch).
         required: false
         default: ""
+      full_run:
+        description: Run the full mutation inventory (slower)
+        type: boolean
+        default: false
+
+# Avoid overlapping expensive runs without cancelling a running gate.
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -31,10 +32,7 @@ permissions:
 jobs:
   mutation:
     runs-on: ubuntu-latest
-    # ~20k mutants at roughly one per second across four cores, plus the
-    # stats/clean-test warm-up; 120 minutes used to cut the run short
-    # before every mutant had a verdict, which the gate would then see as
-    # "not checked".
+    # Full manual runs can take several hours; scheduled runs are scoped.
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +46,17 @@ jobs:
         # `make mutation` sets PYTHONPATH so the `python -S` child processes
         # some tests spawn can import mutmut's trampoline. The target returns
         # success as long as the harness ran; survivors are gated below.
-        run: make mutation PYTHON=$(which python)
+        env:
+          GATE_GLOBS: ${{ inputs.gate_globs }}
+          FULL_RUN: ${{ inputs.full_run }}
+        run: |
+          if [ "$FULL_RUN" = "true" ]; then
+            make mutation MUTATION_GLOBS=""
+          elif [ -n "$GATE_GLOBS" ]; then
+            make mutation MUTATION_GLOBS="$GATE_GLOBS"
+          else
+            make mutation
+          fi
       - name: Gate mutants in critical paths
         # `mutmut run` exits 0 even with survivors; this fails the job when a
         # mutant matching the gate globs was not killed (scripts/mutation_gate.py).

@@ -79,7 +79,8 @@ def gate(
     failures = [
         (name, status)
         for name, status in matched
-        if status not in PASSING_STATUSES and name not in baseline
+        if status not in PASSING_STATUSES
+        and not (status in BASELINE_STATUSES and name in baseline)
     ]
     seen = {name for name, _status in matched}
     stale = sorted(baseline - seen)

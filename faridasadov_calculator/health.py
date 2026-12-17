@@ -142,8 +142,15 @@ def estimate_calorie_needs(
         )
     factor = _ACTIVITY_FACTORS[canonical_level]
     bmr = estimate_bmr(weight_kg, height_cm, age_years, sex)
-    with localcontext(DECIMAL_CONTEXT):
-        tdee = (bmr * factor).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    try:
+        with localcontext(DECIMAL_CONTEXT):
+            tdee = (bmr * factor).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    except DecimalException as error:
+        # ``bmr`` is a rounded whole number, so a weight large enough to fit
+        # the context still overflows while scaling it by the activity
+        # factor; that must stay a calculator error like every other
+        # numeric overflow instead of leaking ``decimal.InvalidOperation``.
+        raise CalculatorError("overflow") from error
     return CalorieNeedsResult(
         bmr_kcal_per_day=bmr,
         tdee_kcal_per_day=tdee,

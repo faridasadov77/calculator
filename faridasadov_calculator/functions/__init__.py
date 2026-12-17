@@ -1290,6 +1290,11 @@ _DISPLAY_FUNCTIONS = frozenset(
         "bytes_to_hex",
     }
 )
+# Names whose result is text or a width-limited integer rather than a plain
+# number. The symbolic session evaluates exact integers with the same rules
+# and keeps an unevaluated node otherwise, so the session-file codec shares
+# this name set.
+DISPLAY_FUNCTIONS = _DISPLAY_FUNCTIONS | {"to_signed", "twos_complement"}
 _VARIADIC_WORK_FUNCTIONS = frozenset(
     {
         "min",

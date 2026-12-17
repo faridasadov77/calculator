@@ -2098,10 +2098,57 @@ def test_session_save_failure_prints_error_and_exits_nonzero(tmp_path: Path) -> 
             "--session-file",
             str(session_file),
             "-e",
-            "to_signed(x, 8)",
+            # An unevaluated ``Integral`` has no allow-listed session-file
+            # tag, so writing the session must fail loudly.
+            "integral(x, x)",
         ]
     )
     assert code == 1
     assert "could not save session file" in err
     # The failed save must not leave a partial file behind.
     assert not session_file.exists()
+
+
+def test_bit_formatting_nodes_round_trip_through_a_cas_session_file(
+    tmp_path: Path,
+) -> None:
+    """``to_signed(x, 8)`` is a value, so a CAS session file must reload it.
+
+    The unevaluated node used to be unsaveable: the encoder allow-listed only
+    the real SymPy functions, so ``--cas --session-file`` failed after a
+    successful evaluation. It now has its own allow-listed tag, prints the
+    same text, and a reloaded session keeps working.
+    """
+    session_file = tmp_path / "session.json"
+    code, out, err = _run_cli_capture(
+        [
+            "--language",
+            "en",
+            "--cas",
+            "--session-file",
+            str(session_file),
+            "-e",
+            "bits = to_signed(x, 8)",
+        ]
+    )
+    assert (code, err) == (0, "")
+    assert out.strip() == "bits = to_signed(x, 8)"
+    assert session_file.exists()
+    code, out, err = _run_cli_capture(
+        ["--language", "en", "--cas", "--session-file", str(session_file), "-e", "bits"]
+    )
+    assert (code, err) == (0, "")
+    assert out.strip() == "Result: to_signed(x, 8)"
+    code, out, _err = _run_cli_capture(
+        [
+            "--language",
+            "en",
+            "--cas",
+            "--session-file",
+            str(session_file),
+            "-e",
+            "to_hex(bits)",
+        ]
+    )
+    assert code == 0
+    assert "to_hex(to_signed(x, 8))" in out

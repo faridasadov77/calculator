@@ -616,7 +616,9 @@ def test_rpn_evaluator_errors_and_function_guards() -> None:
         (["unknowncasfunction#1", Decimal("1")], "cas_unknown_function"),
         (["matrix#2", Decimal("1")], "invalid_expression"),
         (["sin#2", Decimal("1"), Decimal("2")], "cas_function_arguments"),
-        (["x", "median#1"], "cas_function_error"),
+        # Statistics need two or more values (README), so one argument is
+        # an arity error rather than a function failure.
+        (["x", "median#1"], "cas_function_arguments"),
         (["x", "det#1"], "cas_function_error"),
         ([Decimal("1"), Decimal("2")], "invalid_expression"),
     )
@@ -789,7 +791,7 @@ def test_symbolic_function_guards_statistics_and_matrix_formats() -> None:
     )
 
     for expression, code in (
-        ("median(x)", "cas_function_error"),
+        ("median(x)", "cas_function_arguments"),
         ("variance(1)", "cas_function_arguments"),
         ("diff(x,x,33)", "cas_order_range"),
         ("series(x,x,0,0)", "cas_order_range"),
@@ -1736,3 +1738,130 @@ def test_query_rejects_reserved_symbol_names() -> None:
     with pytest.raises(CalculatorError) as error:
         session.evaluate("pi = 5?")
     assert error.value.code == "cas_reserved_name"
+
+
+# ---------------------------------------------------------------------------
+# Exact rounding and bit formatting: one rule for numeric and symbolic modes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("round(5/2)", 2),
+        ("round(7/2)", 4),
+        ("round(-5/2)", -2),
+        ("round(pi)", 3),
+        ("round(sqrt(2))", 1),
+        ("round(2)", 2),
+    ],
+)
+def test_round_is_half_to_even_and_exact(expression: str, expected: int) -> None:
+    """``round`` used to stay unevaluated ("round(5/2)") in the CAS.
+
+    The README documents half-to-even rounding, the same rule the numeric
+    side implements, so exact arguments now produce an exact integer.
+    """
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    result = _parse(expression)
+    assert result == expected
+    assert result.is_Integer
+
+
+def test_round_passes_through_non_finite_specials_and_rejects_symbols() -> None:
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    assert _parse("round(oo)") is sympy.oo
+    assert _parse("round(nan)") is sympy.nan
+    assert _parse("round(i)") is sympy.I
+    assert _parse("round(zoo)") is sympy.zoo
+    with pytest.raises(CalculatorError) as caught:
+        _parse("round(x)")
+    assert caught.value.code == "cas_function_error"
+    assert caught.value.details == {"function": "round"}
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("to_binary(5)", "0b101"),
+        ("to_binary(0)", "0b0"),
+        ("to_hex(255)", "0xff"),
+        ("to_octal(8)", "0o10"),
+        ("bytes_to_hex(0)", "00"),
+        ("bytes_to_hex(65)", "41"),
+        ("to_signed(128, 8)", -128),
+        ("to_signed(1, 8)", 1),
+        ("twos_complement(1, 8)", 255),
+        ("twos_complement(0, 4)", 0),
+    ],
+)
+def test_bit_formatting_helpers_match_the_numeric_session(
+    expression: str, expected: object
+) -> None:
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    assert _parse(expression) == expected
+
+
+def test_bit_formatting_helpers_keep_symbolic_arguments_unevaluated() -> None:
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    assert str(_parse("to_binary(x)")) == "to_binary(x)"
+    assert str(_parse("to_signed(x, 8)")) == "to_signed(x, 8)"
+    assert sympy.latex(_parse("to_signed(x, 8)")) == (
+        r"\operatorname{to}_{signed}{\left(x,8 \right)}"
+    )
+    # A named exact value is substituted, so this is no longer symbolic.
+    assert _parse("to_binary(x)", names={"x": 0}) == "0b0"
+
+
+@pytest.mark.parametrize(
+    ("expression", "code"),
+    [
+        ("to_binary(2.5)", "integer_expected"),
+        ("to_signed(1.5, 8)", "integer_expected"),
+        ("to_signed(1, 0)", "domain"),
+        ("bytes_to_hex(-1)", "domain"),
+        ("to_signed(1, 1025)", "overflow"),
+    ],
+)
+def test_bit_formatting_helper_input_errors(expression: str, code: str) -> None:
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    with pytest.raises(CalculatorError) as caught:
+        _parse(expression)
+    assert caught.value.code == code
+
+
+def test_bit_formatting_text_is_bounded_before_it_is_rendered() -> None:
+    from faridasadov_calculator.cas import parse_symbolic as _parse
+
+    # 20,003 binary digits: the guard rejects it as a result length instead of
+    # handing a huge literal to the renderer's size check.
+    with pytest.raises(CalculatorError) as caught:
+        _parse("to_binary(2^10000 * 2^10000)")
+    assert caught.value.code == "cas_limit"
+    assert caught.value.details == {"limit": 20000}
+
+
+def test_text_results_are_not_operands() -> None:
+    session = SymbolicSession()
+    assert session.evaluate("to_binary(5)") == "0b101"
+    with pytest.raises(CalculatorError) as caught:
+        session.evaluate("to_binary(5) + 1")
+    assert caught.value.code == "integer_expected"
+    # A stored text value is not algebra either: referencing it sees a symbol.
+    session.evaluate("b = to_binary(5)")
+    assert session.evaluate("b + 1") == sympy.Symbol("b") + 1
+
+
+def test_text_result_reports_have_no_algebraic_views() -> None:
+    """``to_binary(5)?`` reports the text, not ``5`` from sympify."""
+    session = SymbolicSession()
+    report = session.evaluate("to_binary(5)?")
+    assert report["expression"] == "0b101"
+    assert report["simplified"] == "0b101"
+    assert set(report) == {"expression", "simplified", "variables"}
+    assert report["variables"] == ()

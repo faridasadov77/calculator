@@ -1,5 +1,8 @@
 # calculator
 
+[![CI](https://github.com/faridasadov77/calculator/actions/workflows/ci.yml/badge.svg)](https://github.com/faridasadov77/calculator/actions/workflows/ci.yml)
+[![Mutation testing](https://github.com/faridasadov77/calculator/actions/workflows/mutation.yml/badge.svg)](https://github.com/faridasadov77/calculator/actions/workflows/mutation.yml)
+
 A safe expression calculator and offline toolkit with a Python API and
 Turkish or English expression CLI. Alongside stateful sessions, Decimal
 precision, trigonometry, symbolic algebra and unit conversion, it includes
@@ -654,6 +657,12 @@ evaluating Python:
   names included). Dates add/subtract day counts, durations such as
   `d"3 days"` work as offsets, and date differences give day counts.
   `parse_datetime_text` / `parse_duration_text` expose the same parser.
+  Relative phrases anchor differently by span: sub-day offsets (`in 3
+  hours`, `3 hours ago`, `now`) are measured from the current time and
+  keep the time of day, while whole-day offsets and day names (`in 3
+  days`, `3 days ago`, `tomorrow`, `next friday`, `today`) snap to
+  midnight — `3 days ago` at 14:30 is the midnight three days back, not
+  14:30.
 - `chop(x)` (and `chop(x, eps)`) snaps below-epsilon residuals to zero,
   in both numeric and CAS modes.
 - `--bases` prints integer results as `dec = 0xhex = 0bBinary`;
@@ -671,11 +680,19 @@ sessions retain number style, Decimal precision, angle unit, bit width, and
 engineering-prefix mode; symbolic sessions retain style, prefix mode, and
 symbol assumptions. Numeric and symbolic files are intentionally not
 interchangeable. The reader validates the whole document before changing a
-session, rejects unsupported value tags, and limits session files to 5 MiB
-(config files to 1 MiB). Atomic replacement means readers never see a partial
-JSON file; a failure before replacement leaves the previous file intact. If an
-existing CLI session file cannot be read or validated, the CLI warns and will
-not overwrite it. Explicit session-related CLI flags override stored session
+session and rejects unsupported value tags. The format bounds are: session
+files to 5 MiB (config files to 1 MiB), each collection (history, a
+variable's list or set) to 10,000 items, the decoded JSON tree to 100,000
+values nested at most 64 deep. History follows the same 10,000-item limit
+in memory: a session keeps only the most recent 10,000 results and drops
+older ones as new expressions succeed, so a long-lived session or a batch
+larger than the cap still saves instead of failing at exit. A save that
+exceeds any of the other limits fails loudly instead of truncating — the
+CLI reports which limit was hit (for example `at most 5242880 bytes`) and
+exits 1. Atomic replacement means readers never see a partial JSON file; a
+failure before replacement leaves the previous file intact. If an existing
+CLI session file cannot be read or validated, the CLI warns and will not
+overwrite it. Explicit session-related CLI flags override stored session
 settings.
 
 CLI defaults can be stored in a JSON config file selected with
@@ -950,6 +967,20 @@ while the rest of the inventory stays advisory; a manual run accepts a
 `gate_globs` input to target the files a branch changed. After improving
 the tests, refresh the list with `make mutation-baseline` — it refuses to
 write from a partial run — and review the diff like code.
+
+The hard gate does not yet cover every module: `cas.py` (the largest
+module, holding the SymPy allowlist, the LaTeX parser, and the `:=`
+definition parser behind the "no `eval()`" story), `tokenizer.py`, and
+`functions/` have no reviewed survivor baseline yet. They get a separate,
+non-blocking nightly job instead, scoped by `MUTATION_ADVISORY_GLOBS` and
+run with `make mutation-advisory`: survivors there are reported in the
+job summary (`scripts/mutation_gate.py --advisory`) but never fail the
+workflow, so unreviewed equivalents stay visible without hiding behind a
+stale baseline. To promote a module into the hard gate, add its glob to
+`MUTATION_GATE_GLOBS`, run a full `make mutation` covering both glob sets,
+and refresh the baseline with
+`make mutation-baseline MUTATION_GATE_GLOBS='…both glob sets…'` — then
+shrink the baseline file-by-file as the tests improve.
 
 Verdicts are interpreted strictly. `killed`, `timeout`, `caught by type
 check` and `skipped` count as passing; `survived`, `segfault`, `no tests`,

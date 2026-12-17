@@ -25,6 +25,7 @@ from .errors import CalculatorError
 from .evaluator import _PRECEDENCE, _validate_operation_limit
 from .functions import _MAX_BIT_WIDTH, FUNCTIONS, MAX_PERMUTATION_DEGREE
 from .number import MAX_DECIMAL_PRECISION, NumberStyle, coerce_style
+from .persistence import MAX_HISTORY_ENTRIES
 from .tokenizer import (
     Token,
     TokenType,
@@ -3639,7 +3640,11 @@ class SymbolicSession:
 
     @property
     def history(self) -> tuple[Any, ...]:
-        """Every successful result in order (``_1`` is the first, ``_`` the last)."""
+        """Successful results in order, capped at ``MAX_HISTORY_ENTRIES``.
+
+        ``_1`` is the oldest retained result and ``_`` the newest; results
+        older than the cap are dropped as new ones arrive.
+        """
         return tuple(self._history)
 
     def save_to(self, path: Any) -> Any:
@@ -3678,9 +3683,16 @@ class SymbolicSession:
         return scope
 
     def _record(self, result: Any) -> None:
-        """Record a successful result as ``ans`` and in the history."""
+        """Record a successful result as ``ans`` and in the history.
+
+        History is bounded to ``MAX_HISTORY_ENTRIES`` so it can never grow
+        past the session-file collection limit: the oldest entry is dropped
+        instead of making the eventual save fail.
+        """
         self._ans = result
         self._history.append(result)
+        if len(self._history) > MAX_HISTORY_ENTRIES:
+            del self._history[: len(self._history) - MAX_HISTORY_ENTRIES]
 
     def delete(self, name: str) -> Any:
         """Remove a symbolic session variable (or ``ans``), returning its value."""

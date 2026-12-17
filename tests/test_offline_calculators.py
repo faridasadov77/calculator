@@ -300,6 +300,20 @@ def test_bmr_and_tdee_reject_invalid_profile_values() -> None:
             operation()
 
 
+def test_non_positive_bmr_blames_the_combined_inputs() -> None:
+    """A non-positive Mifflin-St Jeor result implicates all three inputs.
+
+    ``age_years=130`` is inside the accepted 0..130 range, so blaming it
+    alone sent users to fix the wrong parameter; the estimate is a
+    combination of weight, height and age.
+    """
+    with pytest.raises(CalculatorError) as caught:
+        estimate_bmr(Decimal("0.1"), Decimal("0.1"), 130, "male")
+    assert caught.value.code == "calculator_input"
+    assert caught.value.details["parameter"] == "weight_kg, height_cm, age_years"
+    assert "positive BMR estimate" in caught.value.localized("en")
+
+
 def test_age_uses_calendar_components_and_february_29_anniversary() -> None:
     result = age_on(date(1990, 6, 15), date(2025, 12, 14))
     leap_day = age_on(date(2000, 2, 29), date(2021, 2, 28))

@@ -104,10 +104,13 @@ def estimate_bmr(
     except DecimalException as error:
         raise CalculatorError("overflow") from error
     if result <= 0:
+        # The estimate is a combination of all three inputs (a tiny weight
+        # or height or a large age can drive it to zero); blaming one in-
+        # range parameter would send the user to fix the wrong input.
         raise CalculatorError(
             "calculator_input",
-            parameter="age_years",
-            expected="a positive BMR estimate",
+            parameter="weight_kg, height_cm, age_years",
+            expected="a positive BMR estimate for these inputs",
         )
     return result
 

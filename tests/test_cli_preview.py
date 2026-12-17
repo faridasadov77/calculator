@@ -13,8 +13,10 @@ from faridasadov_calculator.cli import (
     _create_preview_reader,
     _create_symbolic_preview_reader,
     _is_tty,
+    _NumericPreviewSession,
     _preview_history_names,
     _preview_result,
+    _preview_solves_equation,
     _read_interactive_with_preview,
 )
 
@@ -33,6 +35,57 @@ def test_incomplete_or_invalid_prefix_has_no_preview() -> None:
     assert _preview_result("2 +", session) is None
     assert _preview_result("sqrt(", session) is None
     assert _preview_result("1 / 0", session) is None
+
+
+def test_preview_of_a_display_function_has_no_numeric_representation() -> None:
+    # A text result reaches the toolbar's "no representation" branch.
+    assert _preview_result("to_binary(5)", CalculatorSession()) is None
+
+
+@pytest.mark.parametrize(
+    ("expression", "solves"),
+    [
+        ("2 + 3", False),
+        ("= 5", False),
+        ("_1 = 3", False),
+        ("x = 5", False),
+        ("1 = 2", True),
+        ("x + 1 = 0", True),
+        ("sin(x) = x/2", True),
+        ("f(x) = 1", True),
+    ],
+)
+def test_preview_equation_detection_mirrors_the_session(
+    expression: str, solves: bool
+) -> None:
+    """Only a plain-identifier left side is an assignment; the rest solves."""
+    assert _preview_solves_equation(expression) is solves
+
+
+def test_preview_skips_equation_and_query_buffers_without_evaluating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Equation and ``?`` buffers must not reach the evaluator at all.
+
+    Both return shapes the toolbar never displays (solved text or a report
+    dict), but solving an equation costs a full CAS run per keystroke — a
+    cost regression here would otherwise pass CI silently.
+    """
+
+    def unexpected_evaluate(self: object, *_args: object, **_kwargs: object) -> object:
+        raise AssertionError("preview must not evaluate equations or queries")
+
+    monkeypatch.setattr(_NumericPreviewSession, "evaluate", unexpected_evaluate)
+    session = CalculatorSession()
+    for buffer in (
+        "x + 1 =",
+        "x + 1 = 0",
+        "sin(x) = x/2",
+        "f(x) = 1",
+        "2+3?",
+        "2 + 3 ? ",
+    ):
+        assert _preview_result(buffer, session) is None
 
 
 def test_preview_uses_session_state_without_committing_changes() -> None:

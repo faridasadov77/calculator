@@ -62,6 +62,8 @@ def test_gate_accepts_baseline_survivors_and_reports_stale_entries() -> None:
     baseline = {
         "faridasadov_calculator.evaluator.foo__mutmut_1",
         "faridasadov_calculator.evaluator.gone__mutmut_9",
+        # Belongs to a different gate's globs: not this run's staleness.
+        "faridasadov_calculator.cas.other__mutmut_7",
     }
     failures, matched, stale = gate(lines, [_GLOB], baseline)
     assert matched and not failures
@@ -154,6 +156,35 @@ def test_main_fails_when_the_globs_match_nothing(
         io.StringIO("    faridasadov_calculator.cas.x__mutmut_1: killed\n"),
     )
     assert main(["--globs", _GLOB]) == 1
+    assert "no mutants matched" in capsys.readouterr().err
+
+
+def test_main_advisory_reports_survivors_without_failing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--advisory`` is the visibility mode for ungated modules.
+
+    Survivors are listed for the nightly summary but exit zero; the
+    no-match guard still fails so a typo'd glob cannot pass quietly.
+    """
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO("    faridasadov_calculator.cas.foo__mutmut_1: survived\n"),
+    )
+    advisory_glob = "faridasadov_calculator.cas.*"
+    assert main(["--globs", advisory_glob, "--advisory"]) == 0
+    stderr = capsys.readouterr().err
+    assert "faridasadov_calculator.cas.foo__mutmut_1: survived" in stderr
+    assert "1 of 1 advisory mutants" in stderr
+    assert "advisory mode" in stderr
+
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO("    faridasadov_calculator.cas.x__mutmut_1: killed\n"),
+    )
+    assert main(["--globs", _GLOB, "--advisory"]) == 1
     assert "no mutants matched" in capsys.readouterr().err
 
 

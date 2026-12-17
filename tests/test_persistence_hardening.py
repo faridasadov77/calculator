@@ -1,6 +1,8 @@
 """Bounds, schema, and failure-atomicity tests for JSON persistence."""
 
 import importlib
+import io
+import json
 import os
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -16,6 +18,7 @@ from faridasadov_calculator import (
     SymbolicSession,
     load_config,
     persistence,
+    run,
     save_config,
 )
 from faridasadov_calculator.persistence import (
@@ -428,6 +431,93 @@ def test_a_float_past_the_supported_precision_fails_the_save() -> None:
     # file, so the save reports it instead.
     with pytest.raises(CalculatorError):
         persistence.encode_symbolic_value(sympy.Float("1", 5000))
+
+
+def test_history_is_capped_so_a_full_session_still_saves(tmp_path: Path) -> None:
+    """A history at the collection cap must save and reload, not fail.
+
+    History used to grow without bound, so a session with more than
+    ``MAX_SESSION_COLLECTION_ITEMS`` results failed ``save_session`` at exit
+    and the CLI lost the whole file. The session now drops its oldest
+    entries at the cap instead.
+    """
+    numeric = CalculatorSession()
+    numeric._history = [1.0] * persistence.MAX_HISTORY_ENTRIES
+    numeric_path = persistence.save_session(numeric, tmp_path / "numeric.json")
+    restored = CalculatorSession()
+    persistence.load_session(restored, numeric_path)
+    assert len(restored.history) == persistence.MAX_HISTORY_ENTRIES
+
+    symbolic = SymbolicSession()
+    symbolic._history = [sympy.Integer(3)] * persistence.MAX_HISTORY_ENTRIES
+    symbolic_path = persistence.save_session(symbolic, tmp_path / "symbolic.json")
+    restored_symbolic = SymbolicSession()
+    persistence.load_session(restored_symbolic, symbolic_path)
+    assert len(restored_symbolic.history) == persistence.MAX_HISTORY_ENTRIES
+
+
+def test_history_drops_only_the_oldest_entry_past_the_cap() -> None:
+    """Exactly at the cap nothing is dropped; one past it the oldest goes."""
+    numeric = CalculatorSession()
+    numeric._history = [
+        float(index) for index in range(persistence.MAX_HISTORY_ENTRIES - 1)
+    ]
+    numeric._commit(1.0)
+    assert len(numeric.history) == persistence.MAX_HISTORY_ENTRIES
+    assert numeric.history[0] == 0.0
+    numeric._commit(2.0)
+    assert len(numeric.history) == persistence.MAX_HISTORY_ENTRIES
+    assert numeric.history[0] == 1.0
+    assert numeric.history[-1] == 2.0
+
+    symbolic = SymbolicSession()
+    symbolic._history = list(range(persistence.MAX_HISTORY_ENTRIES - 1))
+    symbolic._record(sympy.Integer(-1))
+    assert len(symbolic.history) == persistence.MAX_HISTORY_ENTRIES
+    assert symbolic.history[0] == 0
+    symbolic._record(sympy.Integer(-2))
+    assert len(symbolic.history) == persistence.MAX_HISTORY_ENTRIES
+    assert symbolic.history[0] == 1
+    assert symbolic.history[-1] == sympy.Integer(-2)
+
+
+def test_a_failed_save_names_the_limit_it_hit(tmp_path: Path) -> None:
+    """The save diagnostic must state the real limit, not a generic line."""
+    session = CalculatorSession()
+    # A display string is a legitimate history value; this one blows the
+    # 5 MiB file cap on its own.
+    session._history = ["x" * persistence.MAX_SESSION_FILE_SIZE]
+    target = tmp_path / "too-big.json"
+    with pytest.raises(CalculatorError) as caught:
+        persistence.save_session(session, target)
+    english = caught.value.localized("en")
+    assert "'session file' is not valid for this calculation" in english
+    assert f"at most {persistence.MAX_SESSION_FILE_SIZE} bytes" in english
+    assert f"at most {persistence.MAX_SESSION_FILE_SIZE} bytes" in str(caught.value)
+    assert not target.exists()
+
+
+def test_cli_batch_over_the_history_cap_still_saves_on_exit(tmp_path: Path) -> None:
+    """End-to-end: a batch longer than the cap exits 0 with a session file.
+
+    This is the original failure — 10,005 successful lines grew history past
+    the 10,000-item collection limit, so the save at exit failed with
+    ``could not save session file`` and exit code 1, writing no file at all.
+    """
+    source = tmp_path / "expressions.txt"
+    source.write_text("\n".join("2" for _ in range(10_005)) + "\n", encoding="utf-8")
+    session_file = tmp_path / "session.json"
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = run(
+        ["--language", "en", "--session-file", str(session_file), str(source)],
+        stdin=io.StringIO(),
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0, stderr.getvalue()
+    assert stderr.getvalue() == ""
+    data = json.loads(session_file.read_text(encoding="utf-8"))
+    assert len(data["history"]) == persistence.MAX_HISTORY_ENTRIES
 
 
 def test_a_cas_session_file_round_trips_text_and_bit_formatting_values(

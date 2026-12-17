@@ -77,6 +77,7 @@ python -m pip install mutmut
 make mutation PYTHON=.venv/bin/python        # full run, slow; results cached in mutants/
 make mutation-results PYTHON=.venv/bin/python
 make mutation-gate PYTHON=.venv/bin/python   # fail if a critical-path mutant survived
+make mutation-advisory PYTHON=.venv/bin/python  # run+report cas/tokenizer/functions, never fails
 ```
 
 It is opt-in for pull requests but runs nightly in the `Mutation testing`
@@ -89,6 +90,14 @@ After a full run, refresh that baseline with `make mutation-baseline` and
 review the diff like code — new lines acknowledge survivors, removed lines
 tighten the ratchet.
 
+A second, non-blocking job covers `MUTATION_ADVISORY_GLOBS` (`cas.*`,
+`tokenizer.*`, `functions.*` — the security-relevant modules that have no
+reviewed survivor baseline yet) with `make mutation-advisory`: it runs
+mutmut scoped to those globs and prints survivors via
+`scripts/mutation_gate.py --advisory` without failing. Promote a module
+into the hard gate by adding it to `MUTATION_GATE_GLOBS` and refreshing the
+baseline across both glob sets.
+
 Read surviving mutants with `mutmut show <mutant-name>`: some are equivalent
 mutants that no test can kill, but a survivor in user-visible behaviour (a
 wrong result, a lost error detail, a boundary that moves) is a missing test.
@@ -100,8 +109,9 @@ assertion. New or changed tests are automatically re-checked on the next run.
 Two workflows run outside the pull-request path because they are slow or
 external: `Dependency audit` (weekly) runs `pip-audit` against the runtime
 dependencies declared in `pyproject.toml`, and `Mutation testing` (nightly)
-reports surviving mutants. Both can be started manually from the Actions tab,
-and both fail loudly rather than silently passing. Dependabot
-(`.github/dependabot.yml`) opens weekly pull requests for the pinned GitHub
-Actions and the `sympy`/`prompt-toolkit` floors so a dependency bump gets the
-full CI matrix before it reaches a release.
+reports surviving mutants — its hard-gate job fails loudly rather than
+silently passing, while the advisory job (cas/tokenizer/functions) reports
+survivors without blocking. Both can be started manually from the Actions
+tab. Dependabot (`.github/dependabot.yml`) opens weekly pull requests for
+the pinned GitHub Actions and the `sympy`/`prompt-toolkit` floors so a
+dependency bump gets the full CI matrix before it reaches a release.

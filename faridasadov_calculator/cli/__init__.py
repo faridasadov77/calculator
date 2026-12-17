@@ -42,7 +42,7 @@ from ..number import (
 from ..persistence import load_config as _load_config_file
 from ..persistence import load_session as _load_session_file
 from ..persistence import save_session as _save_session_file
-from ..tokenizer import _normalize_word
+from ..tokenizer import _identifier_end, _normalize_word
 from ..units import convert_units
 from ._shared import _caret_lines as _caret_lines
 from ._shared import _check_expression_encoding as _check_expression_encoding
@@ -779,6 +779,26 @@ class _SymbolicPreviewSession(SymbolicSession):
         return names
 
 
+def _preview_solves_equation(expression: str) -> bool:
+    """True when evaluating ``expression`` would run the automatic solver.
+
+    Mirrors the assignment-vs-equation split in
+    ``CalculatorSession._evaluate_inner``: only a plain identifier left of a
+    single ``=`` is an assignment. Every other ``=`` is solved through the
+    CAS, whose text result the toolbar never displays — previewing it would
+    cost a full solve on every keystroke for a result the user never sees.
+    Leading ``=`` and read-only ``_name`` targets are excluded because the
+    session rejects them before reaching the solver.
+    """
+    equals = expression.find("=")
+    if equals < 0:
+        return False
+    target = expression[:equals].strip()
+    if not target or target.startswith("_"):
+        return False
+    return not (target[0].isalpha() and _identifier_end(target, 1) == len(target))
+
+
 def _preview_result(
     expression: str,
     session: CalculatorSession,
@@ -786,8 +806,15 @@ def _preview_result(
     raw: bool = False,
     max_operations: int | None = None,
 ) -> float | Decimal | None:
-    """Return a live result without committing input to the real session."""
+    """Return a live result without committing input to the real session.
+
+    ``?`` queries and equation buffers are skipped before any evaluation:
+    both return shapes the toolbar never displays (a report dict or solved
+    text), so evaluating them would only add per-keystroke latency.
+    """
     if not expression.strip() or len(expression) > MAX_EXPRESSION_LENGTH:
+        return None
+    if expression.rstrip().endswith("?") or _preview_solves_equation(expression):
         return None
 
     preview_session = _NumericPreviewSession(session, expression)
@@ -898,36 +925,31 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     valid expression (negated Euler's constant), so ``["-e", "-e"]`` attaches
     the second ``-e`` as the expression value rather than treating it as a
     missing-argument error.
+
+    The non-expression option set is derived from the parser's own option
+    strings (every option except ``-e``) instead of a hand-maintained copy,
+    so a newly added option can never be silently consumed as the ``-e``
+    value. The pairwise value options are the ones that take a value; their
+    value token is skipped over so it is never re-interpreted (for example
+    as a second ``-e`` flag) on the next loop iteration.
     """
     normalized: list[str] = []
     non_expr_options = {
-        "-h",
-        "--help",
-        "--version",
-        "--raw",
-        "--json",
-        "--expression",
+        option
+        for option in _build_parser("tr")._option_string_actions
+        if option != "-e"
+    } | {"--"}
+    value_options = {
         "--number-style",
         "--language",
         "--precision",
         "--max-operations",
         "--angle-unit",
-        "--cas",
-        "--complex",
-        "--simplify",
-        "--differentiate",
-        "--solve",
-        "--integrate",
-        "--factor",
-        "--expand",
-        "--analyze",
-        "--limit",
-        "--series",
+        "--config",
+        "--session-file",
+        "--bit-width",
         "--wrt",
         "--order",
-        "--latex",
-        "--convert",
-        "--",
     }
     i = 0
     while i < len(argv):
@@ -935,13 +957,7 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
         if arg == "--":
             normalized.extend(argv[i:])
             break
-        if arg in {
-            "--number-style",
-            "--language",
-            "--precision",
-            "--max-operations",
-            "--angle-unit",
-        } and i + 1 < len(argv):
+        if arg in value_options and i + 1 < len(argv):
             normalized.extend(argv[i : i + 2])
             i += 2
         elif (

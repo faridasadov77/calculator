@@ -17,6 +17,7 @@ from faridasadov_calculator import (
     eval_rpn,
     evaluate_display,
     evaluate_expression,
+    evaluate_for_display,
     parse_symbolic,
     run,
     symbolic_operation,
@@ -238,6 +239,55 @@ def test_display_validation_and_rendering_share_one_work_budget() -> None:
         evaluate_display("sin(pi)", result=raw, max_operations=1)
     assert caught.value.code == "resource_limit"
     assert caught.value.details == {"limit": 1}
+
+
+@pytest.mark.parametrize(
+    ("expression", "accepted", "expected"),
+    [
+        # No trig call: one pass, so the raw result is one operation.
+        ("1+1", 1, 2.0),
+        # A trig call is validated raw and then re-evaluated with snapped
+        # roots, so the cheapest accepted limit is twice its operation count.
+        ("sin(pi)", 2, 0.0),
+        ("cos(pi/2)", 4, 0.0),
+        ("sin(pi)+2", 4, 2),
+        ("0**sin(pi)", 4, 1.0),
+    ],
+)
+def test_display_passes_share_one_budget(
+    expression: str, accepted: int, expected: object
+) -> None:
+    """Pin the work cost of the exact-root display convention.
+
+    The display path deliberately does not silently degrade: below its cost
+    the run never returns a different value — it reports the raw error when
+    there is one (see the next test) and ``resource_limit`` otherwise.
+    """
+    assert evaluate_for_display(expression, max_operations=accepted) == expected
+    with pytest.raises(CalculatorError) as caught:
+        evaluate_for_display(expression, max_operations=accepted - 1)
+    assert caught.value.code in {"resource_limit", "sqrt_domain", "complex_power"}
+
+
+@pytest.mark.parametrize(
+    ("expression", "code", "failed"),
+    [
+        # ``sqrt(-sin(pi))`` and ``(-1)**sin(pi)`` fail on the raw value for
+        # three operations but display fine once the display pass also fits;
+        # between those points the raw error is reported, not the budget.
+        ("sqrt(-sin(pi))", "sqrt_domain", (3, 4, 5)),
+        ("(-1)**sin(pi)", "complex_power", (3, 4, 5)),
+    ],
+)
+def test_display_keeps_the_raw_error_until_the_display_pass_fits(
+    expression: str, code: str, failed: tuple[int, ...]
+) -> None:
+    for limit in failed:
+        with pytest.raises(CalculatorError) as caught:
+            evaluate_for_display(expression, max_operations=limit)
+        assert caught.value.code == code
+        # The display failure is not chained onto the reported raw error.
+        assert caught.value.__cause__ is None
 
 
 def test_huge_decimal_exponent_is_rejected_before_power_work() -> None:

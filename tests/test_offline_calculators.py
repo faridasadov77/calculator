@@ -595,3 +595,31 @@ def test_shared_calculator_helpers_reject_invalid_inputs_and_overflow() -> None:
         decimal_input("bad", "weight")  # type: ignore[arg-type]
     assert "weight" in localized.value.localized("en")
     assert "weight" in localized.value.localized("tr")
+
+
+def test_every_decimal_overflow_is_reported_as_a_calculator_error() -> None:
+    """No standalone calculator may leak ``decimal`` exceptions.
+
+    ``estimate_calorie_needs`` rounded its TDEE outside the guarded block, so a
+    weight past the whole-kcal range raised a raw ``InvalidOperation``, and
+    ``calculate_discount`` had no guard at all. Both are structured
+    ``overflow`` errors now, chained to the decimal failure like the rest.
+    """
+    operations: list[Callable[[], object]] = [
+        lambda: estimate_calorie_needs(Decimal("9e48"), 175, 30, "male", "active"),
+        lambda: estimate_calorie_needs(Decimal("1e49"), 175, 30, "female", "sedentary"),
+        lambda: calculate_discount(Decimal("1e999999999"), 5),
+        lambda: calculate_discount(Decimal("1e48"), 100),
+        lambda: estimate_bmr(Decimal("1e60"), 175, 30, "male"),
+        lambda: body_mass_index(Decimal("1e49"), 1),
+    ]
+    for operation in operations:
+        with pytest.raises(CalculatorError) as caught:
+            operation()
+        assert caught.value.code == "overflow"
+        assert isinstance(caught.value.__cause__, ArithmeticError)
+
+
+def test_calorie_needs_still_accepts_values_inside_the_context_range() -> None:
+    # The guard must not narrow the accepted range: 5e48 still rounds fine.
+    assert estimate_calorie_needs(Decimal("5e48"), 175, 30, "male", "active")

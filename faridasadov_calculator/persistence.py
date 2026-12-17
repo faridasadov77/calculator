@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .errors import CalculatorError
-from .functions import MAX_PERMUTATION_DEGREE, AngleUnit
+from .functions import DISPLAY_FUNCTIONS, MAX_PERMUTATION_DEGREE, AngleUnit
 from .number import NumberStyle, coerce_style, validate_precision
 
 SESSION_FORMAT = 1
@@ -320,7 +320,7 @@ def encode_symbolic_value(value: Any) -> Any:
     if isinstance(value, sympy.Rational):
         return {"rational": [str(value.p), str(value.q)]}
     if isinstance(value, sympy.Float):
-        return {"float": [str(value), int(getattr(value, "_prec", 53))]}
+        return _encode_symbolic_float(value)
     if isinstance(value, sympy.Symbol):
         assumptions = {
             key: atom for key, atom in value.assumptions0.items() if atom is not None
@@ -401,7 +401,9 @@ def encode_symbolic_value(value: Any) -> Any:
             "op": type_name,
             "args": [encode_symbolic_value(arg) for arg in value.args],
         }
-    if isinstance(value, sympy.Function) and type_name in _SYMBOLIC_FUNCTIONS:
+    if isinstance(value, sympy.Function) and (
+        type_name in _SYMBOLIC_FUNCTIONS or type_name in DISPLAY_FUNCTIONS
+    ):
         return {
             "func": type_name,
             "args": [encode_symbolic_value(arg) for arg in value.args],
@@ -409,6 +411,54 @@ def encode_symbolic_value(value: Any) -> Any:
     if isinstance(value, sympy.Basic) and value.is_number:
         return {"atom": _ATOM_TEXT.get(type_name, str(value))}
     raise _unsupported()
+
+
+def _encode_symbolic_float(value: Any) -> dict[str, Any]:
+    """Encode a ``Float`` so that reloading rebuilds the identical number.
+
+    ``str(value)`` carries only the decimal preview, so reloading it at the
+    stored precision can change the low bits: ``Float(1/3, 30)`` and
+    ``Float("1.2345...", 100)`` both came back as different floats, and the
+    legacy decoder read the stored bit count as a *digit* count. The exact
+    ``_mpf_`` quadruple (sign, mantissa, exponent, bit count) plus the bit
+    precision round-trips bit for bit, including zero.
+    """
+    mpf = getattr(value, "_mpf_", None)
+    precision = getattr(value, "_prec", None)
+    if (
+        isinstance(mpf, tuple)
+        and len(mpf) == 4
+        and all(type(part) is int for part in mpf)
+        and type(precision) is int
+        and 2 <= precision <= _MAX_SYMBOLIC_FLOAT_PRECISION
+    ):
+        return {"float": [precision, *mpf]}
+    # A float this codec cannot describe (or one past the supported bit
+    # precision) fails the save instead of writing an unloadable file.
+    raise _unsupported()
+
+
+def _decode_symbolic_float_bits(payload: list[Any]) -> Any:
+    """Rebuild a ``Float`` from a stored precision and ``_mpf_`` quadruple."""
+    precision, sign, mantissa, exponent, bits = payload
+    if (
+        not 2 <= precision <= _MAX_SYMBOLIC_FLOAT_PRECISION
+        or sign not in (0, 1)
+        or mantissa < 0
+        or bits < 0
+        or bits > precision
+        or (mantissa == 0) != (bits == 0)
+        or (sign == 1 and mantissa == 0)
+    ):
+        raise _unsupported()
+    sympy = _sympy()
+    if mantissa == 0:
+        # ``Float((0, 0, 0, 0))`` collapses to ``S.Zero``; a stored float zero
+        # keeps its type and precision through the numeric constructor.
+        return sympy.Float(0, precision=precision)
+    # The fields are the raw MPF quadruple, so this rebuilds the exact value:
+    # SymPy keeps an accepted tuple unchanged and rejects malformed ones.
+    return sympy.Float((sign, mantissa, exponent, bits), precision=precision)
 
 
 def decode_symbolic_value(data: Any) -> Any:
@@ -458,7 +508,13 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
                 raise _unsupported()
             return constructor(*args)
         name = data["func"]
-        if not isinstance(name, str) or name not in _SYMBOLIC_FUNCTIONS:
+        if not isinstance(name, str):
+            raise _unsupported()
+        if name in DISPLAY_FUNCTIONS:
+            # Bit-formatting helpers are unevaluated SymPy nodes with no
+            # attribute of their own; only the allow-listed names exist.
+            return sympy.Function(name)(*args)
+        if name not in _SYMBOLIC_FUNCTIONS:
             raise _unsupported()
         return getattr(sympy, name)(*args)
     if len(data) != 1:
@@ -531,16 +587,21 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
             raise _unsupported()
         return _sympy().Rational(numerator, denominator)
     if tag == "float":
+        if not isinstance(payload, list):
+            raise _unsupported()
+        if len(payload) == 5 and all(type(part) is int for part in payload):
+            return _decode_symbolic_float_bits(payload)
         if (
-            not isinstance(payload, list)
-            or len(payload) != 2
+            len(payload) != 2
             or not isinstance(payload[0], str)
             or isinstance(payload[1], bool)
             or not isinstance(payload[1], int)
             or not 2 <= payload[1] <= _MAX_SYMBOLIC_FLOAT_PRECISION
         ):
             raise _unsupported()
-        value = _sympy().Float(payload[0], payload[1])
+        # ``precision`` is a *bit* count here, matching what the encoder
+        # stored; the positional argument would be read as decimal digits.
+        value = _sympy().Float(payload[0], precision=payload[1])
         if value.is_finite is not True:
             raise _unsupported()
         return value

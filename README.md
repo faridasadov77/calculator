@@ -630,6 +630,13 @@ evaluating Python:
 - `^^` is bitwise xor; `π` aliases `pi` and `ⅈ` aliases `i`; `deg` is
   `pi/180`; curly quotes are ignored. `choose`, `ctz` (trailing zero bits)
   and `bin2int` work in numeric and CAS modes.
+- `to_binary`, `to_hex`, `to_octal`, `bytes_to_hex`, `to_signed` and
+  `twos_complement` accept exact integers in CAS mode with the same bounds,
+  text and errors as the numeric side (`to_binary(5)` is `0b101`,
+  `to_signed(128, 8)` is `-128`). A symbolic argument stays unevaluated
+  (`to_signed(x, 8)`), prints the same way, and round-trips through a session
+  file; the result is text, so using it as an operand reports
+  `integer_expected` instead of performing arithmetic on it.
 - Tuple limits work in calculus calls: `Sum(1/k^2, (k, 1, 4))`,
   `Integral(x^2, (x, 0, 1))`, `Derivative(x^2, (x, 2))`, plus the flat
   `Sum(f, k, 1, 4)` form for the capitalized names. `factorint(n)` and
@@ -943,6 +950,15 @@ while the rest of the inventory stays advisory; a manual run accepts a
 `gate_globs` input to target the files a branch changed. After improving
 the tests, refresh the list with `make mutation-baseline` — it refuses to
 write from a partial run — and review the diff like code.
+
+Verdicts are interpreted strictly. `killed`, `timeout`, `caught by type
+check` and `skipped` count as passing; `survived`, `segfault`, `no tests`,
+`suspicious` and `check was interrupted by user` are accepted only when the
+mutant is listed in the baseline, so an interrupted run cannot quietly bless
+a survivor. `not checked` is never accepted, even when it is in the baseline:
+those mutants report as failures. An empty glob match exits 1 instead of
+passing vacuously, and baseline entries whose mutants no longer exist are
+reported as stale without failing the gate.
 
 The gate is deliberately set at the level the suite reached: **77.2% killed
 (4,563 of 5,914)** with 1,309 survivors, 35 timeouts and 7 segfaults at the

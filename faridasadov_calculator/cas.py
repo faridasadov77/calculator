@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 from .errors import CalculatorError
 from .evaluator import _PRECEDENCE, _validate_operation_limit
-from .functions import FUNCTIONS, MAX_PERMUTATION_DEGREE
+from .functions import _MAX_BIT_WIDTH, FUNCTIONS, MAX_PERMUTATION_DEGREE
 from .number import MAX_DECIMAL_PRECISION, NumberStyle, coerce_style
 from .tokenizer import (
     Token,
@@ -162,8 +162,8 @@ _FUNCTION_ARITIES: dict[str, tuple[int, int | None]] = {
     "xor": (2, 2),
     "to_signed": (2, 2),
     "twos_complement": (2, 2),
-    "mean": (1, None),
-    "median": (1, None),
+    "mean": (2, None),
+    "median": (2, None),
     "stdev": (2, None),
     "variance": (2, None),
     "min": (1, None),
@@ -1713,7 +1713,7 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
             "product": sympy.Mul,
             "rational": sympy.Rational,
             "real_root": sympy.real_root,
-            "round": lambda value: sympy.Function("round")(value),
+            "round": lambda value: _cas_round(sympy, value),
             "trunc": lambda value: sympy.sign(value) * sympy.floor(sympy.Abs(value)),
             "series": sympy.series,
             "stdev": lambda *values: _sample_stdev(sympy, values),
@@ -1751,14 +1751,18 @@ def _function_registry(sympy: Any) -> dict[str, Callable[..., Any]]:
             "bin2int": lambda value: _cas_bin2int(sympy, value),
             "trailing_zeros": lambda value: sympy.Function("trailing_zeros")(value),
             "xor": lambda a, b: _cas_xor(sympy, a, b),
-            "to_signed": lambda value, width: sympy.Function("to_signed")(value, width),
-            "twos_complement": lambda value, width: sympy.Function("twos_complement")(
-                value, width
+            "to_signed": lambda value, width: _cas_bit_format(
+                sympy, "to_signed", (value, width)
             ),
-            "to_binary": lambda value: sympy.Function("to_binary")(value),
-            "to_hex": lambda value: sympy.Function("to_hex")(value),
-            "to_octal": lambda value: sympy.Function("to_octal")(value),
-            "bytes_to_hex": lambda value: sympy.Function("bytes_to_hex")(value),
+            "twos_complement": lambda value, width: _cas_bit_format(
+                sympy, "twos_complement", (value, width)
+            ),
+            "to_binary": lambda value: _cas_bit_format(sympy, "to_binary", (value,)),
+            "to_hex": lambda value: _cas_bit_format(sympy, "to_hex", (value,)),
+            "to_octal": lambda value: _cas_bit_format(sympy, "to_octal", (value,)),
+            "bytes_to_hex": lambda value: _cas_bit_format(
+                sympy, "bytes_to_hex", (value,)
+            ),
             "ne": sympy.Ne,
             "lt": sympy.Lt,
             "le": sympy.Le,
@@ -1926,6 +1930,85 @@ def _cas_bin2int(sympy: Any, value: Any) -> Any:
             raise CalculatorError("domain")
         return sympy.Integer(int(digits, 2) if digits else 0)
     return sympy.Function("bin2int")(value)
+
+
+def _bound_value(sympy: Any, value: Any, name: str) -> Any:
+    """Resolve a session value for the RPN stack.
+
+    Text results (``b = to_binary(5)``) are not algebra, so a later reference
+    treats the name as a symbol — the same choice the numeric session's solver
+    makes — instead of failing on a value the session itself stored.
+    """
+    if isinstance(value, str):
+        return sympy.Symbol(name)
+    return _exact_number(sympy, value, name)
+
+
+def _cas_bit_modulus(width: int) -> int:
+    """Return ``2 ** width`` for the widths the numeric helpers accept."""
+    if width < 1:
+        raise CalculatorError("domain")
+    if width > _MAX_BIT_WIDTH:
+        raise CalculatorError("overflow")
+    return 1 << width
+
+
+def _cas_bit_text(name: str, value: int) -> str:
+    """Render one exact integer exactly like the numeric display helpers."""
+    if name == "to_binary":
+        text = bin(value)
+    elif name == "to_hex":
+        text = hex(value)
+    elif name == "to_octal":
+        text = oct(value)
+    else:
+        if value < 0:
+            raise CalculatorError("domain")
+        byte_count = max(1, (value.bit_length() + 7) // 8)
+        text = value.to_bytes(byte_count, byteorder="big").hex()
+    if len(text) > MAX_CAS_RESULT_LENGTH:
+        raise CalculatorError("cas_limit", limit=MAX_CAS_RESULT_LENGTH)
+    return text
+
+
+def _cas_bit_format(sympy: Any, name: str, values: Sequence[Any]) -> Any:
+    """Exact-integer bit formatting for the symbolic session.
+
+    Exact integers give the same text (``to_binary``, ``to_hex``, ``to_octal``,
+    ``bytes_to_hex``) or width-limited integer (``to_signed``,
+    ``twos_complement``) the numeric session shows. A non-integer number is an
+    input error, exactly as on the numeric side, while a symbolic argument
+    keeps the unevaluated node so it can be printed and saved.
+    """
+    for value in values:
+        if getattr(value, "is_Integer", False):
+            continue
+        if getattr(value, "is_number", False):
+            raise CalculatorError("integer_expected")
+        return sympy.Function(name)(*values)
+    numbers = [int(value) for value in values]
+    if name == "to_signed":
+        modulus = _cas_bit_modulus(numbers[1])
+        number = numbers[0] & (modulus - 1)
+        if number >= modulus // 2:
+            number -= modulus
+        return sympy.Integer(number)
+    if name == "twos_complement":
+        modulus = _cas_bit_modulus(numbers[1])
+        return sympy.Integer((-numbers[0]) & (modulus - 1))
+    return _cas_bit_text(name, numbers[0])
+
+
+def _cas_round(sympy: Any, value: Any) -> Any:
+    """Round to the nearest whole number with ties to even.
+
+    SymPy's own ``round`` already implements the half-to-even rule the README
+    documents (``round(2.5)`` is 2, ``round(3.5)`` is 4) and maps infinities
+    and ``nan`` through; only symbolic arguments cannot be rounded.
+    """
+    if getattr(value, "is_number", False) is not True:
+        raise CalculatorError("cas_function_error", function="round")
+    return round(value)
 
 
 def _median(sympy: Any, values: Sequence[Any]) -> Any:
@@ -2170,6 +2253,10 @@ def _binary(sympy: Any, operator: str, left: Any, right: Any) -> Any:
     matrices must report ``cas_operation_error`` instead of leaking a Python
     ``TypeError``/``ShapeError`` traceback.
     """
+    if isinstance(left, str) or isinstance(right, str):
+        # Display helpers return text; like the numeric evaluator, such a
+        # value may be a final result but never an operand.
+        raise CalculatorError("integer_expected")
     left, right = _guarded_operand(sympy, left), _guarded_operand(sympy, right)
     try:
         if operator == "%":
@@ -2300,7 +2387,7 @@ def _evaluate_rpn(
         if token in constants:
             stack.append(constants[token])
         elif token in values:
-            stack.append(_exact_number(sympy, values[token], token))
+            stack.append(_bound_value(sympy, values[token], token))
         elif token == "deg":
             # Named degree factor (pi/180); a bound session value named deg
             # was resolved through ``values`` above.
@@ -2744,6 +2831,10 @@ def _auto_simplify(sympy: Any, expression: Any, *, expand_products: bool = True)
     if isinstance(expression, (_datetime, _date, _timedelta)):
         # Dates/durations are already canonical Python values.
         return expression
+    if isinstance(expression, str):
+        # Display helpers (``to_binary``, ``bytes_to_hex``, ...) return text;
+        # sympify would read "0b101" as the number 5 and lose the rendering.
+        return expression
     set_type = getattr(sympy, "Set", None)
     if set_type is not None and isinstance(expression, set_type):
         # Solution sets are already complete descriptions; rewriting their
@@ -3068,6 +3159,11 @@ def _analyse(sympy: Any, expression: Any) -> dict[str, Any]:
         "expression": expression,
         "simplified": _auto_simplify(sympy, expression),
     }
+    if isinstance(expression, str):
+        # A display helper's text has no algebraic views: expand/factor/N
+        # would sympify "0b101" into the number 5.
+        analysis["variables"] = ()
+        return analysis
     # Container results (solution lists, eigenvalue tuples) and values the
     # transforms cannot handle simply get no algebraic view of their own; the
     # ``simplified`` entry above always describes them.

@@ -363,3 +363,91 @@ def test_cli_session_settings_restore_configured_values_and_unknown_config_data(
     assert loaded.extra == {"future_option": {"enabled": True}}
     save_config(loaded, tmp_path / "round-trip-config.json")
     assert load_config(tmp_path / "round-trip-config.json") == loaded
+
+
+def test_symbolic_floats_round_trip_bit_for_bit() -> None:
+    """A stored ``Float`` must reload as the identical number.
+
+    The encoder used to write ``str(value)`` next to the bit precision, which
+    dropped the low bits (``Float(1/3, 30)`` came back as a different float)
+    and the decoder read the bit count as a *digit* count (``Float("0.0", 336)``
+    came back at 1119 bits). The exact ``_mpf_`` quadruple is stored instead.
+    """
+    values = [
+        sympy.Float("1.25", 100),
+        sympy.Float(1 / 3, 30),
+        sympy.Float("1.23456789012345678901234567890123456789", 100),
+        sympy.Float("1e-300", 50),
+        sympy.Float("0", 100),
+        sympy.Float(-2.5, 20),
+        sympy.Float("-1e300", 7),
+    ]
+    for value in values:
+        encoded = persistence.encode_symbolic_value(value)
+        assert len(encoded["float"]) == 5
+        decoded = persistence.decode_symbolic_value(encoded)
+        assert decoded == value
+        assert getattr(decoded, "_mpf_", None) == getattr(value, "_mpf_", None)
+        assert decoded._prec == value._prec
+
+
+def test_legacy_float_pairs_decode_with_the_stored_bit_precision() -> None:
+    # Files written before the exact encoding stored a *bit* count, so the
+    # decoder must pass it as ``precision=`` (a digit count positionally).
+    decoded = persistence.decode_symbolic_value({"float": ["1.25", 30]})
+    assert decoded == sympy.Float("1.25", precision=30)
+    assert decoded._prec == 30
+    # The same text at 30 *digits* would be a different float.
+    assert decoded != sympy.Float("1.25", 30)
+
+
+def test_symbolic_float_bits_payload_is_validated() -> None:
+    for payload in (
+        {"float": [53]},
+        {"float": [53, 0, 5, -2]},
+        {"float": [53, 0, 5, -2, 3, 1]},
+        {"float": [1, 0, 1, 0, 1]},
+        {"float": [True, 0, 1, 0, 1]},
+        {"float": [53, 2, 5, -2, 3]},
+        {"float": [53, -1, 5, -2, 3]},
+        {"float": [53, 0, -5, -2, 3]},
+        {"float": [53, 0, 5, -2, -3]},
+        {"float": [53, 0, 5, -2, 60]},
+        {"float": [53, 0, 0, 0, 3]},
+        {"float": [53, 1, 0, 0, 0]},
+        {"float": [_MAX_SYMBOLIC_FLOAT_PRECISION + 1, 0, 5, -2, 3]},
+        {"float": "1.25"},
+        {"func": 1, "args": []},
+    ):
+        with pytest.raises(CalculatorError):
+            persistence.decode_symbolic_value(payload)
+
+
+def test_a_float_past_the_supported_precision_fails_the_save() -> None:
+    # Writing a value the decoder rejects would leave an unloadable session
+    # file, so the save reports it instead.
+    with pytest.raises(CalculatorError):
+        persistence.encode_symbolic_value(sympy.Float("1", 5000))
+
+
+def test_a_cas_session_file_round_trips_text_and_bit_formatting_values(
+    tmp_path: Path,
+) -> None:
+    """Values the CAS itself stored must load again.
+
+    A display helper's text is a legitimate session value, and an unevaluated
+    ``to_signed(x, 8)`` node is one now too; before, a symbolic session could
+    write both and then reject its own file.
+    """
+    session = SymbolicSession()
+    session.evaluate("bits = to_signed(x, 8)")
+    session.evaluate("b = to_binary(5)")
+    path = tmp_path / "cas.json"
+    persistence.save_session(session, path)
+    restored = SymbolicSession()
+    persistence.load_session(restored, path)
+    assert restored.variables["b"] == "0b101"
+    assert str(restored.variables["bits"]) == "to_signed(x, 8)"
+    # Text is not algebra: a later reference sees a symbol, like the numeric
+    # session's solver does with a stored string.
+    assert restored.evaluate("b + 1") == sympy.Symbol("b") + 1

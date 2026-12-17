@@ -165,7 +165,7 @@ The most useful detail keys, by code:
 | `display_limit` | `limit` (the bit ceiling for radix rendering) |
 | `precision_range` | `minimum`, `maximum` |
 | `bit_width_range` | `minimum`, `maximum` |
-| `function_arity` | `name`, `expected`, `actual` |
+| `function_arity` | `name`, `minimum`, `maximum`, `actual` (the message's `expected` phrase is derived from the bounds per language) |
 | `unknown_name`, `unknown_constant`, `reserved_name`, `unknown_unit` | `name` |
 | `invalid_number` | `literal` |
 | `grouping`, `separator` | `literal`, `separator` (separator only), `hint`, `hint_en` |

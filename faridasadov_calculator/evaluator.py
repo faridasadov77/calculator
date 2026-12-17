@@ -40,6 +40,7 @@ from .functions import (
     _work_budget,
 )
 from .number import NumberStyle, coerce_style, validate_precision
+from .persistence import MAX_HISTORY_ENTRIES
 from .tokenizer import (
     Token,
     TokenType,
@@ -813,8 +814,11 @@ class CalculatorSession:
 
     Successful results are recorded in ``history``: ``_`` is the most recent
     result (like ``ans``) and ``_n`` is the n-th result, as in IPython's
-    ``Out``. The statements ``del name`` (also :meth:`delete`) and ``who``
-    are session-only.
+    ``Out``. History keeps at most the most recent ``MAX_HISTORY_ENTRIES``
+    results — the same collection limit a session file accepts — so a very
+    long-lived session stays saveable instead of failing at exit. The
+    statements ``del name`` (also :meth:`delete`) and ``who`` are
+    session-only.
     """
 
     def __init__(
@@ -872,7 +876,11 @@ class CalculatorSession:
 
     @property
     def history(self) -> tuple[float | Decimal | str, ...]:
-        """Every successful result in order (``_1`` is the first, ``_`` the last)."""
+        """Successful results in order, capped at ``MAX_HISTORY_ENTRIES``.
+
+        ``_1`` is the oldest retained result and ``_`` the newest; results
+        older than the cap are dropped as new ones arrive.
+        """
         return tuple(self._history)
 
     def save_to(self, path: Any) -> Any:
@@ -917,9 +925,16 @@ class CalculatorSession:
         return names
 
     def _commit(self, result: float | Decimal | str) -> float | Decimal | str:
-        """Record a successful result as ``ans`` and history, then return it."""
+        """Record a successful result as ``ans`` and history, then return it.
+
+        History is bounded to ``MAX_HISTORY_ENTRIES`` so it can never grow
+        past the session-file collection limit: the oldest entry is dropped
+        instead of making the eventual save fail.
+        """
         self._ans = result
         self._history.append(result)
+        if len(self._history) > MAX_HISTORY_ENTRIES:
+            del self._history[: len(self._history) - MAX_HISTORY_ENTRIES]
         self._check_bit_overflow(result)
         return result
 

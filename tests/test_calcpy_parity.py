@@ -2105,6 +2105,8 @@ def test_session_save_failure_prints_error_and_exits_nonzero(tmp_path: Path) -> 
     )
     assert code == 1
     assert "could not save session file" in err
+    # The diagnostic names the real reason, not just the generic line.
+    assert "a supported session value" in err
     # The failed save must not leave a partial file behind.
     assert not session_file.exists()
 

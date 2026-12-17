@@ -33,6 +33,11 @@ MAX_SESSION_JSON_DEPTH = 64
 MAX_SESSION_COLLECTION_ITEMS = 10_000
 MAX_SESSION_JSON_NODES = 100_000
 MAX_SESSION_MATRIX_DIMENSION = 128
+# History is one serialized collection, so a session keeps at most this many
+# recent results in memory: without the cap a long-lived session grew its
+# ``_history`` without bound and then failed to save at exit against the
+# collection limit above (dropping the whole file instead of old entries).
+MAX_HISTORY_ENTRIES = MAX_SESSION_COLLECTION_ITEMS
 _MAX_SYMBOLIC_FLOAT_PRECISION = 16_384
 _SESSION_NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
 _SYMBOLIC_ASSUMPTIONS = frozenset(

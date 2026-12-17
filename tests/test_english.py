@@ -12,7 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from faridasadov_calculator import NumberStyle, evaluate_expression, main, parse_number
+from faridasadov_calculator import (
+    NumberStyle,
+    evaluate_expression,
+    main,
+    parse_duration_text,
+    parse_number,
+)
 from faridasadov_calculator.cli import (
     _default_language,
     _display_result,
@@ -132,6 +138,66 @@ def test_english_error_exact_messages(turkish: str, english: str) -> None:
     error = CalculatorError(code)
     assert str(error) == turkish
     assert _english_error(error) == english
+
+
+@pytest.mark.parametrize(
+    ("expression", "turkish", "english"),
+    [
+        (
+            "min(1)",
+            "'min' fonksiyonu en az 2 bağımsız değişken bekler; 1 verildi",
+            "'min' expects at least 2 argument(s); got 1",
+        ),
+        (
+            "atan2(1)",
+            "'atan2' fonksiyonu 2 bağımsız değişken bekler; 1 verildi",
+            "'atan2' expects 2 argument(s); got 1",
+        ),
+        (
+            "log()",
+            "'log' fonksiyonu 1 veya 2 bağımsız değişken bekler; 0 verildi",
+            "'log' expects 1 or 2 argument(s); got 0",
+        ),
+    ],
+)
+def test_function_arity_details_are_localized_per_language(
+    expression: str, turkish: str, english: str
+) -> None:
+    """Arity bounds are structured details, rendered per language.
+
+    The Turkish API/CLI must not leak the English "at least 2"/"1 or 2"
+    fragments that used to be baked into the detail at construction time.
+    """
+    with pytest.raises(CalculatorError) as caught:
+        evaluate_expression(expression)
+    assert set(caught.value.details) == {"name", "minimum", "maximum", "actual"}
+    assert str(caught.value) == turkish
+    assert caught.value.localized("en") == english
+
+
+def test_function_arity_accepts_a_caller_supplied_expected_detail() -> None:
+    error = CalculatorError("function_arity", name="f", expected="2 or 3", actual=1)
+    assert str(error) == "'f' fonksiyonu 2 or 3 bağımsız değişken bekler; 1 verildi"
+    assert error.localized("en") == "'f' expects 2 or 3 argument(s); got 1"
+
+
+def test_function_arity_without_bounds_reports_the_missing_detail() -> None:
+    error = CalculatorError("function_arity", name="f", actual=1)
+    assert "eksik ayrıntı 'expected'" in str(error)
+    assert "missing detail 'expected'" in error.localized("en")
+
+
+def test_calculator_input_message_names_the_expected_detail() -> None:
+    """The ``expected`` reason is interpolated, not silently dropped."""
+    with pytest.raises(CalculatorError) as caught:
+        parse_duration_text(123)  # type: ignore[arg-type]
+    assert (
+        str(caught.value) == "'duration' değeri bu hesaplama için geçerli değil: text"
+    )
+    assert (
+        caught.value.localized("en")
+        == "'duration' is not valid for this calculation: text"
+    )
 
 
 @pytest.mark.parametrize(

@@ -1261,17 +1261,14 @@ def _number_token_value(
 def _check_function_arity(name: str, actual: int, position: int | None) -> None:
     minimum, maximum = _FUNCTION_ARITIES[name]
     if actual < minimum or (maximum is not None and actual > maximum):
-        expected = (
-            f"at least {minimum}"
-            if maximum is None
-            else str(minimum)
-            if minimum == maximum
-            else f"{minimum} or {maximum}"
-        )
+        # The bounds stay structured: ``CalculatorError.localized`` renders
+        # the phrase per language, so the Turkish CLI never sees English
+        # fragments such as "at least 2".
         raise CalculatorError(
             "function_arity",
             name=name,
-            expected=expected,
+            minimum=minimum,
+            maximum=maximum,
             actual=actual,
             position=position,
         )

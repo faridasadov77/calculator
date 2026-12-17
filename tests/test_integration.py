@@ -150,6 +150,7 @@ def test_cli_negative_expression(flag: str, expression: str, expected: str) -> N
         ("--expression", "--bogus"),
         ("-e", "--pi=1"),
         ("-e", "-x"),
+        ("-e", "--session-file"),
     ],
 )
 def test_cli_missing_expression(args: tuple[str, ...]) -> None:
@@ -168,6 +169,43 @@ def test_cli_attached_option_like_expression_is_still_evaluated() -> None:
 def test_expression_args_distinguishes_options_from_double_unary_names() -> None:
     assert _expression_args(["-e", "--pi=1"]) == ["-e", "--pi=1"]
     assert _expression_args(["-e", "--pi"]) == ["-e=--pi"]
+
+
+def test_expression_args_keeps_every_parser_option_out_of_expression_values() -> None:
+    """The non-expression set is derived from the parser, so it cannot drift.
+
+    A hand-maintained copy silently missed options such as ``--session-file``;
+    only ``-e`` itself may be consumed as the ``-e`` value.
+    """
+    from faridasadov_calculator.cli import _build_parser
+
+    options = set(_build_parser("tr")._option_string_actions)
+    for option in sorted(options - {"-e"}):
+        assert _expression_args(["-e", option]) == ["-e", option]
+
+
+def test_expression_args_skips_reprocessing_of_value_option_values() -> None:
+    """Value tokens pass through untouched instead of being re-interpreted.
+
+    Without the pairwise entry a value such as ``-e`` would be re-read by
+    the expression branch and rewritten to ``-e=...``; the five value
+    options added here (``--config``, ``--session-file``, ``--bit-width``,
+    ``--wrt``, ``--order``) used to be missing from that list.
+    """
+    assert _expression_args(["--session-file", "-e", "2+2"]) == [
+        "--session-file",
+        "-e",
+        "2+2",
+    ]
+    assert _expression_args(["--wrt", "-e", "x"]) == ["--wrt", "-e", "x"]
+    assert _expression_args(["--bit-width", "-8"]) == ["--bit-width", "-8"]
+    # A real option after a value-taking option is left for argparse to
+    # diagnose, and a missing value at end of argv keeps that diagnostic.
+    assert _expression_args(["--session-file", "--json"]) == [
+        "--session-file",
+        "--json",
+    ]
+    assert _expression_args(["--session-file"]) == ["--session-file"]
 
 
 @pytest.mark.parametrize("filename", ["expressions.txt", "-"])

@@ -17,10 +17,17 @@ mutants no test can kill — listed one-per-line in ``--baseline``
 (``scripts/mutation_gate_baseline.txt``). A matched mutant named in the
 baseline is accepted, so the gate fails only on survivors that are *new*
 there; adding a baseline line is an explicit, reviewed acknowledgement.
-Baseline entries whose mutants were since killed or renumbered are
-reported as stale but do not fail the run. A glob that matches nothing
+Baseline entries that match the globs but whose mutants were since killed
+or renumbered are reported as stale but do not fail the run; entries
+outside the globs are simply out of scope. A glob that matches nothing
 also fails: an empty gate would silently pass on a typo or before any run
 happened.
+
+``--advisory`` reports the same failures but exits zero: it is for
+modules that should get nightly mutation visibility (the ungated
+``cas``/``tokenizer``/``functions`` paths) before they are strict enough
+to join ``MUTATION_GATE_GLOBS``. Only the no-match guard still fails
+advisory runs, so a typo'd glob or a run that never happened stays loud.
 """
 
 from __future__ import annotations
@@ -83,7 +90,14 @@ def gate(
         and not (status in BASELINE_STATUSES and name in baseline)
     ]
     seen = {name for name, _status in matched}
-    stale = sorted(baseline - seen)
+    # Stale means "the baseline expects this mutant (it matches the globs)
+    # but the run never produced it" — entries outside the globs belong to
+    # a different gate and are not this run's business.
+    stale = sorted(
+        name
+        for name in baseline
+        if name not in seen and any(fnmatch.fnmatch(name, pattern) for pattern in globs)
+    )
     return failures, matched, stale
 
 
@@ -152,6 +166,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="rewrite the baseline from stdin instead of gating",
     )
+    parser.add_argument(
+        "--advisory",
+        action="store_true",
+        help="report survivors without failing (visibility for ungated modules)",
+    )
     arguments = parser.parse_args(argv)
     globs = arguments.globs.split()
     baseline_path = Path(arguments.baseline)
@@ -184,11 +203,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             for name, status in matched
             if status not in PASSING_STATUSES and name in baseline
         )
+        scope = "advisory mutants" if arguments.advisory else "gated mutants"
         print(
-            f"mutation gate: {len(failures)} of {len(matched)} gated mutants "
+            f"mutation gate: {len(failures)} of {len(matched)} {scope} "
             f"were not killed ({accepted} accepted by the baseline)",
             file=sys.stderr,
         )
+        if arguments.advisory:
+            print(
+                "mutation gate: advisory mode — survivors reported, not failing",
+                file=sys.stderr,
+            )
+            return 0
         return 1
     print(
         f"mutation gate: all {len(matched)} gated mutants were killed or "

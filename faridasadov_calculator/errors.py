@@ -95,8 +95,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Argument is outside the function's domain",
     ),
     "calculator_input": (
-        "'{parameter}' değeri bu hesaplama için geçerli değil",
-        "'{parameter}' is not valid for this calculation",
+        "'{parameter}' değeri bu hesaplama için geçerli değil: {expected}",
+        "'{parameter}' is not valid for this calculation: {expected}",
     ),
     "tan_pole": (
         "Tanjant π/2'nin tek katlarında tanımsızdır",
@@ -118,6 +118,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Bilinmeyen açı birimi: '{unit}' (radians veya degrees kullanın)",
         "Unknown angle unit: '{unit}' (use radians or degrees)",
     ),
+    # ``expected`` is derived from the structured ``minimum``/``maximum``
+    # details in ``CalculatorError.localized`` so both languages render it
+    # natively; a caller may still pass an explicit ``expected`` string.
     "function_arity": (
         "'{name}' fonksiyonu {expected} bağımsız değişken bekler; {actual} verildi",
         "'{name}' expects {expected} argument(s); got {actual}",
@@ -259,6 +262,23 @@ def _bounded_detail(value: str, language: str) -> str:
     return f"{preview} ({count})"
 
 
+def _arity_expectation(minimum: object, maximum: object, language: str) -> str:
+    """Render an arity bound as an English or Turkish phrase.
+
+    ``maximum is None`` means the function is variadic (``at least minimum``);
+    equal bounds are the exact count. The detail stays structured in
+    ``details`` so the JSON surfaces can branch on the numbers instead of
+    parsing prose.
+    """
+    if maximum is None:
+        return f"at least {minimum}" if language == "en" else f"en az {minimum}"
+    if minimum == maximum:
+        return str(minimum)
+    return (
+        f"{minimum} or {maximum}" if language == "en" else f"{minimum} veya {maximum}"
+    )
+
+
 class CalculatorError(ValueError):
     """A calculator failure with a stable code and structured parameters.
 
@@ -290,6 +310,17 @@ class CalculatorError(ValueError):
             key: _bounded_detail(value, language) if isinstance(value, str) else value
             for key, value in self.details.items()
         }
+        if (
+            self.code == "function_arity"
+            and "expected" not in details
+            and "minimum" in details
+        ):
+            # ``_check_function_arity`` passes structured bounds; the phrase
+            # is only built here so ``str(error)`` (Turkish) and
+            # ``localized("en")`` never leak the other language's wording.
+            details["expected"] = _arity_expectation(
+                details["minimum"], details.get("maximum"), language
+            )
         if language == "en" and "hint" in details and "hint_en" not in details:
             # Embedders constructing separator/grouping errors by hand may only
             # supply ``hint``; degrade gracefully instead of raising KeyError.

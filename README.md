@@ -1,7 +1,6 @@
 # calculator
 
 [![CI](https://github.com/faridasadov77/calculator/actions/workflows/ci.yml/badge.svg)](https://github.com/faridasadov77/calculator/actions/workflows/ci.yml)
-[![Mutation testing](https://github.com/faridasadov77/calculator/actions/workflows/mutation.yml/badge.svg)](https://github.com/faridasadov77/calculator/actions/workflows/mutation.yml)
 
 A safe expression calculator and offline toolkit with a Python API and
 Turkish or English expression CLI. Alongside stateful sessions, Decimal

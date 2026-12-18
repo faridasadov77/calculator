@@ -29,6 +29,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Cap mutmut's worker pool below the runner's CPU count (its default is one
+  # child per CPU). A fully saturated runner starves the Actions agent of CPU
+  # and the job gets reaped mid-run with "the hosted runner lost communication
+  # with the server"; two free cores keep the agent's heartbeats alive.
+  MUTMUT_MAX_CHILDREN: "2"
+
 jobs:
   mutation:
     runs-on: ubuntu-latest
@@ -46,10 +53,24 @@ jobs:
         # `make mutation` sets PYTHONPATH so the `python -S` child processes
         # some tests spawn can import mutmut's trampoline. The target returns
         # success as long as the harness ran; survivors are gated below.
+        # The resource logger prints a snapshot up front and then a line every
+        # two minutes, so a runner that dies mid-run still leaves memory/load
+        # evidence in the job log up to the point of death.
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
           FULL_RUN: ${{ inputs.full_run }}
         run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          (
+            while sleep 120; do
+              printf '[resources] %s mem_used=%sMB load=%s\n' \
+                "$(date -u +%H:%M:%S)" \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
           if [ "$FULL_RUN" = "true" ]; then
             make mutation MUTATION_GLOBS=""
           elif [ -n "$GATE_GLOBS" ]; then
@@ -70,10 +91,13 @@ jobs:
           fi
       - name: Report surviving mutants
         if: always()
+        # `mutmut results` lists every non-killed mutant, including the
+        # thousands of out-of-scope "not checked" ones; filtering those out
+        # keeps the step summary (1 MiB cap) to the actual survivors.
         run: |
           echo "### Surviving mutants (candidates for tests/test_mutation_gaps.py)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          python -m mutmut results >> "$GITHUB_STEP_SUMMARY" || true
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   # Second, non-blocking job: the largest ungated modules — cas.py (the
@@ -97,11 +121,25 @@ jobs:
       - name: Run advisory mutation testing
         # Scoped to MUTATION_ADVISORY_GLOBS and gated with --advisory, so
         # survivors are reported without failing this job's conclusions.
-        run: make mutation-advisory PYTHON=$(which python)
+        # This is the longest job (~10k mutants), so it gets the same
+        # resource logger as the gate job: evidence if the runner dies.
+        run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          (
+            while sleep 120; do
+              printf '[resources] %s mem_used=%sMB load=%s\n' \
+                "$(date -u +%H:%M:%S)" \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          make mutation-advisory PYTHON=$(which python)
       - name: Report advisory survivors
         if: always()
         run: |
           echo "### Advisory surviving mutants (cas/tokenizer/functions)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          python -m mutmut results >> "$GITHUB_STEP_SUMMARY" || true
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"

@@ -12,8 +12,10 @@ mutant showed was not actually asserted anywhere:
 """
 
 from decimal import Decimal
+from typing import Any
 
 import pytest
+import sympy
 
 import faridasadov_calculator.number as number
 from faridasadov_calculator import (
@@ -295,3 +297,80 @@ def test_help_description_lines_are_exact_not_just_substrings() -> None:
     assert run(["--language", "tr", "--help"], stdout=out, stderr=StringIO()) == 0
     lines = out.getvalue().splitlines()
     assert "Türkçe arayüzlü ifade hesap makinesi." in lines
+
+
+# ---------------------------------------------------------------------------
+# Operation budgets: the equation solver must honour the caller's cap
+# ---------------------------------------------------------------------------
+
+
+def test_equation_solving_uses_the_cas_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default-budget solve is capped at ``MAX_CAS_OPERATIONS``, and an
+    explicit ``max_operations`` reaches the solver unchanged.
+
+    A surviving mutant flipped ``default_budget`` on the default path, which
+    passed ``DEFAULT_MAX_OPERATIONS`` (10_000) instead of ``None`` and raised
+    the solve cap twenty-fold; another forced ``None`` on the explicit path,
+    discarding the caller's cap.
+    """
+    import faridasadov_calculator.cas as cas_module
+    from faridasadov_calculator import DEFAULT_MAX_OPERATIONS, CalculatorSession
+
+    seen: list[int] = []
+    real_symbolic_operation = cas_module.symbolic_operation
+
+    def spy(
+        expression: str,
+        operation: str,
+        style: Any,
+        *,
+        max_operations: int,
+        unit_prefixes: bool,
+    ) -> Any:
+        seen.append(max_operations)
+        return real_symbolic_operation(
+            expression,
+            operation,
+            style,
+            max_operations=max_operations,
+            unit_prefixes=unit_prefixes,
+        )
+
+    monkeypatch.setattr(cas_module, "symbolic_operation", spy)
+    session = CalculatorSession()
+    session.evaluate("x + 1 = 0")
+    session.evaluate("x + 1 = 0", max_operations=DEFAULT_MAX_OPERATIONS)
+    assert seen == [cas_module.MAX_CAS_OPERATIONS, DEFAULT_MAX_OPERATIONS]
+
+
+# ---------------------------------------------------------------------------
+# Symbolic float codec: both precision boundaries are supported
+# ---------------------------------------------------------------------------
+
+
+def test_symbolic_float_precision_boundaries_are_accepted() -> None:
+    """The exact-bit float codec accepts ``2 <= precision <= _MAX`` at both
+    ends: a stored payload at either boundary decodes, and a Float whose bit
+    width is exactly the ceiling saves and reloads.
+
+    Surviving mutants made one side of each comparison strict, rejecting
+    exactly the boundary values the inclusive guard exists to accept.
+    """
+    from faridasadov_calculator import persistence
+    from faridasadov_calculator.persistence import _MAX_SYMBOLIC_FLOAT_PRECISION
+
+    floor = persistence.decode_symbolic_value({"float": [2, 0, 1, 0, 1]})
+    assert getattr(floor, "_prec", None) == 2
+    assert float(floor) == 1.0
+    ceiling = persistence.decode_symbolic_value(
+        {"float": [_MAX_SYMBOLIC_FLOAT_PRECISION, 0, 5, -2, 3]}
+    )
+    assert getattr(ceiling, "_prec", None) == _MAX_SYMBOLIC_FLOAT_PRECISION
+    # dps 4931 is the decimal precision whose bit width is exactly the
+    # ceiling (mpmath's dps-to-bits conversion), so the encoder's inclusive
+    # upper bound is exercised rather than passed by a smaller float.
+    top = sympy.Float("1", 4931)
+    assert top._prec == _MAX_SYMBOLIC_FLOAT_PRECISION
+    reloaded = persistence.decode_symbolic_value(persistence.encode_symbolic_value(top))
+    assert reloaded == top
+    assert getattr(reloaded, "_prec", None) == _MAX_SYMBOLIC_FLOAT_PRECISION

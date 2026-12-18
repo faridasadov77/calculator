@@ -27,18 +27,22 @@ permissions:
   contents: read
 
 jobs:
-  # Default path (schedule and plain dispatches): one job per gated file —
-  # evaluator split in two, because its mutants carry the heaviest test
-  # batteries and a single evaluator job was reaped at 23 minutes.
+  # Default path (schedule and plain dispatches): eleven small gate legs.
   # Every single-job mutation run on a hosted runner so far has been reaped
   # mid-step ("The operation was canceled"; actions/runner#4632 — the log
-  # does not survive), while covering all 3,675 gated mutants in one job
-  # needs ~45 minutes. These legs finish in ~8-16 minutes, and each gates
-  # its own subset against the shared baseline (baseline entries outside
-  # the leg's globs are ignored, so one scripts/mutation_gate_baseline.txt
-  # serves every leg). The evaluator legs' globs — methods (xǁ…) and
-  # module functions (x_…) — partition the file's mutants exactly: every
-  # def in evaluator.py is a module function or a class method.
+  # does not survive), at job ages from 14 to 79 minutes, while the same
+  # workflow's short legs pass: persistence and cli-shared survived every
+  # run, the evaluator legs died every time. Covering all 3,675 gated
+  # mutants in one job needs ~45 minutes; the legs below are cut from the
+  # measured per-function mutant counts so each runs a few minutes (the
+  # biggest is 900 mutants, ~5 minutes of test time plus ~5 minutes of
+  # install/generation/stats overhead). The globs partition the scope
+  # exactly — every one of the 3,675 names matches exactly one leg, and
+  # _evaluate_inner (the heaviest single function, 214 mutants) is split
+  # by index digit bands (0-9 / 10-99 / 100+), which cannot develop gaps
+  # as mutants are added. Each leg gates its own subset against the shared
+  # baseline (entries outside the leg's globs are ignored, so one
+  # scripts/mutation_gate_baseline.txt serves every leg).
   mutation:
     if: ${{ !inputs.full_run && !inputs.gate_globs }}
     name: mutation (${{ matrix.file }})
@@ -48,14 +52,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: evaluator-methods
-            glob: "faridasadov_calculator.evaluator.xǁ*"
-          - file: evaluator-module
-            glob: "faridasadov_calculator.evaluator.x_*"
-          - file: persistence
-            glob: "faridasadov_calculator.persistence.*"
           - file: cli-shared
-            glob: "faridasadov_calculator.cli._shared.*"
+            glob: faridasadov_calculator.cli._shared.*
+          - file: persistence-codec
+            glob: faridasadov_calculator.persistence.x__decode__mutmut_* faridasadov_calculator.persistence.x_encode_symbolic_value__mutmut_* faridasadov_calculator.persistence.x_load_session_data__mutmut_*
+          - file: persistence-rest
+            glob: faridasadov_calculator.persistence.x__config_from_data__mutmut_* faridasadov_calculator.persistence.x__validated_session_settings__mutmut_* faridasadov_calculator.persistence.x__validate_json_tree__mutmut_* faridasadov_calculator.persistence.x_save_config__mutmut_* faridasadov_calculator.persistence.x_session_to_data__mutmut_* faridasadov_calculator.persistence.x__atomic_write_text__mutmut_* faridasadov_calculator.persistence.x__read_json_file__mutmut_* faridasadov_calculator.persistence.x__decode_numeric_value__mutmut_* faridasadov_calculator.persistence.x__encode_symbolic_float__mutmut_* faridasadov_calculator.persistence.x__decode_symbolic_float_bits__mutmut_* faridasadov_calculator.persistence.x_decode_symbolic_value__mutmut_* faridasadov_calculator.persistence.x_load_session__mutmut_* faridasadov_calculator.persistence.x_load_config__mutmut_* faridasadov_calculator.persistence.x__encode_numeric_value__mutmut_* faridasadov_calculator.persistence.x_save_session__mutmut_* faridasadov_calculator.persistence.x__validated_history__mutmut_* faridasadov_calculator.persistence.x__validate_serialized_size__mutmut_* faridasadov_calculator.persistence.x__decode_integer_text__mutmut_* faridasadov_calculator.persistence.x__unsupported__mutmut_* faridasadov_calculator.persistence.x__validated_mapping__mutmut_* faridasadov_calculator.persistence.x__parse_json_float__mutmut_* faridasadov_calculator.persistence.x_default_config_path__mutmut_* faridasadov_calculator.persistence.x__invalid_session__mutmut_* faridasadov_calculator.persistence.x__sympy__mutmut_* faridasadov_calculator.persistence.x__reject_json_constant__mutmut_*
+          - file: eval-to-rpn
+            glob: faridasadov_calculator.evaluator.x__to_rpn__mutmut_*
+          - file: eval-rpn
+            glob: faridasadov_calculator.evaluator.x__eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_to_rpn__mutmut_*
+          - file: eval-presentation
+            glob: faridasadov_calculator.evaluator.x_describe_number__mutmut_* faridasadov_calculator.evaluator.x_format_integer_bases__mutmut_* faridasadov_calculator.evaluator.x__parse_expression__mutmut_*
+          - file: eval-display
+            glob: faridasadov_calculator.evaluator.x__eval_display_rpn__mutmut_* faridasadov_calculator.evaluator.x_evaluate_display__mutmut_* faridasadov_calculator.evaluator.x_evaluate_expression__mutmut_* faridasadov_calculator.evaluator.x_evaluate_for_display__mutmut_* faridasadov_calculator.evaluator.x__validate_operation_limit__mutmut_* faridasadov_calculator.evaluator.x__presentation_bit_bound__mutmut_* faridasadov_calculator.evaluator.x__numeric_operand__mutmut_*
+          - file: eval-session-heavy
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁevaluate__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_solve_equation__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_queried__mutmut_*
+          - file: eval-inner-rest
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9][0-9]*
+          - file: eval-session-rest
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ__init____mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁdelete__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁset_bit_width__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_names__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_check_bit_overflow__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁreset__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_commit__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁsave_to__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁload_from__mutmut_*
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -68,22 +84,34 @@ jobs:
         # `make mutation` sets PYTHONPATH so the `python -S` child processes
         # some tests spawn can import mutmut's trampoline. The target returns
         # success as long as the harness ran; survivors are gated below.
-        # The resource logger prints a snapshot up front and then a line every
-        # two minutes, so a runner that dies mid-run still leaves memory/load
-        # evidence in the job log up to the point of death.
+        # Progress and resource lines are also emitted as ::notice::
+        # annotations, which survive the runner reaper (the job log does
+        # not): after a mid-run death the annotations show how far the run
+        # got and whether memory climbed.
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           (
-            while sleep 120; do
-              printf '[resources] %s mem_used=%sMB load=%s\n' \
-                "$(date -u +%H:%M:%S)" \
+            while sleep 300; do
+              printf '::notice title=resources::mem_used=%sMB load=%s\n' \
                 "$(free -m | awk '/^Mem:/{print $3}')" \
                 "$(cut -d' ' -f1-3 /proc/loadavg)"
             done
           ) &
           resources_logger=$!
           trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
-          make mutation MUTATION_GLOBS="${{ matrix.glob }}"
+          make mutation MUTATION_GLOBS="${{ matrix.glob }}" 2>&1 \
+            | tr '\r' '\n' \
+            | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                case "$line" in
+                  */20536*)
+                    frames=$((frames + 1))
+                    if [ $((frames % 3000)) -eq 0 ]; then
+                      printf '::notice title=mutation progress::%s\n' "$line"
+                    fi
+                    ;;
+                esac
+              done
       - name: Gate mutants in critical paths
         # `mutmut run` exits 0 even with survivors; this fails the job when a
         # mutant matching this leg's glob was not killed and is not accepted
@@ -191,20 +219,32 @@ jobs:
       - name: Run advisory mutation testing
         # Scoped to one advisory glob and gated with --advisory (via
         # MUTATION_ADVISORY_GLOBS), so survivors are reported without failing
-        # this leg. Same resource logger as the gate jobs.
+        # this leg. Same annotation-emitting progress/resource logger as the
+        # gate jobs.
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           (
-            while sleep 120; do
-              printf '[resources] %s mem_used=%sMB load=%s\n' \
-                "$(date -u +%H:%M:%S)" \
+            while sleep 300; do
+              printf '::notice title=resources::mem_used=%sMB load=%s\n' \
                 "$(free -m | awk '/^Mem:/{print $3}')" \
                 "$(cut -d' ' -f1-3 /proc/loadavg)"
             done
           ) &
           resources_logger=$!
           trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
-          make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}"
+          make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}" 2>&1 \
+            | tr '\r' '\n' \
+            | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                case "$line" in
+                  */20536*)
+                    frames=$((frames + 1))
+                    if [ $((frames % 3000)) -eq 0 ]; then
+                      printf '::notice title=mutation progress::%s\n' "$line"
+                    fi
+                    ;;
+                esac
+              done
       - name: Report advisory survivors
         if: always()
         run: |

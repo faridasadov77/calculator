@@ -114,7 +114,7 @@ jobs:
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           progress_file=$(mktemp)
           (
-            while sleep 300; do
+            while sleep 900; do
               printf '::notice title=resources::mem_used=%sMB load=%s\n' \
                 "$(free -m | awk '/^Mem:/{print $3}')" \
                 "$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -167,7 +167,7 @@ jobs:
                 fi
                 if [ "$phase" = "running" ]; then
                   frames=$((frames + 1))
-                  if [ $((frames % 60)) -eq 0 ]; then
+                  if [ $((frames % 900)) -eq 0 ]; then
                     printf '::notice title=progress::%s\n' "$line"
                   fi
                 fi
@@ -261,22 +261,29 @@ jobs:
     if: ${{ !inputs.full_run && !inputs.gate_globs }}
     name: mutation-advisory (${{ matrix.file }})
     runs-on: ubuntu-latest
-    # cas (~4,025 mutants) and tokenizer (hypothesis-heavy) need ~90 minutes;
-    # a timeout marks the job cancelled, which continue-on-error does NOT
-    # tolerate (the run itself would show cancelled), so keep this well above
-    # their measured completion times.
-    timeout-minutes: 150
+    # Advisory legs are split (cas in three, tokenizer in two) so each
+    # finishes in ~1-2 hours; a timeout marks the job cancelled, which
+    # continue-on-error does NOT tolerate (the run itself would show
+    # cancelled — observed when unsplit cas hit 150 minutes), so keep this
+    # as a generous runaway backstop well above the split legs' durations.
+    timeout-minutes: 240
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - file: cas
-            glob: "faridasadov_calculator.cas.*"
-          - file: tokenizer
-            glob: "faridasadov_calculator.tokenizer.*"
           - file: functions
             glob: "faridasadov_calculator.functions.*"
+          - file: cas-a
+            glob: faridasadov_calculator.cas.x__replace_bound_calls__mutmut_* faridasadov_calculator.cas.x__analyse__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_define_symbols__mutmut_* faridasadov_calculator.cas.x__solve_expression__mutmut_* faridasadov_calculator.cas.x__replace_datetime_literals__mutmut_* faridasadov_calculator.cas.x__replace_latex_segments__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_define_function__mutmut_* faridasadov_calculator.cas.x__latex_tokens__mutmut_* faridasadov_calculator.cas.x__check_symbolic_nesting__mutmut_* faridasadov_calculator.cas.x__datetime_binary__mutmut_* faridasadov_calculator.cas.x_format_symbolic_result__mutmut_* faridasadov_calculator.cas.x_symbolic_json_result__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_function__mutmut_* faridasadov_calculator.cas.x__binary__mutmut_* faridasadov_calculator.cas.x_parse_latex__mutmut_* faridasadov_calculator.cas.x__guard_expansion__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_starts_factor__mutmut_* faridasadov_calculator.cas.x__expected_sympy_errors__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_power__mutmut_* faridasadov_calculator.cas.x__cas_bit_text__mutmut_* faridasadov_calculator.cas.x__normalise_names__mutmut_* faridasadov_calculator.cas.x__is_solver_call__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁdelete__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁsave_to__mutmut_* faridasadov_calculator.cas.x__cas_bin2int__mutmut_* faridasadov_calculator.cas.x__cas_ctz__mutmut_* faridasadov_calculator.cas.x__split_equation__mutmut_* faridasadov_calculator.cas.x__cas_bit_modulus__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁreset__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_script_atom__mutmut_* faridasadov_calculator.cas.x__matrix__mutmut_* faridasadov_calculator.cas.x__safe_call__mutmut_* faridasadov_calculator.cas.x__sample_variance__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_next__mutmut_* faridasadov_calculator.cas.x__heurisch_antiderivative__mutmut_* faridasadov_calculator.cas.xǁ_OperationBudgetǁconsume__mutmut_* faridasadov_calculator.cas.x__cell_separator__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁans__mutmut_* faridasadov_calculator.cas.x__sample_stdev__mutmut_*
+          - file: cas-b
+            glob: faridasadov_calculator.cas.x__function_registry__mutmut_* faridasadov_calculator.cas.x__evaluate_rpn__mutmut_* faridasadov_calculator.cas.x__to_cas_rpn__mutmut_* faridasadov_calculator.cas.x__parse_with_budget__mutmut_* faridasadov_calculator.cas.x__equation_call_arguments__mutmut_* faridasadov_calculator.cas.x__guarded_operand__mutmut_* faridasadov_calculator.cas.x__replace_permutation_cycles__mutmut_* faridasadov_calculator.cas.x__equation_span__mutmut_* faridasadov_calculator.cas.x__analyse_matrix__mutmut_* faridasadov_calculator.cas.x_parse_symbolic__mutmut_* faridasadov_calculator.cas.x__cas_chop__mutmut_* faridasadov_calculator.cas.x__exact_number__mutmut_* faridasadov_calculator.cas.x__expanded_term_estimate__mutmut_* faridasadov_calculator.cas.x__cas_bit_format__mutmut_* faridasadov_calculator.cas.x__split_top_level_spans__mutmut_* faridasadov_calculator.cas.x__normalise_assumptions__mutmut_* faridasadov_calculator.cas.x__matrix_rows__mutmut_* faridasadov_calculator.cas.x__latex_to_expression__mutmut_* faridasadov_calculator.cas.x__split_top_level__mutmut_* faridasadov_calculator.cas.x__constants__mutmut_* faridasadov_calculator.cas.x__symbol__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_group_raw__mutmut_* faridasadov_calculator.cas.x__top_level_equals__mutmut_* faridasadov_calculator.cas.x__bound_value__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ__init____mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_scope__mutmut_* faridasadov_calculator.cas.x__find_variable__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__exit____mutmut_* faridasadov_calculator.cas.x__sympy__mutmut_* faridasadov_calculator.cas.x__exact_decimal__mutmut_* faridasadov_calculator.cas.x__cas_permutation__mutmut_* faridasadov_calculator.cas.x__is_operation__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁparse__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁload_from__mutmut_* faridasadov_calculator.cas.x__cas_popcount__mutmut_* faridasadov_calculator.cas.x__needs_approximation__mutmut_* faridasadov_calculator.cas.x_format_symbolic_latex__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_peek__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_error__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__init____mutmut_*
+          - file: cas-c
+            glob: faridasadov_calculator.cas.xǁSymbolicSessionǁevaluate__mutmut_* faridasadov_calculator.cas.x_symbolic_operation__mutmut_* faridasadov_calculator.cas.x__guarded_function__mutmut_* faridasadov_calculator.cas.x__complete_solution_set__mutmut_* faridasadov_calculator.cas.x__auto_simplify__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_atom__mutmut_* faridasadov_calculator.cas.x__integrate_with_fallback__mutmut_* faridasadov_calculator.cas.x__check_result_size__mutmut_* faridasadov_calculator.cas.x__replace_matrix_literals__mutmut_* faridasadov_calculator.cas.x__cas_solve__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_environment__mutmut_* faridasadov_calculator.cas.x__cas_tokens__mutmut_* faridasadov_calculator.cas.x__render_infinite_set__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_subscript_text__mutmut_* faridasadov_calculator.cas.x__matching_paren__mutmut_* faridasadov_calculator.cas.x__best_effort__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ__init____mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_term__mutmut_* faridasadov_calculator.cas.x__check_power_size__mutmut_* faridasadov_calculator.cas.x__format_datetime_value__mutmut_* faridasadov_calculator.cas.x__cycle_values__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_left__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_record__mutmut_* faridasadov_calculator.cas.x__cas_round__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_postfix__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_group_expr__mutmut_* faridasadov_calculator.cas.x__median__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_factor__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁhistory__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_expr__mutmut_* faridasadov_calculator.cas.x__cas_cycle__mutmut_* faridasadov_calculator.cas.x__valid_name__mutmut_* faridasadov_calculator.cas.x__cas_xor__mutmut_* faridasadov_calculator.cas.x__integer_digit_count__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_expect_char__mutmut_* faridasadov_calculator.cas.x__validate_arity__mutmut_* faridasadov_calculator.cas.x__check_exact_size__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁvariables__mutmut_* faridasadov_calculator.cas.x__combinatorics__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__enter____mutmut_*
+          - file: tokenizer-a
+            glob: faridasadov_calculator.tokenizer.x_tokenize__mutmut_*
+          - file: tokenizer-b
+            glob: faridasadov_calculator.tokenizer.x__validate_tokens__mutmut_* faridasadov_calculator.tokenizer.x_insert_implicit_multiplication__mutmut_* faridasadov_calculator.tokenizer.x__is_auto_symbol_candidate__mutmut_* faridasadov_calculator.tokenizer.x__check_length__mutmut_* faridasadov_calculator.tokenizer.x__relocate__mutmut_* faridasadov_calculator.tokenizer.x__identifier_end__mutmut_* faridasadov_calculator.tokenizer.x__normalize_word__mutmut_* faridasadov_calculator.tokenizer.x__is_postfix_percent__mutmut_* faridasadov_calculator.tokenizer.x__is_unit_constant__mutmut_* faridasadov_calculator.tokenizer.x__next_is_call__mutmut_*
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -294,7 +301,7 @@ jobs:
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           progress_file=$(mktemp)
           (
-            while sleep 300; do
+            while sleep 900; do
               printf '::notice title=resources::mem_used=%sMB load=%s\n' \
                 "$(free -m | awk '/^Mem:/{print $3}')" \
                 "$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -335,7 +342,7 @@ jobs:
                 fi
                 if [ "$phase" = "running" ]; then
                   frames=$((frames + 1))
-                  if [ $((frames % 60)) -eq 0 ]; then
+                  if [ $((frames % 900)) -eq 0 ]; then
                     printf '::notice title=progress::%s\n' "$line"
                   fi
                 fi

@@ -27,14 +27,18 @@ permissions:
   contents: read
 
 jobs:
-  # Default path (schedule and plain dispatches): one job per gated file.
+  # Default path (schedule and plain dispatches): one job per gated file —
+  # evaluator split in two, because its mutants carry the heaviest test
+  # batteries and a single evaluator job was reaped at 23 minutes.
   # Every single-job mutation run on a hosted runner so far has been reaped
-  # mid-step after 30-80 minutes ("The operation was canceled";
-  # actions/runner#4632 — the log does not survive), while covering all
-  # 3,675 gated mutants in one job needs ~45 minutes. Per-file jobs finish
-  # in ~10-25 minutes, and each gates its own subset against the shared
-  # baseline (baseline entries outside the job's globs are ignored, so one
-  # scripts/mutation_gate_baseline.txt serves all three legs).
+  # mid-step ("The operation was canceled"; actions/runner#4632 — the log
+  # does not survive), while covering all 3,675 gated mutants in one job
+  # needs ~45 minutes. These legs finish in ~8-16 minutes, and each gates
+  # its own subset against the shared baseline (baseline entries outside
+  # the leg's globs are ignored, so one scripts/mutation_gate_baseline.txt
+  # serves every leg). The evaluator legs' globs — methods (xǁ…) and
+  # module functions (x_…) — partition the file's mutants exactly: every
+  # def in evaluator.py is a module function or a class method.
   mutation:
     if: ${{ !inputs.full_run && !inputs.gate_globs }}
     name: mutation (${{ matrix.file }})
@@ -44,8 +48,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - file: evaluator
-            glob: "faridasadov_calculator.evaluator.*"
+          - file: evaluator-methods
+            glob: "faridasadov_calculator.evaluator.xǁ*"
+          - file: evaluator-module
+            glob: "faridasadov_calculator.evaluator.x_*"
           - file: persistence
             glob: "faridasadov_calculator.persistence.*"
           - file: cli-shared

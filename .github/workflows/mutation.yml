@@ -1,27 +1,24 @@
 name: Mutation testing
 
-# Nightly runs exercise the gated critical paths. A full inventory is available
-# on manual dispatch; mutmut itself does not fail for survivors, so the gate
-# compares verdicts with the reviewed baseline.
 on:
   schedule:
-    # 03:43 UTC every day. Off-peak and off the hour.
+    # Nightly at 03:43 UTC.
     - cron: "43 3 * * *"
   workflow_dispatch:
     inputs:
       gate_globs:
         description: >-
-          Whitespace-separated mutmut name globs the gate must kill
-          (defaults to MUTATION_GATE_GLOBS in the Makefile, e.g. the
-          files changed on a branch).
+          Optional glob(s) restricting the mutants to run, e.g.
+          'faridasadov_calculator.evaluator.*' (space-separated). Empty runs
+          the default gate scope, one job per gated file.
         required: false
         default: ""
       full_run:
-        description: Run the full mutation inventory (slower)
+        description: "Run the entire mutant inventory in one job (slow)."
+        required: false
         type: boolean
         default: false
 
-# Avoid overlapping expensive runs without cancelling a running gate.
 concurrency:
   group: mutation-${{ github.ref }}
   cancel-in-progress: false
@@ -29,18 +26,30 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  # Cap mutmut's worker pool below the runner's CPU count (its default is one
-  # child per CPU). A fully saturated runner starves the Actions agent of CPU
-  # and the job gets reaped mid-run with "the hosted runner lost communication
-  # with the server"; two free cores keep the agent's heartbeats alive.
-  MUTMUT_MAX_CHILDREN: "2"
-
 jobs:
+  # Default path (schedule and plain dispatches): one job per gated file.
+  # Every single-job mutation run on a hosted runner so far has been reaped
+  # mid-step after 30-80 minutes ("The operation was canceled";
+  # actions/runner#4632 — the log does not survive), while covering all
+  # 3,675 gated mutants in one job needs ~45 minutes. Per-file jobs finish
+  # in ~10-25 minutes, and each gates its own subset against the shared
+  # baseline (baseline entries outside the job's globs are ignored, so one
+  # scripts/mutation_gate_baseline.txt serves all three legs).
   mutation:
+    if: ${{ !inputs.full_run && !inputs.gate_globs }}
+    name: mutation (${{ matrix.file }})
     runs-on: ubuntu-latest
-    # Full manual runs can take several hours; scheduled runs are scoped.
-    timeout-minutes: 300
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: evaluator
+            glob: "faridasadov_calculator.evaluator.*"
+          - file: persistence
+            glob: "faridasadov_calculator.persistence.*"
+          - file: cli-shared
+            glob: "faridasadov_calculator.cli._shared.*"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -56,6 +65,52 @@ jobs:
         # The resource logger prints a snapshot up front and then a line every
         # two minutes, so a runner that dies mid-run still leaves memory/load
         # evidence in the job log up to the point of death.
+        run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          (
+            while sleep 120; do
+              printf '[resources] %s mem_used=%sMB load=%s\n' \
+                "$(date -u +%H:%M:%S)" \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          make mutation MUTATION_GLOBS="${{ matrix.glob }}"
+      - name: Gate mutants in critical paths
+        # `mutmut run` exits 0 even with survivors; this fails the job when a
+        # mutant matching this leg's glob was not killed and is not accepted
+        # in the shared baseline (scripts/mutation_gate.py).
+        run: make mutation-gate PYTHON=$(which python) MUTATION_GATE_GLOBS="${{ matrix.glob }}"
+      - name: Report surviving mutants
+        if: always()
+        # `mutmut results` lists every non-killed mutant, including the
+        # thousands of out-of-scope "not checked" ones; filtering those out
+        # keeps the step summary (1 MiB cap) to the actual survivors.
+        run: |
+          echo "### Surviving mutants — ${{ matrix.file }} (candidates for tests/test_mutation_gaps.py)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Manual dispatches with explicit inputs run one unsplit job: custom gate
+  # globs, or the full inventory (which needs hours on one runner and will
+  # likely be reaped — it is an explicit, rare opt-in).
+  mutation-manual:
+    if: ${{ inputs.full_run || inputs.gate_globs }}
+    name: mutation (manual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install project and mutation tool
+        run: python -m pip install -e ".[dev]"
+      - name: Run mutation testing
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
           FULL_RUN: ${{ inputs.full_run }}
@@ -79,8 +134,6 @@ jobs:
             make mutation
           fi
       - name: Gate mutants in critical paths
-        # `mutmut run` exits 0 even with survivors; this fails the job when a
-        # mutant matching the gate globs was not killed (scripts/mutation_gate.py).
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
         run: |
@@ -91,25 +144,36 @@ jobs:
           fi
       - name: Report surviving mutants
         if: always()
-        # `mutmut results` lists every non-killed mutant, including the
-        # thousands of out-of-scope "not checked" ones; filtering those out
-        # keeps the step summary (1 MiB cap) to the actual survivors.
         run: |
           echo "### Surviving mutants (candidates for tests/test_mutation_gaps.py)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-  # Second, non-blocking job: the largest ungated modules — cas.py (the
+  # Second, non-blocking advisory: the largest ungated modules — cas.py (the
   # SymPy allowlist and := definition parser behind the "no eval()" story),
-  # tokenizer.py, and functions/ — get nightly mutation visibility.
-  # Survivors are reported but never fail the workflow; promote a module
-  # into MUTATION_GATE_GLOBS (with its survivors in the reviewed baseline)
-  # to turn it into a hard gate.
+  # tokenizer.py, and functions/ — get nightly mutation visibility. Split per
+  # file for the same reaper reason as the gate; the cas leg (~6k mutants)
+  # may still exceed the window and be reaped, which continue-on-error
+  # tolerates while the shorter legs report. Survivors never fail the
+  # workflow; promote a module into the gate (with its survivors in the
+  # reviewed baseline) to turn it into a hard gate.
   mutation-advisory:
+    if: ${{ !inputs.full_run && !inputs.gate_globs }}
+    name: mutation-advisory (${{ matrix.file }})
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 90
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: cas
+            glob: "faridasadov_calculator.cas.*"
+          - file: tokenizer
+            glob: "faridasadov_calculator.tokenizer.*"
+          - file: functions
+            glob: "faridasadov_calculator.functions.*"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -119,10 +183,9 @@ jobs:
       - name: Install project and mutation tool
         run: python -m pip install -e ".[dev]"
       - name: Run advisory mutation testing
-        # Scoped to MUTATION_ADVISORY_GLOBS and gated with --advisory, so
-        # survivors are reported without failing this job's conclusions.
-        # This is the longest job (~10k mutants), so it gets the same
-        # resource logger as the gate job: evidence if the runner dies.
+        # Scoped to one advisory glob and gated with --advisory (via
+        # MUTATION_ADVISORY_GLOBS), so survivors are reported without failing
+        # this leg. Same resource logger as the gate jobs.
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           (
@@ -135,11 +198,11 @@ jobs:
           ) &
           resources_logger=$!
           trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
-          make mutation-advisory PYTHON=$(which python)
+          make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}"
       - name: Report advisory survivors
         if: always()
         run: |
-          echo "### Advisory surviving mutants (cas/tokenizer/functions)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Advisory surviving mutants — ${{ matrix.file }}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"

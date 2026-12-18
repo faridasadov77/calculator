@@ -44,9 +44,10 @@ verify: check wheel
 MUTATION_GLOBS ?= $(MUTATION_GATE_GLOBS)
 # MUTMUT_MAX_CHILDREN caps mutmut's parallel worker pool (its default is one
 # child per CPU). Useful on shared or memory-constrained machines; the nightly
-# workflow instead keeps jobs short by splitting the gate per file (long
+# workflow keeps jobs short by splitting the gate into small legs (long
 # single mutation steps on hosted runners get reaped mid-run — see
-# actions/runner#4632). Empty means mutmut's own default.
+# actions/runner#4632) and sets this to 3 on evaluator legs, whose batteries
+# spike ~4 GB per child. Empty means mutmut's own default.
 MUTMUT_MAX_CHILDREN ?=
 mutation:
 	set -f; PYTHONPATH="$$($(PYTHON) -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \

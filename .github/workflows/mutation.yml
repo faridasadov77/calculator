@@ -63,26 +63,37 @@ jobs:
             glob: faridasadov_calculator.persistence.x_decode_symbolic_value__mutmut_* faridasadov_calculator.persistence.x_load_session__mutmut_* faridasadov_calculator.persistence.x_load_config__mutmut_* faridasadov_calculator.persistence.x__encode_numeric_value__mutmut_* faridasadov_calculator.persistence.x_save_session__mutmut_* faridasadov_calculator.persistence.x__validated_history__mutmut_* faridasadov_calculator.persistence.x__validate_serialized_size__mutmut_* faridasadov_calculator.persistence.x__decode_integer_text__mutmut_* faridasadov_calculator.persistence.x__unsupported__mutmut_* faridasadov_calculator.persistence.x__validated_mapping__mutmut_* faridasadov_calculator.persistence.x__parse_json_float__mutmut_* faridasadov_calculator.persistence.x_default_config_path__mutmut_* faridasadov_calculator.persistence.x__invalid_session__mutmut_* faridasadov_calculator.persistence.x__sympy__mutmut_* faridasadov_calculator.persistence.x__reject_json_constant__mutmut_*
           - file: eval-to-rpn-a
             glob: faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9] faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9]
+            children: 3
           - file: eval-to-rpn-b
             glob: faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9][0-9] faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9][0-9][0-9]*
+            children: 3
           - file: eval-rpn
             glob: faridasadov_calculator.evaluator.x__eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_to_rpn__mutmut_*
+            children: 3
           - file: eval-presentation
             glob: faridasadov_calculator.evaluator.x_describe_number__mutmut_* faridasadov_calculator.evaluator.x_format_integer_bases__mutmut_* faridasadov_calculator.evaluator.x__parse_expression__mutmut_*
+            children: 3
           - file: eval-display-a
             glob: faridasadov_calculator.evaluator.x__eval_display_rpn__mutmut_* faridasadov_calculator.evaluator.x_evaluate_display__mutmut_*
+            children: 3
           - file: eval-display-b
             glob: faridasadov_calculator.evaluator.x_evaluate_expression__mutmut_* faridasadov_calculator.evaluator.x_evaluate_for_display__mutmut_* faridasadov_calculator.evaluator.x__validate_operation_limit__mutmut_* faridasadov_calculator.evaluator.x__presentation_bit_bound__mutmut_* faridasadov_calculator.evaluator.x__numeric_operand__mutmut_*
+            children: 3
           - file: eval-session-heavy
             glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁevaluate__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_solve_equation__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_queried__mutmut_*
+            children: 3
           - file: eval-inner-a
             glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9]
+            children: 3
           - file: eval-inner-b
             glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9][0-9]*
+            children: 3
           - file: eval-session-rest-a
             glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ__init____mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁdelete__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_names__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_commit__mutmut_*
+            children: 3
           - file: eval-session-rest-b
             glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁset_bit_width__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_check_bit_overflow__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁreset__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁsave_to__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁload_from__mutmut_*
+            children: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -110,7 +121,13 @@ jobs:
           ) &
           resources_logger=$!
           trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
-          make mutation MUTATION_GLOBS="${{ matrix.glob }}" 2>&1 \
+          # MUTMUT_MAX_CHILDREN=3 on evaluator legs: their batteries
+          # (mpmath precision, huge-int overflow) transiently spike ~3.9 GB
+          # per child, and 4 concurrent children exceed the 16 GB runner
+          # (eval-to-rpn-b died 3/3 on memory before this cap). Other legs
+          # never spiked and keep the default of 4.
+          MUTMUT_MAX_CHILDREN="${{ matrix.children || 4 }}" \
+            make mutation MUTATION_GLOBS="${{ matrix.glob }}" 2>&1 \
             | tr '\r' '\n' \
             | while IFS= read -r line; do
                 printf '%s\n' "$line"
@@ -167,6 +184,9 @@ jobs:
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
           FULL_RUN: ${{ inputs.full_run }}
+          # Full inventory in one job: cap children so evaluator battery
+          # spikes cannot exceed the runner's memory (see the matrix legs).
+          MUTMUT_MAX_CHILDREN: "3"
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
           (

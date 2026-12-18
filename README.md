@@ -954,10 +954,12 @@ mutant costs one pytest invocation (limited to the tests that cover the
 function), so expect several hours on a single core. Results are cached in
 `mutants/` (git-ignored) and later runs only re-check what changed. Because
 the target is expensive it is not part of `make check` or pull-request CI;
-the nightly `Mutation testing` workflow runs it instead — split into one job
-per gated file, because a single job long enough to cover the whole gate has
-been reaped mid-run by the hosted-runner watchdog (actions/runner#4632) and
-every leg must finish quickly.
+the nightly `Mutation testing` workflow runs it instead — split into small
+per-function legs (fifteen, sized from measured mutant counts) that each
+finish in minutes, because longer jobs get reaped mid-run by the
+hosted-runner watchdog (actions/runner#4632). The evaluator legs also cap
+mutmut at three children: their test batteries transiently spike ~4 GB each,
+and four concurrent children would exceed the runner's 16 GB.
 
 That workflow does not stop at reporting. `make mutation-gate` re-reads the
 run's verdicts and fails when a mutant in the gated critical paths —

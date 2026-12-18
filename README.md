@@ -954,14 +954,19 @@ mutant costs one pytest invocation (limited to the tests that cover the
 function), so expect several hours on a single core. Results are cached in
 `mutants/` (git-ignored) and later runs only re-check what changed. Because
 the target is expensive it is not part of `make check` or pull-request CI;
-the nightly `Mutation testing` workflow runs it instead.
+the nightly `Mutation testing` workflow runs it instead — split into small
+per-function legs (fifteen, sized from measured mutant counts) that each
+finish in minutes, because longer jobs get reaped mid-run by the
+hosted-runner watchdog (actions/runner#4632). The evaluator legs also cap
+mutmut at three children: their test batteries transiently spike ~4 GB each,
+and four concurrent children would exceed the runner's 16 GB.
 
 That workflow does not stop at reporting. `make mutation-gate` re-reads the
 run's verdicts and fails when a mutant in the gated critical paths —
 `MUTATION_GATE_GLOBS`: `evaluator.py`, `persistence.py`, and `cli/_shared.py`
 — was not killed and is not accepted in
-`scripts/mutation_gate_baseline.txt` (759 accepted equivalent or defensive
-survivors; at the last gated run 2,844 of the 3,605 gated mutants were
+`scripts/mutation_gate_baseline.txt` (721 accepted equivalent or defensive
+survivors; at the last gated run 2,950 of the 3,675 gated mutants were
 killed). A survivor outside the baseline therefore fails the nightly job,
 while the rest of the inventory stays advisory; a manual run accepts a
 `gate_globs` input to target the files a branch changed. After improving

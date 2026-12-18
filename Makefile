@@ -42,9 +42,16 @@ verify: check wheel
 # explicit glob list, e.g.:
 #   make mutation MUTATION_GLOBS='faridasadov_calculator.cas.*'
 MUTATION_GLOBS ?= $(MUTATION_GATE_GLOBS)
+# MUTMUT_MAX_CHILDREN caps mutmut's parallel worker pool (its default is one
+# child per CPU). Useful on shared or memory-constrained machines; the nightly
+# workflow keeps jobs short by splitting the gate into small legs (long
+# single mutation steps on hosted runners get reaped mid-run — see
+# actions/runner#4632) and sets this to 3 on evaluator legs, whose batteries
+# spike ~4 GB per child. Empty means mutmut's own default.
+MUTMUT_MAX_CHILDREN ?=
 mutation:
 	set -f; PYTHONPATH="$$($(PYTHON) -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
-		$(PYTHON) -m mutmut run $$MUTATION_GLOBS
+		$(PYTHON) -m mutmut run $(if $(MUTMUT_MAX_CHILDREN),--max-children $(MUTMUT_MAX_CHILDREN)) $$MUTATION_GLOBS
 
 # Summarize survived/not-checked mutants from the last run.
 mutation-results:

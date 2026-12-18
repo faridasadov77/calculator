@@ -1,27 +1,24 @@
 name: Mutation testing
 
-# Nightly runs exercise the gated critical paths. A full inventory is available
-# on manual dispatch; mutmut itself does not fail for survivors, so the gate
-# compares verdicts with the reviewed baseline.
 on:
   schedule:
-    # 03:43 UTC every day. Off-peak and off the hour.
+    # Nightly at 03:43 UTC.
     - cron: "43 3 * * *"
   workflow_dispatch:
     inputs:
       gate_globs:
         description: >-
-          Whitespace-separated mutmut name globs the gate must kill
-          (defaults to MUTATION_GATE_GLOBS in the Makefile, e.g. the
-          files changed on a branch).
+          Optional glob(s) restricting the mutants to run, e.g.
+          'faridasadov_calculator.evaluator.*' (space-separated). Empty runs
+          the default gate scope, one job per gated file.
         required: false
         default: ""
       full_run:
-        description: Run the full mutation inventory (slower)
+        description: "Run the entire mutant inventory in one job (slow)."
+        required: false
         type: boolean
         default: false
 
-# Avoid overlapping expensive runs without cancelling a running gate.
 concurrency:
   group: mutation-${{ github.ref }}
   cancel-in-progress: false
@@ -30,10 +27,73 @@ permissions:
   contents: read
 
 jobs:
+  # Default path (schedule and plain dispatches): fifteen small gate legs.
+  # Every single-job mutation run on a hosted runner so far has been reaped
+  # mid-step ("The operation was canceled" or exit 143; actions/runner#4632
+  # — the log does not survive), at step ages from 8 to 79 minutes, while
+  # short legs pass: the legs that finished in under ~7 minutes survived
+  # every run, the two that ran 8+ minutes died every time. Covering all
+  # 3,675 gated mutants in one job needs ~45 minutes; the legs below are
+  # cut from the measured per-function mutant counts so each finishes in
+  # a few minutes of test time (biggest leg 865 mutants, ~5 minutes) on
+  # top of the ~4-5 minutes of install/generation/stats overhead that
+  # every leg pays. The globs partition the scope exactly — every one of
+  # the 3,675 names matches exactly one leg — and the two heaviest single
+  # functions (_evaluate_inner, 214 mutants; _to_rpn, 275) are split by
+  # index digit bands (0-9 / 10-99 / 100+), which cannot develop gaps as
+  # mutants are added. Each leg gates its own subset against the shared
+  # baseline (entries outside the leg's globs are ignored, so one
+  # scripts/mutation_gate_baseline.txt serves every leg).
   mutation:
+    if: ${{ !inputs.full_run && !inputs.gate_globs }}
+    name: mutation (${{ matrix.file }})
     runs-on: ubuntu-latest
-    # Full manual runs can take several hours; scheduled runs are scoped.
-    timeout-minutes: 300
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: cli-shared
+            glob: faridasadov_calculator.cli._shared.*
+          - file: persistence-codec
+            glob: faridasadov_calculator.persistence.x__decode__mutmut_* faridasadov_calculator.persistence.x_encode_symbolic_value__mutmut_* faridasadov_calculator.persistence.x_load_session_data__mutmut_*
+          - file: persistence-rest-a
+            glob: faridasadov_calculator.persistence.x__config_from_data__mutmut_* faridasadov_calculator.persistence.x__validated_session_settings__mutmut_* faridasadov_calculator.persistence.x__validate_json_tree__mutmut_* faridasadov_calculator.persistence.x_save_config__mutmut_* faridasadov_calculator.persistence.x_session_to_data__mutmut_* faridasadov_calculator.persistence.x__atomic_write_text__mutmut_* faridasadov_calculator.persistence.x__read_json_file__mutmut_* faridasadov_calculator.persistence.x__decode_numeric_value__mutmut_* faridasadov_calculator.persistence.x__encode_symbolic_float__mutmut_* faridasadov_calculator.persistence.x__decode_symbolic_float_bits__mutmut_*
+          - file: persistence-rest-b
+            glob: faridasadov_calculator.persistence.x_decode_symbolic_value__mutmut_* faridasadov_calculator.persistence.x_load_session__mutmut_* faridasadov_calculator.persistence.x_load_config__mutmut_* faridasadov_calculator.persistence.x__encode_numeric_value__mutmut_* faridasadov_calculator.persistence.x_save_session__mutmut_* faridasadov_calculator.persistence.x__validated_history__mutmut_* faridasadov_calculator.persistence.x__validate_serialized_size__mutmut_* faridasadov_calculator.persistence.x__decode_integer_text__mutmut_* faridasadov_calculator.persistence.x__unsupported__mutmut_* faridasadov_calculator.persistence.x__validated_mapping__mutmut_* faridasadov_calculator.persistence.x__parse_json_float__mutmut_* faridasadov_calculator.persistence.x_default_config_path__mutmut_* faridasadov_calculator.persistence.x__invalid_session__mutmut_* faridasadov_calculator.persistence.x__sympy__mutmut_* faridasadov_calculator.persistence.x__reject_json_constant__mutmut_*
+          - file: eval-to-rpn-a
+            glob: faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9] faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9]
+            children: 3
+          - file: eval-to-rpn-b
+            glob: faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9][0-9] faridasadov_calculator.evaluator.x__to_rpn__mutmut_[0-9][0-9][0-9][0-9]*
+            children: 3
+          - file: eval-rpn
+            glob: faridasadov_calculator.evaluator.x__eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_eval_rpn__mutmut_* faridasadov_calculator.evaluator.x_to_rpn__mutmut_*
+            children: 3
+          - file: eval-presentation
+            glob: faridasadov_calculator.evaluator.x_describe_number__mutmut_* faridasadov_calculator.evaluator.x_format_integer_bases__mutmut_* faridasadov_calculator.evaluator.x__parse_expression__mutmut_*
+            children: 3
+          - file: eval-display-a
+            glob: faridasadov_calculator.evaluator.x__eval_display_rpn__mutmut_* faridasadov_calculator.evaluator.x_evaluate_display__mutmut_*
+            children: 3
+          - file: eval-display-b
+            glob: faridasadov_calculator.evaluator.x_evaluate_expression__mutmut_* faridasadov_calculator.evaluator.x_evaluate_for_display__mutmut_* faridasadov_calculator.evaluator.x__validate_operation_limit__mutmut_* faridasadov_calculator.evaluator.x__presentation_bit_bound__mutmut_* faridasadov_calculator.evaluator.x__numeric_operand__mutmut_*
+            children: 3
+          - file: eval-session-heavy
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁevaluate__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_solve_equation__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_queried__mutmut_*
+            children: 3
+          - file: eval-inner-a
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9]
+            children: 3
+          - file: eval-inner-b
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9] faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_evaluate_inner__mutmut_[0-9][0-9][0-9][0-9]*
+            children: 3
+          - file: eval-session-rest-a
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁ__init____mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁdelete__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_names__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_commit__mutmut_*
+            children: 3
+          - file: eval-session-rest-b
+            glob: faridasadov_calculator.evaluator.xǁCalculatorSessionǁset_bit_width__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁ_check_bit_overflow__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁreset__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁsave_to__mutmut_* faridasadov_calculator.evaluator.xǁCalculatorSessionǁload_from__mutmut_*
+            children: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -46,10 +106,125 @@ jobs:
         # `make mutation` sets PYTHONPATH so the `python -S` child processes
         # some tests spawn can import mutmut's trampoline. The target returns
         # success as long as the harness ran; survivors are gated below.
+        # Progress and resource lines are also emitted as ::notice::
+        # annotations, which survive the runner reaper (the job log does
+        # not): after a mid-run death the annotations show how far the run
+        # got and whether memory climbed.
+        run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          progress_file=$(mktemp)
+          (
+            while sleep 900; do
+              printf '::notice title=resources::mem_used=%sMB load=%s\n' \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          # A mid-run SIGTERM (the hosted-runner reaper) would otherwise kill
+          # bash before any trap runs: trap TERM so we exit in an orderly way
+          # and the EXIT trap can annotate what was alive at the moment of
+          # death — last spinner position plus the live python processes —
+          # since the job log itself does not survive.
+          was_sigterm=0
+          on_exit() {
+            kill "$resources_logger" 2>/dev/null || true
+            if [ "$was_sigterm" = 1 ]; then
+              last=$(tr '\r' '\n' < "$progress_file" 2>/dev/null | grep -E "/20536" | tail -1)
+              procs=$(ps -eo etimes,rss,args --no-headers 2>/dev/null | grep -E "python|mutmut" | grep -v grep | head -8 | tr '\n' "|")
+              printf '::notice title=terminated::last spinner: %s :: live procs: %s\n' "$last" "$procs"
+            fi
+            rm -f "$progress_file"
+          }
+          trap 'was_sigterm=1; exit 143' TERM
+          trap 'on_exit' EXIT
+          # Bound every process (mutmut workers and the python -S CLI
+          # grandchildren they spawn) to 5 GB of virtual memory. _to_rpn-class
+          # loop mutants (pop -> append) grow lists at GB/s and would OOM the
+          # 16 GB runner before mutmut's ~22 s wall-timeout fires — that is
+          # what kept killing eval-to-rpn-b at exit 143. Verified locally:
+          # verdicts are byte-identical with and without the cap.
+          ulimit -v 5242880
+          # MUTMUT_MAX_CHILDREN=3 on evaluator legs: their batteries
+          # (mpmath precision, huge-int overflow) transiently spike ~3.9 GB
+          # per child, and 4 concurrent children exceed the 16 GB runner.
+          # Other legs never spiked and keep the default of 4.
+          MUTMUT_MAX_CHILDREN="${{ matrix.children || 4 }}" \
+            make mutation MUTATION_GLOBS="${{ matrix.glob }}" 2>&1 \
+            | tr '\r' '\n' \
+            | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                printf '%s\n' "$line" >> "$progress_file"
+                phase=""
+                case "$line" in
+                  *Generating*) phase=generating ;;
+                  *"Running stats"*) phase=stats ;;
+                  */20536*) phase=running ;;
+                esac
+                if [ -n "$phase" ] && [ "$phase" != "$last_phase" ]; then
+                  printf '::notice title=phase::%s\n' "$phase"
+                  last_phase=$phase
+                fi
+                if [ "$phase" = "running" ]; then
+                  frames=$((frames + 1))
+                  if [ $((frames % 900)) -eq 0 ]; then
+                    printf '::notice title=progress::%s\n' "$line"
+                  fi
+                fi
+              done
+      - name: Gate mutants in critical paths
+        # `mutmut run` exits 0 even with survivors; this fails the job when a
+        # mutant matching this leg's glob was not killed and is not accepted
+        # in the shared baseline (scripts/mutation_gate.py).
+        run: make mutation-gate PYTHON=$(which python) MUTATION_GATE_GLOBS="${{ matrix.glob }}"
+      - name: Report surviving mutants
+        if: always()
+        # `mutmut results` lists every non-killed mutant, including the
+        # thousands of out-of-scope "not checked" ones; filtering those out
+        # keeps the step summary (1 MiB cap) to the actual survivors.
+        run: |
+          echo "### Surviving mutants — ${{ matrix.file }} (candidates for tests/test_mutation_gaps.py)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  # Manual dispatches with explicit inputs run one unsplit job: custom gate
+  # globs, or the full inventory (which needs hours on one runner and will
+  # likely be reaped — it is an explicit, rare opt-in).
+  mutation-manual:
+    if: ${{ inputs.full_run || inputs.gate_globs }}
+    name: mutation (manual)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install project and mutation tool
+        run: python -m pip install -e ".[dev]"
+      - name: Run mutation testing
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
           FULL_RUN: ${{ inputs.full_run }}
+          # Full inventory in one job: cap children so evaluator battery
+          # spikes cannot exceed the runner's memory (see the matrix legs).
+          MUTMUT_MAX_CHILDREN: "3"
         run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          (
+            while sleep 120; do
+              printf '[resources] %s mem_used=%sMB load=%s\n' \
+                "$(date -u +%H:%M:%S)" \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          # Same 5 GB per-process bound as the default-path legs.
+          ulimit -v 5242880
           if [ "$FULL_RUN" = "true" ]; then
             make mutation MUTATION_GLOBS=""
           elif [ -n "$GATE_GLOBS" ]; then
@@ -58,8 +233,6 @@ jobs:
             make mutation
           fi
       - name: Gate mutants in critical paths
-        # `mutmut run` exits 0 even with survivors; this fails the job when a
-        # mutant matching the gate globs was not killed (scripts/mutation_gate.py).
         env:
           GATE_GLOBS: ${{ inputs.gate_globs }}
         run: |
@@ -73,19 +246,44 @@ jobs:
         run: |
           echo "### Surviving mutants (candidates for tests/test_mutation_gaps.py)" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          python -m mutmut results >> "$GITHUB_STEP_SUMMARY" || true
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-  # Second, non-blocking job: the largest ungated modules — cas.py (the
+  # Second, non-blocking advisory: the largest ungated modules — cas.py (the
   # SymPy allowlist and := definition parser behind the "no eval()" story),
-  # tokenizer.py, and functions/ — get nightly mutation visibility.
-  # Survivors are reported but never fail the workflow; promote a module
-  # into MUTATION_GATE_GLOBS (with its survivors in the reviewed baseline)
-  # to turn it into a hard gate.
+  # tokenizer.py, and functions/ — get nightly mutation visibility. Split per
+  # file for the same reaper reason as the gate; the cas leg (~6k mutants)
+  # may still exceed the window and be reaped, which continue-on-error
+  # tolerates while the shorter legs report. Survivors never fail the
+  # workflow; promote a module into the gate (with its survivors in the
+  # reviewed baseline) to turn it into a hard gate.
   mutation-advisory:
+    if: ${{ !inputs.full_run && !inputs.gate_globs }}
+    name: mutation-advisory (${{ matrix.file }})
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    # Advisory legs are split (cas in three, tokenizer in two) so each
+    # finishes in ~1-2 hours; a timeout marks the job cancelled, which
+    # continue-on-error does NOT tolerate (the run itself would show
+    # cancelled — observed when unsplit cas hit 150 minutes), so keep this
+    # as a generous runaway backstop well above the split legs' durations.
+    timeout-minutes: 240
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - file: functions
+            glob: "faridasadov_calculator.functions.*"
+          - file: cas-a
+            glob: faridasadov_calculator.cas.x__replace_bound_calls__mutmut_* faridasadov_calculator.cas.x__analyse__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_define_symbols__mutmut_* faridasadov_calculator.cas.x__solve_expression__mutmut_* faridasadov_calculator.cas.x__replace_datetime_literals__mutmut_* faridasadov_calculator.cas.x__replace_latex_segments__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_define_function__mutmut_* faridasadov_calculator.cas.x__latex_tokens__mutmut_* faridasadov_calculator.cas.x__check_symbolic_nesting__mutmut_* faridasadov_calculator.cas.x__datetime_binary__mutmut_* faridasadov_calculator.cas.x_format_symbolic_result__mutmut_* faridasadov_calculator.cas.x_symbolic_json_result__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_function__mutmut_* faridasadov_calculator.cas.x__binary__mutmut_* faridasadov_calculator.cas.x_parse_latex__mutmut_* faridasadov_calculator.cas.x__guard_expansion__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_starts_factor__mutmut_* faridasadov_calculator.cas.x__expected_sympy_errors__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_power__mutmut_* faridasadov_calculator.cas.x__cas_bit_text__mutmut_* faridasadov_calculator.cas.x__normalise_names__mutmut_* faridasadov_calculator.cas.x__is_solver_call__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁdelete__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁsave_to__mutmut_* faridasadov_calculator.cas.x__cas_bin2int__mutmut_* faridasadov_calculator.cas.x__cas_ctz__mutmut_* faridasadov_calculator.cas.x__split_equation__mutmut_* faridasadov_calculator.cas.x__cas_bit_modulus__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁreset__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_script_atom__mutmut_* faridasadov_calculator.cas.x__matrix__mutmut_* faridasadov_calculator.cas.x__safe_call__mutmut_* faridasadov_calculator.cas.x__sample_variance__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_next__mutmut_* faridasadov_calculator.cas.x__heurisch_antiderivative__mutmut_* faridasadov_calculator.cas.xǁ_OperationBudgetǁconsume__mutmut_* faridasadov_calculator.cas.x__cell_separator__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁans__mutmut_* faridasadov_calculator.cas.x__sample_stdev__mutmut_*
+          - file: cas-b
+            glob: faridasadov_calculator.cas.x__function_registry__mutmut_* faridasadov_calculator.cas.x__evaluate_rpn__mutmut_* faridasadov_calculator.cas.x__to_cas_rpn__mutmut_* faridasadov_calculator.cas.x__parse_with_budget__mutmut_* faridasadov_calculator.cas.x__equation_call_arguments__mutmut_* faridasadov_calculator.cas.x__guarded_operand__mutmut_* faridasadov_calculator.cas.x__replace_permutation_cycles__mutmut_* faridasadov_calculator.cas.x__equation_span__mutmut_* faridasadov_calculator.cas.x__analyse_matrix__mutmut_* faridasadov_calculator.cas.x_parse_symbolic__mutmut_* faridasadov_calculator.cas.x__cas_chop__mutmut_* faridasadov_calculator.cas.x__exact_number__mutmut_* faridasadov_calculator.cas.x__expanded_term_estimate__mutmut_* faridasadov_calculator.cas.x__cas_bit_format__mutmut_* faridasadov_calculator.cas.x__split_top_level_spans__mutmut_* faridasadov_calculator.cas.x__normalise_assumptions__mutmut_* faridasadov_calculator.cas.x__matrix_rows__mutmut_* faridasadov_calculator.cas.x__latex_to_expression__mutmut_* faridasadov_calculator.cas.x__split_top_level__mutmut_* faridasadov_calculator.cas.x__constants__mutmut_* faridasadov_calculator.cas.x__symbol__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_group_raw__mutmut_* faridasadov_calculator.cas.x__top_level_equals__mutmut_* faridasadov_calculator.cas.x__bound_value__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ__init____mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_scope__mutmut_* faridasadov_calculator.cas.x__find_variable__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__exit____mutmut_* faridasadov_calculator.cas.x__sympy__mutmut_* faridasadov_calculator.cas.x__exact_decimal__mutmut_* faridasadov_calculator.cas.x__cas_permutation__mutmut_* faridasadov_calculator.cas.x__is_operation__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁparse__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁload_from__mutmut_* faridasadov_calculator.cas.x__cas_popcount__mutmut_* faridasadov_calculator.cas.x__needs_approximation__mutmut_* faridasadov_calculator.cas.x_format_symbolic_latex__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_peek__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_error__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__init____mutmut_*
+          - file: cas-c
+            glob: faridasadov_calculator.cas.xǁSymbolicSessionǁevaluate__mutmut_* faridasadov_calculator.cas.x_symbolic_operation__mutmut_* faridasadov_calculator.cas.x__guarded_function__mutmut_* faridasadov_calculator.cas.x__complete_solution_set__mutmut_* faridasadov_calculator.cas.x__auto_simplify__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_atom__mutmut_* faridasadov_calculator.cas.x__integrate_with_fallback__mutmut_* faridasadov_calculator.cas.x__check_result_size__mutmut_* faridasadov_calculator.cas.x__replace_matrix_literals__mutmut_* faridasadov_calculator.cas.x__cas_solve__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_environment__mutmut_* faridasadov_calculator.cas.x__cas_tokens__mutmut_* faridasadov_calculator.cas.x__render_infinite_set__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_subscript_text__mutmut_* faridasadov_calculator.cas.x__matching_paren__mutmut_* faridasadov_calculator.cas.x__best_effort__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ__init____mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_term__mutmut_* faridasadov_calculator.cas.x__check_power_size__mutmut_* faridasadov_calculator.cas.x__format_datetime_value__mutmut_* faridasadov_calculator.cas.x__cycle_values__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_left__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁ_record__mutmut_* faridasadov_calculator.cas.x__cas_round__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_postfix__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_group_expr__mutmut_* faridasadov_calculator.cas.x__median__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_factor__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁhistory__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_parse_expr__mutmut_* faridasadov_calculator.cas.x__cas_cycle__mutmut_* faridasadov_calculator.cas.x__valid_name__mutmut_* faridasadov_calculator.cas.x__cas_xor__mutmut_* faridasadov_calculator.cas.x__integer_digit_count__mutmut_* faridasadov_calculator.cas.xǁ_LatexParserǁ_expect_char__mutmut_* faridasadov_calculator.cas.x__validate_arity__mutmut_* faridasadov_calculator.cas.x__check_exact_size__mutmut_* faridasadov_calculator.cas.xǁSymbolicSessionǁvariables__mutmut_* faridasadov_calculator.cas.x__combinatorics__mutmut_* faridasadov_calculator.cas.xǁ_suppress_pole_errorǁ__enter____mutmut_*
+          - file: tokenizer-a
+            glob: faridasadov_calculator.tokenizer.x_tokenize__mutmut_*
+          - file: tokenizer-b
+            glob: faridasadov_calculator.tokenizer.x__validate_tokens__mutmut_* faridasadov_calculator.tokenizer.x_insert_implicit_multiplication__mutmut_* faridasadov_calculator.tokenizer.x__is_auto_symbol_candidate__mutmut_* faridasadov_calculator.tokenizer.x__check_length__mutmut_* faridasadov_calculator.tokenizer.x__relocate__mutmut_* faridasadov_calculator.tokenizer.x__identifier_end__mutmut_* faridasadov_calculator.tokenizer.x__normalize_word__mutmut_* faridasadov_calculator.tokenizer.x__is_postfix_percent__mutmut_* faridasadov_calculator.tokenizer.x__is_unit_constant__mutmut_* faridasadov_calculator.tokenizer.x__next_is_call__mutmut_*
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -95,13 +293,64 @@ jobs:
       - name: Install project and mutation tool
         run: python -m pip install -e ".[dev]"
       - name: Run advisory mutation testing
-        # Scoped to MUTATION_ADVISORY_GLOBS and gated with --advisory, so
-        # survivors are reported without failing this job's conclusions.
-        run: make mutation-advisory PYTHON=$(which python)
+        # Scoped to one advisory glob and gated with --advisory (via
+        # MUTATION_ADVISORY_GLOBS), so survivors are reported without failing
+        # this leg. Same annotation-emitting progress/resource logger as the
+        # gate jobs.
+        run: |
+          echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          progress_file=$(mktemp)
+          (
+            while sleep 900; do
+              printf '::notice title=resources::mem_used=%sMB load=%s\n' \
+                "$(free -m | awk '/^Mem:/{print $3}')" \
+                "$(cut -d' ' -f1-3 /proc/loadavg)"
+            done
+          ) &
+          resources_logger=$!
+          # Same death-state annotation as the gate jobs: a reaped step
+          # records its last spinner position and live processes.
+          was_sigterm=0
+          on_exit() {
+            kill "$resources_logger" 2>/dev/null || true
+            if [ "$was_sigterm" = 1 ]; then
+              last=$(tr '\r' '\n' < "$progress_file" 2>/dev/null | grep -E "/20536" | tail -1)
+              procs=$(ps -eo etimes,rss,args --no-headers 2>/dev/null | grep -E "python|mutmut" | grep -v grep | head -8 | tr '\n' "|")
+              printf '::notice title=terminated::last spinner: %s :: live procs: %s\n' "$last" "$procs"
+            fi
+            rm -f "$progress_file"
+          }
+          trap 'was_sigterm=1; exit 143' TERM
+          trap 'on_exit' EXIT
+          # Same 5 GB per-process bound as the gate jobs (loop mutants in
+          # advisory files can run away the same way).
+          ulimit -v 5242880
+          make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}" 2>&1 \
+            | tr '\r' '\n' \
+            | while IFS= read -r line; do
+                printf '%s\n' "$line"
+                printf '%s\n' "$line" >> "$progress_file"
+                phase=""
+                case "$line" in
+                  *Generating*) phase=generating ;;
+                  *"Running stats"*) phase=stats ;;
+                  */20536*) phase=running ;;
+                esac
+                if [ -n "$phase" ] && [ "$phase" != "$last_phase" ]; then
+                  printf '::notice title=phase::%s\n' "$phase"
+                  last_phase=$phase
+                fi
+                if [ "$phase" = "running" ]; then
+                  frames=$((frames + 1))
+                  if [ $((frames % 900)) -eq 0 ]; then
+                    printf '::notice title=progress::%s\n' "$line"
+                  fi
+                fi
+              done
       - name: Report advisory survivors
         if: always()
         run: |
-          echo "### Advisory surviving mutants (cas/tokenizer/functions)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Advisory surviving mutants — ${{ matrix.file }}" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          python -m mutmut results >> "$GITHUB_STEP_SUMMARY" || true
+          python -m mutmut results | grep -v ': not checked' >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"

@@ -112,6 +112,7 @@ jobs:
         # got and whether memory climbed.
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          progress_file=$(mktemp)
           (
             while sleep 300; do
               printf '::notice title=resources::mem_used=%sMB load=%s\n' \
@@ -120,7 +121,23 @@ jobs:
             done
           ) &
           resources_logger=$!
-          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          # A mid-run SIGTERM (the hosted-runner reaper) would otherwise kill
+          # bash before any trap runs: trap TERM so we exit in an orderly way
+          # and the EXIT trap can annotate what was alive at the moment of
+          # death — last spinner position plus the live python processes —
+          # since the job log itself does not survive.
+          was_sigterm=0
+          on_exit() {
+            kill "$resources_logger" 2>/dev/null || true
+            if [ "$was_sigterm" = 1 ]; then
+              last=$(tr '\r' '\n' < "$progress_file" 2>/dev/null | grep -E "/20536" | tail -1)
+              procs=$(ps -eo etimes,rss,args --no-headers 2>/dev/null | grep -E "python|mutmut" | grep -v grep | head -8 | tr '\n' "|")
+              printf '::notice title=terminated::last spinner: %s :: live procs: %s\n' "$last" "$procs"
+            fi
+            rm -f "$progress_file"
+          }
+          trap 'was_sigterm=1; exit 143' TERM
+          trap 'on_exit' EXIT
           # MUTMUT_MAX_CHILDREN=3 on evaluator legs: their batteries
           # (mpmath precision, huge-int overflow) transiently spike ~3.9 GB
           # per child, and 4 concurrent children exceed the 16 GB runner
@@ -131,6 +148,7 @@ jobs:
             | tr '\r' '\n' \
             | while IFS= read -r line; do
                 printf '%s\n' "$line"
+                printf '%s\n' "$line" >> "$progress_file"
                 phase=""
                 case "$line" in
                   *Generating*) phase=generating ;;
@@ -143,7 +161,7 @@ jobs:
                 fi
                 if [ "$phase" = "running" ]; then
                   frames=$((frames + 1))
-                  if [ $((frames % 300)) -eq 0 ]; then
+                  if [ $((frames % 60)) -eq 0 ]; then
                     printf '::notice title=progress::%s\n' "$line"
                   fi
                 fi
@@ -262,6 +280,7 @@ jobs:
         # gate jobs.
         run: |
           echo "runner: $(nproc) cpus, $(free -m | awk '/^Mem:/{print $2}') MB ram, $(df -h . | awk 'NR==2{print $4}') disk free"
+          progress_file=$(mktemp)
           (
             while sleep 300; do
               printf '::notice title=resources::mem_used=%sMB load=%s\n' \
@@ -270,11 +289,25 @@ jobs:
             done
           ) &
           resources_logger=$!
-          trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          # Same death-state annotation as the gate jobs: a reaped step
+          # records its last spinner position and live processes.
+          was_sigterm=0
+          on_exit() {
+            kill "$resources_logger" 2>/dev/null || true
+            if [ "$was_sigterm" = 1 ]; then
+              last=$(tr '\r' '\n' < "$progress_file" 2>/dev/null | grep -E "/20536" | tail -1)
+              procs=$(ps -eo etimes,rss,args --no-headers 2>/dev/null | grep -E "python|mutmut" | grep -v grep | head -8 | tr '\n' "|")
+              printf '::notice title=terminated::last spinner: %s :: live procs: %s\n' "$last" "$procs"
+            fi
+            rm -f "$progress_file"
+          }
+          trap 'was_sigterm=1; exit 143' TERM
+          trap 'on_exit' EXIT
           make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}" 2>&1 \
             | tr '\r' '\n' \
             | while IFS= read -r line; do
                 printf '%s\n' "$line"
+                printf '%s\n' "$line" >> "$progress_file"
                 phase=""
                 case "$line" in
                   *Generating*) phase=generating ;;
@@ -287,7 +320,7 @@ jobs:
                 fi
                 if [ "$phase" = "running" ]; then
                   frames=$((frames + 1))
-                  if [ $((frames % 300)) -eq 0 ]; then
+                  if [ $((frames % 60)) -eq 0 ]; then
                     printf '::notice title=progress::%s\n' "$line"
                   fi
                 fi

@@ -138,11 +138,17 @@ jobs:
           }
           trap 'was_sigterm=1; exit 143' TERM
           trap 'on_exit' EXIT
+          # Bound every process (mutmut workers and the python -S CLI
+          # grandchildren they spawn) to 5 GB of virtual memory. _to_rpn-class
+          # loop mutants (pop -> append) grow lists at GB/s and would OOM the
+          # 16 GB runner before mutmut's ~22 s wall-timeout fires — that is
+          # what kept killing eval-to-rpn-b at exit 143. Verified locally:
+          # verdicts are byte-identical with and without the cap.
+          ulimit -v 5242880
           # MUTMUT_MAX_CHILDREN=3 on evaluator legs: their batteries
           # (mpmath precision, huge-int overflow) transiently spike ~3.9 GB
-          # per child, and 4 concurrent children exceed the 16 GB runner
-          # (eval-to-rpn-b died 3/3 on memory before this cap). Other legs
-          # never spiked and keep the default of 4.
+          # per child, and 4 concurrent children exceed the 16 GB runner.
+          # Other legs never spiked and keep the default of 4.
           MUTMUT_MAX_CHILDREN="${{ matrix.children || 4 }}" \
             make mutation MUTATION_GLOBS="${{ matrix.glob }}" 2>&1 \
             | tr '\r' '\n' \
@@ -217,6 +223,8 @@ jobs:
           ) &
           resources_logger=$!
           trap 'kill "$resources_logger" 2>/dev/null || true' EXIT
+          # Same 5 GB per-process bound as the default-path legs.
+          ulimit -v 5242880
           if [ "$FULL_RUN" = "true" ]; then
             make mutation MUTATION_GLOBS=""
           elif [ -n "$GATE_GLOBS" ]; then
@@ -303,6 +311,9 @@ jobs:
           }
           trap 'was_sigterm=1; exit 143' TERM
           trap 'on_exit' EXIT
+          # Same 5 GB per-process bound as the gate jobs (loop mutants in
+          # advisory files can run away the same way).
+          ulimit -v 5242880
           make mutation-advisory PYTHON=$(which python) MUTATION_ADVISORY_GLOBS="${{ matrix.glob }}" 2>&1 \
             | tr '\r' '\n' \
             | while IFS= read -r line; do

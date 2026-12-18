@@ -261,7 +261,11 @@ jobs:
     if: ${{ !inputs.full_run && !inputs.gate_globs }}
     name: mutation-advisory (${{ matrix.file }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # cas (~4,025 mutants) and tokenizer (hypothesis-heavy) need ~90 minutes;
+    # a timeout marks the job cancelled, which continue-on-error does NOT
+    # tolerate (the run itself would show cancelled), so keep this well above
+    # their measured completion times.
+    timeout-minutes: 150
     continue-on-error: true
     strategy:
       fail-fast: false

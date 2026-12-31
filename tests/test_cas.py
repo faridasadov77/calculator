@@ -1865,3 +1865,94 @@ def test_text_result_reports_have_no_algebraic_views() -> None:
     assert report["simplified"] == "0b101"
     assert set(report) == {"expression", "simplified", "variables"}
     assert report["variables"] == ()
+
+
+# ---------------------------------------------------------------------------
+# Public-boundary error normalisation.
+# ---------------------------------------------------------------------------
+
+# ``zoo`` (ComplexInfinity) is a valid input that reaches SymPy code paths
+# whose exceptions were raised outside every best-effort guard: the Risch
+# integrator fails with ``AttributeError`` and an asymptotic series with
+# ``PoleError``. Both escaped the public API as raw tracebacks.
+_BACKEND_FAILURE_CASES: list[tuple[str, str, dict[str, Any]]] = [
+    ("zoo**x", "integrate", {}),
+    ("zoo**x", "analyze", {}),
+    ("binomial(zoo,x)", "series", {"point": "0", "order": 3}),
+]
+
+
+@pytest.mark.parametrize(("expression", "operation", "options"), _BACKEND_FAILURE_CASES)
+def test_public_cas_boundary_translates_backend_failures(
+    expression: str, operation: str, options: dict[str, Any]
+) -> None:
+    """A backend exception must never escape as anything but CalculatorError."""
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation(expression, operation, **options)
+    error = caught.value
+    assert error.code == "cas_backend_error"
+    assert set(error.details) == {"operation", "error"}
+    assert error.details["operation"] == "symbolic operation"
+    assert "could not process" in error.localized("en")
+    assert "işleyemedi" in error.localized("tr")
+
+
+def test_solver_and_session_translate_sympy_key_errors() -> None:
+    """``i**x = y`` used to leak SymPy's internal ``KeyError: zoo``.
+
+    ``KeyError`` was missing from the expected-error set, so the solver's own
+    guard let it through and the CLI printed a traceback and exited 1.
+    """
+    with pytest.raises(CalculatorError) as caught:
+        symbolic_operation("i**x = y", "solve")
+    assert caught.value.code == "cas_operation_error"
+
+    session = SymbolicSession()
+    with pytest.raises(CalculatorError):
+        session.evaluate("i**x = y")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        (["--integrate", "-e", "zoo**x"], "cas_backend_error"),
+        (["--series", "x", "0", "3", "-e", "binomial(zoo,x)"], "cas_backend_error"),
+        (["--analyze", "-e", "zoo**x"], "cas_backend_error"),
+        (["-e", "i**x = y"], "cas_operation_error"),
+    ],
+)
+def test_cli_reports_backend_failures_without_a_traceback(
+    arguments: list[str], code: str
+) -> None:
+    """The CLI turns a backend failure into its normal one-line error."""
+    stdout, stderr = StringIO(), StringIO()
+    status = cli_module.run(
+        ["--language", "en", *arguments], stdout=stdout, stderr=stderr
+    )
+    assert status == 1
+    assert stdout.getvalue() == ""
+    rendered = stderr.getvalue()
+    assert "Traceback" not in rendered
+    assert "Error: " in rendered
+    assert "__main__" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("arguments", "code"),
+    [
+        (["--integrate", "-e", "zoo**x"], "cas_backend_error"),
+        (["-e", "i**x = y"], "cas_operation_error"),
+    ],
+)
+def test_json_mode_encodes_backend_failures(arguments: list[str], code: str) -> None:
+    stdout, stderr = StringIO(), StringIO()
+    status = cli_module.run(
+        ["--language", "en", "--json", *arguments],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 1
+    record = json.loads(stdout.getvalue())
+    assert record["ok"] is False
+    assert record["error"]["code"] == code
+    assert "Traceback" not in stderr.getvalue()

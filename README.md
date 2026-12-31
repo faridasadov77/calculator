@@ -691,8 +691,25 @@ CLI reports which limit was hit (for example `at most 5242880 bytes`) and
 exits 1. Atomic replacement means readers never see a partial JSON file; a
 failure before replacement leaves the previous file intact. If an existing
 CLI session file cannot be read or validated, the CLI warns and will not
-overwrite it. Explicit session-related CLI flags override stored session
-settings.
+overwrite it. A value the decoder cannot rebuild (for example a function
+argument of the wrong shape) is rejected before any state changes, and one
+that would require unbounded work (`factorial(1000000)` as a stored function
+call) is rejected by the same factorial, argument-size, and arity limits the
+CAS parser applies, so loading a crafted file cannot stall the process.
+
+Settings resolve in a fixed order, per setting:
+
+1. an explicit CLI flag (`--precision`, `--number-style`, `--angle-unit`,
+   `--bit-width`, `--unit-prefixes`, ...), and for number style the
+   `main(..., style=...)` embedding argument;
+2. the value stored in `--session-file`, for the settings that session format
+   records;
+3. the value from `--config`;
+4. `CALCULATOR_NUMBER_STYLE`, then the built-in default.
+
+A session file is therefore a saved environment: it overrides a config file
+unless the flag is given explicitly. Pass the flag when a script must win over
+a previously saved session.
 
 CLI defaults can be stored in a JSON config file selected with
 `--config PATH`; it is not loaded implicitly. Supported keys are `style`,

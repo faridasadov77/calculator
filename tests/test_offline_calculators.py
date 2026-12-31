@@ -637,3 +637,74 @@ def test_every_decimal_overflow_is_reported_as_a_calculator_error() -> None:
 def test_calorie_needs_still_accepts_values_inside_the_context_range() -> None:
     # The guard must not narrow the accepted range: 5e48 still rounds fine.
     assert estimate_calorie_needs(Decimal("5e48"), 175, 30, "male", "active")
+
+
+def _high_precision_triangle_area(
+    a: Decimal, b: Decimal, c: Decimal, digits: int = 200
+) -> Decimal:
+    """Independent Heron reference at ``digits`` significant digits."""
+    with localcontext() as context:
+        context.prec = digits
+        semiperimeter = (a + b + c) / 2
+        product = (
+            semiperimeter
+            * (semiperimeter - a)
+            * (semiperimeter - b)
+            * (semiperimeter - c)
+        )
+        return +product.sqrt()
+
+
+def test_triangle_area_stays_accurate_for_skinny_triangles() -> None:
+    """Heron's formula lost 41% of the area on a nearly degenerate triangle.
+
+    ``sqrt(s(s-a)(s-b)(s-c))`` subtracts nearly equal values, so for sides
+    ``1, 1, 2 - 1e-49`` the ``s - c`` factor was rounded from ``5e-50`` and the
+    area came out ``4.472...e-25`` instead of ``3.162...e-25``. The value below
+    is the exact-area reference computed with mpmath at 120 digits.
+    """
+    skinny = (
+        Decimal(1),
+        Decimal(1),
+        Decimal("1.9999999999999999999999999999999999999999999999999"),
+    )
+    result = triangle_properties(*skinny)
+    assert result.area == Decimal(
+        "3.1622776601683793319988935444327185337195551393250E-25"
+    )
+    assert result.kind == "isosceles"
+    # Every side order must give the same area: the stable formula sorts them.
+    for sides in (
+        (skinny[1], skinny[2], skinny[0]),
+        (skinny[2], skinny[0], skinny[1]),
+    ):
+        assert triangle_properties(*sides).area == result.area
+
+
+@pytest.mark.parametrize(
+    "sides",
+    [
+        (
+            Decimal(1),
+            Decimal(1),
+            Decimal("1.00000000000000000000000000000000000000000000001"),
+        ),
+        (Decimal("1e-30"), Decimal("2e-30"), Decimal("2.9e-30")),
+        (
+            Decimal(7),
+            Decimal("6.9999999999999999999999999999999999999999999999999"),
+            Decimal(1),
+        ),
+        (Decimal("123456789.123456789"), Decimal("123456789.123456788"), Decimal(1)),
+    ],
+)
+def test_triangle_area_matches_a_higher_precision_reference(
+    sides: tuple[Decimal, Decimal, Decimal],
+) -> None:
+    """Near-degenerate sides agree with a 200-digit Heron reference."""
+    result = triangle_properties(*sides)
+    reference = _high_precision_triangle_area(*sides)
+    relative = abs(result.area - reference) / reference
+    # The public context keeps 50 significant digits; five are the established
+    # tolerance elsewhere in this project.
+    assert relative < Decimal(1).scaleb(-44), (result.area, reference)

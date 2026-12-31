@@ -40,6 +40,24 @@ MAX_SESSION_MATRIX_DIMENSION = 128
 MAX_HISTORY_ENTRIES = MAX_SESSION_COLLECTION_ITEMS
 _MAX_SYMBOLIC_FLOAT_PRECISION = 16_384
 _SESSION_NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
+# Rebuilding a value calls allow-listed SymPy constructors, which evaluate
+# eagerly. The session-file size, node and collection caps bound bytes and
+# shapes, not CPU or memory, so a crafted value could otherwise ask for
+# ``factorial(1000000)`` and stall the loader before any evaluation starts.
+# Reconstruction therefore enforces the same kind of arity, argument-size and
+# expensive-argument limits the CAS parser applies.
+_MAX_SYMBOLIC_ARGUMENT_ARITY = 4
+_MAX_SYMBOLIC_INTEGER_ARGUMENT_BITS = 4_096
+_MAX_SYMBOLIC_POWER_EXPONENT = 10_000
+_SYMBOLIC_FUNCTION_ARGUMENT_LIMITS = {
+    # Mirrors the CAS parser's factorial/gamma/combinatorial guards.
+    "beta": 10_001,
+    "factorial": 10_000,
+    "fibonacci": 80_000,
+    "gamma": 10_001,
+    "zeta": 10_000,
+}
+
 _SYMBOLIC_ASSUMPTIONS = frozenset(
     {
         "algebraic",
@@ -473,15 +491,45 @@ def decode_symbolic_value(data: Any) -> Any:
         return _decode(data, {})
     except CalculatorError:
         raise
-    except (
-        ArithmeticError,
-        IndexError,
-        KeyError,
-        TypeError,
-        ValueError,
-        RecursionError,
-    ):
+    except Exception:  # noqa: BLE001 - any failure means an unusable value
+        # SymPy reports malformed arguments through many unrelated exception
+        # types (``AttributeError`` from ``is_Number`` on a list, ``KeyError``
+        # from internal caches, ``TypeError`` from a wrong arity, ...). A
+        # stored value that cannot be rebuilt is a malformed input, never an
+        # internal error, so every backend failure becomes one stable code.
         raise _unsupported() from None
+
+
+def _checked_arguments(sympy: Any, name: str, args: list[Any]) -> None:
+    """Reject argument shapes that would make reconstruction expensive or fatal.
+
+    A decoded argument must be something SymPy can consume (a ``Basic`` or a
+    plain Python scalar). Containers of a different kind are malformed input,
+    not symbolic values, and callers must see a calculator error rather than
+    whatever attribute error SymPy happens to raise for them.
+    """
+    if len(args) > _MAX_SYMBOLIC_ARGUMENT_ARITY:
+        raise _unsupported()
+    limit = _SYMBOLIC_FUNCTION_ARGUMENT_LIMITS.get(name)
+    for argument in args:
+        # The encoder only ever nests symbolic expressions and numbers inside
+        # a function node, so anything that is not an ``Expr`` (a set, a
+        # matrix, or a plain list from a hand-edited file) is malformed.
+        if not isinstance(argument, sympy.Expr):
+            raise _unsupported()
+        if not getattr(argument, "is_Integer", False):
+            continue
+        value = int(argument)
+        if abs(value).bit_length() > _MAX_SYMBOLIC_INTEGER_ARGUMENT_BITS:
+            raise _unsupported()
+        if limit is not None and value > limit:
+            raise _unsupported()
+    if name == "Pow" and len(args) >= 2:
+        exponent = args[1]
+        if getattr(exponent, "is_Integer", False) and (
+            abs(int(exponent)) > _MAX_SYMBOLIC_POWER_EXPONENT
+        ):
+            raise _unsupported()
 
 
 def _decode_integer_text(value: Any) -> int:
@@ -511,6 +559,9 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
             constructor = constructors.get(data["op"])
             if constructor is None:
                 raise _unsupported()
+            if not args:
+                raise _unsupported()
+            _checked_arguments(sympy, data["op"], args)
             return constructor(*args)
         name = data["func"]
         if not isinstance(name, str):
@@ -518,9 +569,11 @@ def _decode(data: Any, local_symbols: dict[str, Any]) -> Any:
         if name in DISPLAY_FUNCTIONS:
             # Bit-formatting helpers are unevaluated SymPy nodes with no
             # attribute of their own; only the allow-listed names exist.
+            _checked_arguments(sympy, name, args)
             return sympy.Function(name)(*args)
         if name not in _SYMBOLIC_FUNCTIONS:
             raise _unsupported()
+        _checked_arguments(sympy, name, args)
         return getattr(sympy, name)(*args)
     if len(data) != 1:
         raise _unsupported()

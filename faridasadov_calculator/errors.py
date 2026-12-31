@@ -213,6 +213,10 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Matris satırlarının sütun sayıları eşit olmalıdır",
         "Matrix rows must have the same number of columns",
     ),
+    "cas_backend_error": (
+        "Sembolik motor bu ifadeyi işleyemedi ({operation}; {error})",
+        "The symbolic engine could not process this expression ({operation}; {error})",
+    ),
     "cas_operation_error": (
         "Sembolik '{operation}' işlemi çözülemedi",
         "Symbolic '{operation}' operation could not be completed",

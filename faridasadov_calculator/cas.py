@@ -8,6 +8,7 @@ functions, so names, attributes, imports, and Python statements are not executab
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import math
 import re
@@ -19,7 +20,7 @@ from datetime import timedelta as _timedelta
 from decimal import Decimal
 from fractions import Fraction
 from types import MappingProxyType
-from typing import Any, Callable
+from typing import Any, Callable, ParamSpec, TypeVar
 
 from .errors import CalculatorError
 from .evaluator import _PRECEDENCE, _validate_operation_limit
@@ -291,6 +292,7 @@ def _expected_sympy_errors() -> tuple[type[Exception], ...]:
         ArithmeticError,
         AttributeError,
         IndexError,
+        KeyError,
         matrix_error,
         NotImplementedError,
         polynomial_error,
@@ -300,6 +302,48 @@ def _expected_sympy_errors() -> tuple[type[Exception], ...]:
         RuntimeError,
         pole_error,
     )
+
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _backend_failure(operation: str, error: BaseException) -> CalculatorError:
+    """Describe an unexpected SymPy failure with a stable calculator code."""
+    return CalculatorError(
+        "cas_backend_error", operation=operation, error=type(error).__name__
+    )
+
+
+def _backend_error_boundary(
+    operation: str,
+) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """Translate backend exceptions at a public CAS boundary.
+
+    SymPy raises a wide and version-dependent set of exceptions (``KeyError``,
+    ``AttributeError``, ``PoleError``, ``NotImplementedError``, ...) from calls
+    the existing best-effort guards do not wrap. Callers must only ever see
+    :class:`CalculatorError`, so every public entry point converts anything
+    else into ``cas_backend_error`` instead of leaking a traceback. Intentional
+    calculator errors pass through untouched.
+
+    ``ParamSpec`` keeps each decorated function's own signature, so the
+    wrappers stay type-checked against their real parameters.
+    """
+
+    def decorate(function: Callable[_P, _R]) -> Callable[_P, _R]:
+        @functools.wraps(function)
+        def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                return function(*args, **kwargs)
+            except CalculatorError:
+                raise
+            except Exception as error:  # noqa: BLE001 - backend translation
+                raise _backend_failure(operation, error) from None
+
+        return wrapper
+
+    return decorate
 
 
 def _normalise_assumptions(
@@ -1037,6 +1081,7 @@ def _latex_to_expression(
         raise CalculatorError("invalid_expression") from None
 
 
+@_backend_error_boundary("latex input")
 def parse_latex(
     expression: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
@@ -2473,6 +2518,7 @@ def _check_result_size(sympy: Any, result: Any) -> None:
         raise CalculatorError("cas_limit", limit=MAX_CAS_RESULT_OPERATIONS)
 
 
+@_backend_error_boundary("expression parsing")
 def parse_symbolic(
     expression: str,
     style: NumberStyle | str = NumberStyle.DECIMAL_POINT,
@@ -3329,6 +3375,7 @@ def _analyse_matrix(sympy: Any, expression: Any, analysis: dict[str, Any]) -> No
             del analysis[key]
 
 
+@_backend_error_boundary("symbolic operation")
 def symbolic_operation(
     expression: str,
     operation: str = "evaluate",
@@ -3853,6 +3900,7 @@ class SymbolicSession:
         self._record(result)
         return result
 
+    @_backend_error_boundary("session expression")
     def evaluate(
         self, expression: str, *, max_operations: int = MAX_CAS_OPERATIONS
     ) -> Any:

@@ -136,10 +136,21 @@ lossy float conversion; calculation errors go to stderr as structured JSON.
 
 ## Structured errors
 
-Every failure raises `CalculatorError` (a `ValueError` subclass) with a stable
-`code`, an optional zero-based `position` into the input, and a `details`
-mapping whose keys depend on the code. Never parse the human-readable message;
-branch on `code` and read the documented detail keys.
+Every failure the calculator can attribute to the input, the settings, or a
+limit raises `CalculatorError` (a `ValueError` subclass) with a stable `code`,
+an optional zero-based `position` into the input, and a `details` mapping whose
+keys depend on the code. Never parse the human-readable message; branch on
+`code` and read the documented detail keys.
+
+That includes the symbolic layer: symbolic operations, LaTeX input, and
+symbolic sessions translate anything the SymPy backend raises (for example
+`KeyError`, `PoleError`, or `AttributeError` from an unsupported
+transformation) into `cas_backend_error`, so a valid expression never escapes
+the API as a raw backend traceback. Session files are covered too: a value that
+cannot be rebuilt reports `calculator_input` with `parameter="session file"`
+instead of a deserialisation error. An exception outside `CalculatorError`
+therefore means a bug in the calculator rather than bad input — do not use it
+as a signal for user errors.
 
 ```python
 from faridasadov_calculator import CalculatorError, evaluate_expression
@@ -175,6 +186,7 @@ The most useful detail keys, by code:
 | `incompatible_units` | `source`, `target` |
 | `cas_limit` | `limit` |
 | `cas_operation_error` | `operation` |
+| `cas_backend_error` | `operation` (which CAS entry point), `error` (backend exception type) |
 | `cas_unknown_function` | `function` |
 
 `error.localized("en")` and `error.localized("tr")` render the message in the
@@ -248,7 +260,14 @@ def calculate(expression: str) -> dict[str, object]:
             "message": error.localized("en"),
             "position": error.position,
         }
+    except Exception:  # a calculator bug must not become a 500 or a traceback
+        return {"error": "internal_error", "message": "Calculation failed"}
 ```
+
+Return the same opaque `internal_error` for anything outside `CalculatorError`:
+the calculator translates its own expected failures, so a remaining exception is
+a defect and its message must not reach the client. Log it server-side instead.
+
 
 ## Statistics and combinatorics
 

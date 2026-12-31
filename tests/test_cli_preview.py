@@ -321,3 +321,62 @@ def test_json_terminal_input_does_not_create_preview_reader(
 
     assert cli.run(["--language", "en", "--json"]) == 0
     assert stdout.getvalue().strip() == ('{"ok":true,"result":5,"number_type":"float"}')
+
+
+def test_symbolic_preview_skips_equations_and_queries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CAS toolbar must not run the solver on every keystroke.
+
+    The numeric preview already skipped equation buffers; the symbolic preview
+    evaluated everything that did not end in ``?``, so typing an equation ran a
+    full solve (and its expensive SymPy transforms) for a text result the
+    toolbar never displays.
+    """
+    import prompt_toolkit
+    from prompt_toolkit.formatted_text import FormattedText
+
+    from faridasadov_calculator import cas
+
+    class FakePromptSession:
+        def __init__(self) -> None:
+            self.default_buffer = SimpleNamespace(text="i**x = y")
+
+        def prompt(
+            self, prompt: str, *, bottom_toolbar: Callable[[], FormattedText]
+        ) -> str:
+            self.bottom_toolbar = bottom_toolbar
+            return str(self.default_buffer.text)
+
+    fake = FakePromptSession()
+    monkeypatch.setattr(prompt_toolkit, "PromptSession", lambda: fake)
+
+    evaluated: list[str] = []
+    original_evaluate = cas.SymbolicSession.evaluate
+
+    def spy(self: cas.SymbolicSession, expression: str, **kwargs: object) -> object:
+        evaluated.append(expression)
+        return original_evaluate(self, expression, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cas.SymbolicSession, "evaluate", spy)
+    source = SymbolicSession()
+
+    reader = _create_symbolic_preview_reader(source, "en", max_operations=None)
+    assert reader is not None
+    assert reader("expression: ") == "i**x = y"
+    assert fake.bottom_toolbar() == FormattedText([])
+    assert evaluated == []
+
+    fake.default_buffer.text = "x^2 = 4"
+    assert fake.bottom_toolbar() == FormattedText([])
+    assert evaluated == []
+
+    fake.default_buffer.text = "x^2?"
+    assert fake.bottom_toolbar() == FormattedText([])
+    assert evaluated == []
+
+    fake.default_buffer.text = "x + ans"
+    assert fake.bottom_toolbar() == FormattedText(
+        [("class:bottom-toolbar", " Preview: ans + x ")]
+    )
+    assert evaluated == ["x + ans"]

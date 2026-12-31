@@ -762,7 +762,12 @@ def _asin(a: float | Decimal) -> float | Decimal:
                 return +(_decimal_pi(_decimal_context().prec) / 2)
             if a == -1:
                 return +(-_decimal_pi(_decimal_context().prec) / 2)
-            return _decimal_atan(a / (Decimal(1) - a * a).sqrt())
+            # asin(a) = 2*atan(a / (1 + sqrt(1 - a*a))). The radicand is
+            # factored as (1-a)(1+a): forming ``a*a`` first rounds away the
+            # tiny difference between neighbouring squares, so for ``a`` one
+            # ulp below 1 the square root lost most of its significant digits.
+            root = ((Decimal(1) - a) * (Decimal(1) + a)).sqrt()
+            return +(2 * _decimal_atan(a / (Decimal(1) + root)))
     return math.asin(a)
 
 
@@ -771,8 +776,18 @@ def _acos(a: float | Decimal) -> float | Decimal:
         return _raise_domain_error()
     if isinstance(a, Decimal):
         with localcontext(_decimal_context()):
-            asin_value = cast(Decimal, _asin(a))
-            return +(_decimal_pi(_decimal_context().prec) / 2 - asin_value)
+            if a == 1:
+                return Decimal(0)
+            if a == -1:
+                return +_decimal_pi(_decimal_context().prec)
+            # acos(a) = 2*atan(sqrt((1-a)/(1+a))). Deriving it from
+            # ``pi/2 - asin(a)`` subtracts two nearly equal values, which
+            # discards almost every significant digit for ``a`` close to 1
+            # (acos(1 - 1e-26) kept only ~23 of 50 digits). Both differences
+            # here are exact or nearly exact, so the result stays accurate at
+            # the domain edges as well as at the centre.
+            ratio = (Decimal(1) - a) / (Decimal(1) + a)
+            return +(2 * _decimal_atan(ratio.sqrt()))
     return math.acos(a)
 
 

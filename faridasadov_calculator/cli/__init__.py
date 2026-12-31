@@ -892,7 +892,15 @@ def _create_symbolic_preview_reader(
 
     def bottom_toolbar() -> FormattedText:
         expression = prompt_session.default_buffer.text
-        if not expression.strip() or expression.rstrip().endswith("?"):
+        # ``?`` reports and equations are skipped before any evaluation, just
+        # like the numeric toolbar: a report is never displayed, and a solved
+        # equation would run the whole solver (plus its expensive SymPy
+        # transforms) on every keystroke for a result the toolbar cannot show.
+        if (
+            not expression.strip()
+            or expression.rstrip().endswith("?")
+            or _preview_solves_equation(expression)
+        ):
             return FormattedText([])
         preview_session = _SymbolicPreviewSession(session, expression)
         try:

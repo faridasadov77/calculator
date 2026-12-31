@@ -4,6 +4,7 @@ import importlib
 import io
 import json
 import os
+import time
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -541,3 +542,171 @@ def test_a_cas_session_file_round_trips_text_and_bit_formatting_values(
     # Text is not algebra: a later reference sees a symbol, like the numeric
     # session's solver does with a stored string.
     assert restored.evaluate("b + 1") == sympy.Symbol("b") + 1
+
+
+def test_decoder_rejects_malformed_symbolic_argument_shapes() -> None:
+    """A container where a function argument belongs is malformed input.
+
+    ``decode_symbolic_value({"func": "sin", "args": [{"list": ...}]})`` used to
+    raise ``AttributeError: 'list' object has no attribute 'is_Number'`` from
+    inside SymPy, because the decoder only caught a subset of backend errors.
+    Every unusable value must instead report ``calculator_input``.
+    """
+    malformed: list[Any] = [
+        {"func": "sin", "args": [{"list": [{"int": "1"}]}]},
+        {"func": "sin", "args": [{"dict": [[{"int": "1"}, {"int": "2"}]]}]},
+        {"func": "sin", "args": [{"tuple": []}]},
+        {"func": "atan2", "args": [{"int": "1"}, {"set": [{"int": "2"}]}]},
+        {"func": "sin", "args": []},
+        {"func": "sin", "args": [{"int": "1"}] * 5},
+        {"func": "sin", "args": [{"bool": True}]},
+        # A set is a ``Basic`` but not an ``Expr``: it has no argument slot.
+        {
+            "func": "sin",
+            "args": [{"interval": [{"int": "1"}, {"int": "2"}, True, False]}],
+        },
+        {"func": "sin", "args": [{"str": "x"}]},
+        {"func": "sin", "args": [{"float_num": "1.5"}]},
+        {"op": "Add", "args": []},
+        {"op": "Add", "args": [{"list": []}]},
+        {"op": "Pow", "args": [{"int": "2"}]},
+        {"op": "Pow", "args": [{"symbol": ["x", {}]}, {"list": []}]},
+    ]
+    for payload in malformed:
+        with pytest.raises(CalculatorError) as caught:
+            persistence.decode_symbolic_value(payload)
+        assert caught.value.code == "calculator_input"
+        assert caught.value.details["parameter"] == "session file"
+
+
+def test_decoder_bounds_work_before_calling_sympy() -> None:
+    """File-size limits bound bytes, not CPU, so constructors are bounded too.
+
+    A crafted value equivalent to ``factorial(1000000)`` ran for more than five
+    seconds inside ``decode_symbolic_value``; the same class of value now fails
+    immediately instead of becoming a denial-of-service vector.
+    """
+    expensive: list[Any] = [
+        {"func": "factorial", "args": [{"int": "1000000"}]},
+        {"func": "gamma", "args": [{"int": "1000000"}]},
+        {"func": "fibonacci", "args": [{"int": "1000000"}]},
+        {"op": "Pow", "args": [{"int": "2"}, {"int": "10000000"}]},
+        {"func": "sin", "args": [{"int": "1" + "0" * 2000}]},
+    ]
+    for payload in expensive:
+        started = time.monotonic()
+        with pytest.raises(CalculatorError):
+            persistence.decode_symbolic_value(payload)
+        assert time.monotonic() - started < 1.0
+
+
+def test_decoder_still_round_trips_supported_function_values() -> None:
+    """The new argument checks must not narrow what the encoder writes."""
+    values = [
+        sympy.sin(sympy.Symbol("x")),
+        sympy.atan2(sympy.Integer(1), sympy.Integer(2)),
+        sympy.log(sympy.Symbol("x"), sympy.Integer(2)),
+        sympy.factorial(20),
+        sympy.fibonacci(30),
+        sympy.sqrt(2),
+        sympy.Function("to_binary")(sympy.Integer(5)),
+    ]
+    for value in values:
+        assert (
+            persistence.decode_symbolic_value(persistence.encode_symbolic_value(value))
+            == value
+        )
+
+
+def test_cli_rejects_malformed_symbolic_session_without_overwriting(
+    tmp_path: Path,
+) -> None:
+    """A bad value warns and is kept on disk instead of crashing the CLI."""
+    session = SymbolicSession()
+    session.evaluate("keep = 3")
+    document = persistence.session_to_data(session)
+    document["variables"]["x"] = {
+        "func": "sin",
+        "args": [{"list": [{"int": "1"}]}],
+    }
+    path = tmp_path / "session.json"
+    original = json.dumps(document)
+    path.write_text(original, encoding="utf-8")
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = run(
+        ["--language", "en", "--cas", "--session-file", str(path), "-e", "keep + 1"],
+        stdout=stdout,
+        stderr=stderr,
+    )
+    assert status == 0
+    assert "Warning: could not load session file" in stderr.getvalue()
+    assert "Traceback" not in stderr.getvalue()
+    # The rejected file leaves no partial state behind: ``keep`` stays a free
+    # symbol instead of becoming a variable with a half-decoded value.
+    assert stdout.getvalue().startswith("Result: ")
+    assert path.read_text(encoding="utf-8") == original
+
+
+def test_session_file_settings_take_precedence_over_config_values(
+    tmp_path: Path,
+) -> None:
+    """Pin the documented order: flag, then session file, then config.
+
+    The CLI only forwards *explicit* flags to ``load_session_data``, so a stored
+    session setting beats a ``--config`` value, while an explicit flag beats
+    both. This order was undocumented and untested.
+    """
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        json.dumps({"precision": 40, "style": "comma", "unit_prefixes": True}),
+        encoding="utf-8",
+    )
+    session = CalculatorSession(precision=20, style="point")
+    session_path = session.save_to(tmp_path / "session.json")
+
+    def evaluate(arguments: list[str]) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        status = run(["--language", "en", *arguments], stdout=stdout, stderr=stderr)
+        return status, stdout.getvalue().strip(), stderr.getvalue().strip()
+
+    third_with_40_digits = "0.3333333333333333333333333333333333333333"
+    # Config alone reaches the evaluator.
+    assert evaluate(["--config", str(config_path), "-e", "1/3"])[1] == (
+        "Result: " + third_with_40_digits
+    )
+    # The stored session precision (20 digits) wins over the config value.
+    status, rendered, _ = evaluate(
+        ["--config", str(config_path), "--session-file", str(session_path), "-e", "1/3"]
+    )
+    assert status == 0
+    assert rendered == "Result: 0.33333333333333333333"
+    # The stored point style wins over the config's comma style.
+    assert (
+        evaluate(
+            [
+                "--config",
+                str(config_path),
+                "--session-file",
+                str(session_path),
+                "-e",
+                "1.5",
+            ]
+        )[1]
+        == "Result: 1.5"
+    )
+    # An explicit flag beats both.
+    assert (
+        evaluate(
+            [
+                "--config",
+                str(config_path),
+                "--session-file",
+                str(session_path),
+                "--precision",
+                "30",
+                "-e",
+                "1/3",
+            ]
+        )[1]
+        == "Result: 0.333333333333333333333333333333"
+    )

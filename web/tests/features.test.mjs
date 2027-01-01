@@ -166,8 +166,8 @@ test("CAS: cebir, çarpanlara ayırma, sadeleştirme", () => {
 test("CAS: türev, integral, limit, seri", () => {
   assert.equal(value({ cas: true }, "diff(x^3 + 2*x, x)"), "3*x^2 + 2");
   assert.equal(value({ cas: true }, "diff(sin(x)*x, x)"), "cos(x)*x + sin(x)");
-  assert.equal(value({ cas: true }, "integrate(x^2, x)"), "x^2/3");
-  assert.equal(value({ cas: true }, "integrate(1/x, x)"), "ln(x)");
+  assert.equal(value({ cas: true }, "integrate(x^2, x)"), "x^3/3");
+  assert.equal(value({ cas: true }, "integrate(1/x, x)"), "log(x)");
   assert.equal(value({ cas: true }, "integrate(1/(x^2 + 1), x)"), "atan(x)");
   assert.equal(value({ cas: true }, "limit(sin(x)/x, x, 0)"), "1");
   assert.equal(value({ cas: true }, "limit((x^2 - 1)/(x - 1), x, 1)"), "2");
@@ -181,7 +181,7 @@ test("CAS: denklem çözme ve üstel denklemler", () => {
   assert.equal(value({ cas: true }, "solve(x^3 - 6*x^2 + 11*x - 6, x)"), "[1, 2, 3]");
   assert.equal(value({ cas: true }, "solve(x^2 + 1, x)"), "[i, -i]");
   assert.equal(value({ cas: true }, "solve(2^x = 8, x)"), "[3]");
-  assert.equal(value({ cas: true }, "nsolve(x^2 - 2, x, 1)"), "1.41421356237309");
+  assert.equal(value({ cas: true }, "nsolve(x^2 - 2, x, 1)"), "1.41421356237310");
 });
 
 test("CAS: fonksiyon tanımı, atama, analiz raporu ve geçmiş", () => {

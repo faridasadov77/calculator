@@ -704,7 +704,7 @@ export function printNode(node, parentPrec = 0) {
     case "pow":
       return printPow(node, parentPrec);
     case "fn": {
-      const name = DISPLAY_FUNCTION_NAMES[node.name] ?? node.name;
+      const name = node.name === "ln" ? "log" : (DISPLAY_FUNCTION_NAMES[node.name] ?? node.name);
       return `${name}(${node.args.map((arg) => printNode(arg, 0)).join(", ")})`;
     }
     case "str":

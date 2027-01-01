@@ -48,12 +48,13 @@ test("yayın ağacındaki tüm yerel varlıklar bulunur", () => {
     "js/complex.js",
     "js/decimal.js",
     "js/engine.js",
+    "js/latex.js",
     "js/tools.js",
     "js/units.js",
   ]);
   const { missing, checked } = checkSiteAssets("web");
   assert.deepEqual(missing, []);
-  assert.ok(checked >= 8, "index.html ve yedi modül denetlenir");
+  assert.ok(checked >= 9, "index.html ve sekiz modül denetlenir");
 });
 
 test("eksik modül veya varlık eksik olarak bildirilir", () => {

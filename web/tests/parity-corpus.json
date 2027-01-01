@@ -1,0 +1,585 @@
+[
+  {
+    "expr": "2+3*4"
+  },
+  {
+    "expr": "(2+3)*4"
+  },
+  {
+    "expr": "2**3**2"
+  },
+  {
+    "expr": "-2**2"
+  },
+  {
+    "expr": "10//3"
+  },
+  {
+    "expr": "-7//2"
+  },
+  {
+    "expr": "-7%2"
+  },
+  {
+    "expr": "7%-2"
+  },
+  {
+    "expr": "0.1+0.2"
+  },
+  {
+    "expr": "10/4"
+  },
+  {
+    "expr": "2(3+4)"
+  },
+  {
+    "expr": "(1+2)(3+4)"
+  },
+  {
+    "expr": "2pi"
+  },
+  {
+    "expr": "3²"
+  },
+  {
+    "expr": "10⁻²"
+  },
+  {
+    "expr": "50%"
+  },
+  {
+    "expr": "100+10%"
+  },
+  {
+    "expr": "100-10%"
+  },
+  {
+    "expr": "200*10%"
+  },
+  {
+    "expr": "√9+1"
+  },
+  {
+    "expr": "1e3+1"
+  },
+  {
+    "expr": "1_000+1"
+  },
+  {
+    "expr": "0xFF+1"
+  },
+  {
+    "expr": "0b101+1"
+  },
+  {
+    "expr": "0o17+1"
+  },
+  {
+    "expr": "sin(0)"
+  },
+  {
+    "expr": "cos(0)"
+  },
+  {
+    "expr": "tan(0)"
+  },
+  {
+    "expr": "sin(pi)"
+  },
+  {
+    "expr": "tan(pi/2)"
+  },
+  {
+    "expr": "asin(1)"
+  },
+  {
+    "expr": "acos(1)"
+  },
+  {
+    "expr": "atan(1)"
+  },
+  {
+    "expr": "atan2(1,1)"
+  },
+  {
+    "expr": "asin(2)"
+  },
+  {
+    "expr": "acos(2)"
+  },
+  {
+    "expr": "log(1000)"
+  },
+  {
+    "expr": "log(8,2)"
+  },
+  {
+    "expr": "log2(8)"
+  },
+  {
+    "expr": "ln(e)"
+  },
+  {
+    "expr": "log2(0)"
+  },
+  {
+    "expr": "ln(0)"
+  },
+  {
+    "expr": "sqrt(16)"
+  },
+  {
+    "expr": "sqrt(-1)"
+  },
+  {
+    "expr": "cbrt(-27)"
+  },
+  {
+    "expr": "abs(-5)"
+  },
+  {
+    "expr": "exp(1)"
+  },
+  {
+    "expr": "floor(2.7)"
+  },
+  {
+    "expr": "ceil(2.1)"
+  },
+  {
+    "expr": "round(2.5)"
+  },
+  {
+    "expr": "round(3.5)"
+  },
+  {
+    "expr": "trunc(-2.7)"
+  },
+  {
+    "expr": "chop(1e-12)"
+  },
+  {
+    "expr": "chop(5)"
+  },
+  {
+    "expr": "min(3,1,2)"
+  },
+  {
+    "expr": "max(3,1,2)"
+  },
+  {
+    "expr": "mean(1,2,3,4)"
+  },
+  {
+    "expr": "median(3,1,2)"
+  },
+  {
+    "expr": "median(1,2,3,4)"
+  },
+  {
+    "expr": "variance(2,4,4,4,5,5,7,9)"
+  },
+  {
+    "expr": "stdev(2,4,4,4,5,5,7,9)"
+  },
+  {
+    "expr": "hypot(3,4)"
+  },
+  {
+    "expr": "gcd(12,18,30)"
+  },
+  {
+    "expr": "lcm(4,6,8)"
+  },
+  {
+    "expr": "lcm(-4,6)"
+  },
+  {
+    "expr": "gcd(-12,18)"
+  },
+  {
+    "expr": "ncr(10,3)"
+  },
+  {
+    "expr": "npr(5,2)"
+  },
+  {
+    "expr": "choose(10,3)"
+  },
+  {
+    "expr": "sum(1,2,3)"
+  },
+  {
+    "expr": "product(2,3,4)"
+  },
+  {
+    "expr": "factorial(5)"
+  },
+  {
+    "expr": "5!"
+  },
+  {
+    "expr": "20!"
+  },
+  {
+    "expr": "5&3"
+  },
+  {
+    "expr": "5|2"
+  },
+  {
+    "expr": "5^^3"
+  },
+  {
+    "expr": "xor(5,3)"
+  },
+  {
+    "expr": "1<<4"
+  },
+  {
+    "expr": "256>>4"
+  },
+  {
+    "expr": "~5"
+  },
+  {
+    "expr": "popcount(255)"
+  },
+  {
+    "expr": "trailing_zeros(12)"
+  },
+  {
+    "expr": "bin2int(1010)"
+  },
+  {
+    "expr": "to_signed(255,8)"
+  },
+  {
+    "expr": "twos_complement(5,8)"
+  },
+  {
+    "expr": "to_binary(5)"
+  },
+  {
+    "expr": "to_hex(255)"
+  },
+  {
+    "expr": "to_octal(8)"
+  },
+  {
+    "expr": "to_binary(-5)"
+  },
+  {
+    "expr": "to_hex(-255)"
+  },
+  {
+    "expr": "to_octal(-8)"
+  },
+  {
+    "expr": "bytes_to_hex(65)"
+  },
+  {
+    "expr": "8>>2000"
+  },
+  {
+    "expr": "1<<1023"
+  },
+  {
+    "expr": "8<<-1"
+  },
+  {
+    "expr": "2KB"
+  },
+  {
+    "expr": "1k"
+  },
+  {
+    "expr": "4MB-32KB"
+  },
+  {
+    "expr": "1µ"
+  },
+  {
+    "expr": "1μ"
+  },
+  {
+    "expr": "2M"
+  },
+  {
+    "expr": "3.2n"
+  },
+  {
+    "expr": "30deg"
+  },
+  {
+    "expr": "sin(90°)"
+  },
+  {
+    "expr": "sin(90)",
+    "angleUnit": "degrees"
+  },
+  {
+    "expr": "asin(1)",
+    "angleUnit": "degrees"
+  },
+  {
+    "expr": "10/0"
+  },
+  {
+    "expr": "0**-1"
+  },
+  {
+    "expr": "(-8)**(1/3)"
+  },
+  {
+    "expr": "bilinmeyen(1)"
+  },
+  {
+    "expr": "2+"
+  },
+  {
+    "expr": "(2+3"
+  },
+  {
+    "expr": "gcd(12)"
+  },
+  {
+    "expr": "sqrt()"
+  },
+  {
+    "expr": "bilinmeyenad"
+  },
+  {
+    "expr": "171!+1"
+  },
+  {
+    "expr": "171!-1"
+  },
+  {
+    "expr": "171!*2"
+  },
+  {
+    "expr": "171!/2"
+  },
+  {
+    "expr": "171!//2"
+  },
+  {
+    "expr": "171!%2"
+  },
+  {
+    "expr": "-171!"
+  },
+  {
+    "expr": "abs(171!)"
+  },
+  {
+    "expr": "abs(0-171!)"
+  },
+  {
+    "expr": "sqrt(171!)"
+  },
+  {
+    "expr": "cbrt(171!)"
+  },
+  {
+    "expr": "exp(171!)"
+  },
+  {
+    "expr": "log2(171!)"
+  },
+  {
+    "expr": "ln(171!)"
+  },
+  {
+    "expr": "log(171!)"
+  },
+  {
+    "expr": "log(171!,10)"
+  },
+  {
+    "expr": "chop(171!)"
+  },
+  {
+    "expr": "gcd(171!,2)"
+  },
+  {
+    "expr": "lcm(171!,2)"
+  },
+  {
+    "expr": "floor(171!)"
+  },
+  {
+    "expr": "min(171!,2)"
+  },
+  {
+    "expr": "max(171!,2)"
+  },
+  {
+    "expr": "mean(171!,2)"
+  },
+  {
+    "expr": "sum(171!,1)"
+  },
+  {
+    "expr": "product(171!,2)"
+  },
+  {
+    "expr": "hypot(171!,1)"
+  },
+  {
+    "expr": "171!+1.5"
+  },
+  {
+    "expr": "171!*1.5"
+  },
+  {
+    "expr": "171!/3"
+  },
+  {
+    "expr": "171!%2.5"
+  },
+  {
+    "expr": "171!//2.5"
+  },
+  {
+    "expr": "(171!)**2"
+  },
+  {
+    "expr": "171!**0.5"
+  },
+  {
+    "expr": "(171!)**-1"
+  },
+  {
+    "expr": "ncr(100,50)"
+  },
+  {
+    "expr": "2**(171!)"
+  },
+  {
+    "expr": "2**1000!"
+  },
+  {
+    "expr": "(171!)**171!"
+  },
+  {
+    "expr": "2**100"
+  },
+  {
+    "expr": "171!%"
+  },
+  {
+    "expr": "171!°"
+  },
+  {
+    "expr": "٥+٥"
+  },
+  {
+    "expr": "５+５"
+  },
+  {
+    "expr": "५*2"
+  },
+  {
+    "expr": "0x"
+  },
+  {
+    "expr": "0b2"
+  },
+  {
+    "expr": "0o8"
+  },
+  {
+    "expr": "0b102"
+  },
+  {
+    "expr": "constructor(1)"
+  },
+  {
+    "expr": "toString(1)"
+  },
+  {
+    "expr": "valueOf(1)"
+  },
+  {
+    "expr": "hasOwnProperty(1)"
+  },
+  {
+    "expr": "sin(171!)"
+  },
+  {
+    "expr": "10**400"
+  },
+  {
+    "expr": "sqrt(10000!)"
+  },
+  {
+    "expr": "x*2",
+    "setup": [
+      "x = 5"
+    ]
+  },
+  {
+    "expr": "del x",
+    "setup": [
+      "x = 5"
+    ]
+  },
+  {
+    "expr": "x",
+    "setup": [
+      "x = 5",
+      "del x"
+    ]
+  },
+  {
+    "expr": "y",
+    "setup": [
+      "y = to_binary(5)"
+    ]
+  },
+  {
+    "expr": "ans",
+    "setup": [
+      "y = to_binary(5)"
+    ]
+  },
+  {
+    "expr": "_1",
+    "setup": [
+      "y = to_binary(5)"
+    ]
+  },
+  {
+    "expr": "who",
+    "setup": [
+      "x = 5"
+    ]
+  },
+  {
+    "expr": "ans + 1",
+    "setup": [
+      "2 + 3"
+    ]
+  },
+  {
+    "expr": "_1",
+    "setup": [
+      "5",
+      "6"
+    ]
+  },
+  {
+    "expr": "0x",
+    "setup": [
+      "x = 5"
+    ]
+  },
+  {
+    "expr": "constructor",
+    "setup": [
+      "constructor = 5"
+    ]
+  }
+]

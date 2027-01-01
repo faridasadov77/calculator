@@ -14,6 +14,17 @@ never fetched or silently assumed. Expression input is tokenized, validated, con
 Reverse Polish Notation with the shunting-yard algorithm, and evaluated on a
 stack. There is no use of `eval()`, so expressions cannot execute arbitrary code.
 
+## Web version
+
+A browser-only port of the expression engine lives in
+[`web/`](web/) and is published at
+<https://faridasadov77.github.io/calculator/>. It runs entirely in the
+browser with no server and no network requests; session state (variables,
+history, angle unit) is kept in `localStorage`. See
+[`web/README.md`](web/README.md) for how to run it locally and for the
+engine's `node --test web/tests/*.test.mjs` tests plus the JS/Python parity check
+(`python3 web/tests/parity_check.py`).
+
 ## Installation and usage
 
 Python 3.10 or later is required. Install the project to get the `calculator` command:

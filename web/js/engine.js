@@ -12,15 +12,26 @@
 export const MAX_EXPRESSION_LENGTH = 100000;
 export const MAX_FACTORIAL = 10000;
 export const MAX_HISTORY_ENTRIES = 10000;
+/** BigInt sonuçlarının bit uzunluğu üst sınırı (bkz. `bigintPower`). */
+export const MAX_BIGINT_RESULT_BITS = 1000000;
 const MAX_EXACT_TRIG_MULTIPLE = 1000000;
 const INTEGER_AGGREGATE_LIMIT = 10n ** 1000n;
 const MAX_FLOAT_INT = Number.MAX_VALUE;
+const MAX_FLOAT_INT_BIGINT = BigInt(MAX_FLOAT_INT);
+// Python tarafındaki `_MAX_BIT_WIDTH - 1`: kaydırma miktarı bu değeri
+// aşarsa yönünden bağımsız taşma hatası verilir.
+const MAX_SHIFT = 1023n;
+
+/** Prototip zincirinden gelmeyen sahiplik denetimi (kullanıcı anahtarları için). */
+const hasOwn = (obj, key) => obj != null && Object.hasOwn(obj, key);
+/** Prototipi olmayan sözlük; `"constructor" in dict` gibi tuzakları önler. */
+const nullDict = (entries = {}) => Object.assign(Object.create(null), entries);
 
 // ---------------------------------------------------------------------------
 // Hata türü ve yerelleştirilmiş iletiler (errors.py ile aynı kodlar)
 // ---------------------------------------------------------------------------
 
-export const MESSAGES = {
+export const MESSAGES = nullDict({
   expression_too_long: "İfade çok uzun (en fazla {limit} karakter)",
   empty_expression: "Boş ifade",
   invalid_number: "Geçersiz sayı formatı: '{literal}'",
@@ -51,11 +62,13 @@ export const MESSAGES = {
   unknown_angle_unit: "Bilinmeyen açı birimi: '{unit}'",
   nan: "NaN (Not a Number) geçersizdir",
   infinity: "Sonsuz değer geçersizdir",
-};
+  unknown_constant: "Bilinmeyen sabit: '{name}'",
+  invalid_name_value: "'{name}' değeri sonlu bir gerçek sayı olmalıdır",
+});
 
 export class CalcError extends Error {
   constructor(code, details = {}) {
-    const template = MESSAGES[code] ?? code;
+    const template = (hasOwn(MESSAGES, code) ? MESSAGES[code] : undefined) ?? code;
     super(template.replace(/\{(\w+)\}/g, (_, key) => String(details[key] ?? `{${key}}`)));
     this.name = "CalcError";
     this.code = code;
@@ -71,21 +84,48 @@ const fail = (code, details) => {
 // Karakter ve sözcük normalizasyonu
 // ---------------------------------------------------------------------------
 
-const SUPERSCRIPT_DIGITS = {
+const SUPERSCRIPT_DIGITS = nullDict({
   "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
   "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
-};
+});
 
-const OPERATOR_ALIASES = {
+const OPERATOR_ALIASES = nullDict({
   "×": "*", "·": "*", "⋅": "*", "∙": "*", "•": "*", "÷": "/",
-};
+});
+
+// Her Unicode Nd bloğu, kod noktası ardışık 0..9 hanelerinden oluşur;
+// aşağıdaki liste her bloğun '0' haneli kod noktasını tutar (Python'un
+// `unicodedata.decimal` karşılığı; `Number(ch)` ASCII dışı hanelerde NaN
+// verdiği için aralık araması gerekir).
+const UNICODE_DECIMAL_ZEROS = [0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0, 0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x16a60, 0x16ac0, 0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e950, 0x1fbf0];
+
+/** Nd haneli bir karakterin ondalık değerini ya da bulunamazsa `null` döner. */
+function unicodeDigitValue(codePoint) {
+  let lo = 0;
+  let hi = UNICODE_DECIMAL_ZEROS.length - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (UNICODE_DECIMAL_ZEROS[mid] <= codePoint) {
+      candidate = UNICODE_DECIMAL_ZEROS[mid];
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (candidate < 0) return null;
+  const digit = codePoint - candidate;
+  return digit <= 9 ? digit : null;
+}
 
 /** Unicode ondalık haneleri ve eksi işaretlerini ASCII'ye çevirir. */
 function normalizeNumberText(value) {
   let out = "";
   for (const ch of value) {
-    if (/\p{Nd}/u.test(ch)) {
-      out += String(Number(ch));
+    const codePoint = ch.codePointAt(0);
+    if (codePoint > 127 && /\p{Nd}/u.test(ch)) {
+      const digit = unicodeDigitValue(codePoint);
+      out += digit === null ? ch : String(digit);
     } else {
       out += ch;
     }
@@ -106,23 +146,23 @@ function normalizeWord(raw) {
 // Sayısal sabitler
 // ---------------------------------------------------------------------------
 
-export const CONSTANTS = {
+export const CONSTANTS = nullDict({
   pi: Math.PI,
   e: Math.E,
   tau: Math.PI * 2,
-};
+});
 
-const SIZE_ABBREVIATIONS = {
+const SIZE_ABBREVIATIONS = nullDict({
   KB: 1024,
   MB: 1024 ** 2,
   GB: 1024 ** 3,
   TB: 1024 ** 4,
-};
+});
 
-const ENGINEERING_PREFIXES = {
+const ENGINEERING_PREFIXES = nullDict({
   k: 1e3, M: 1e6, G: 1e9, m: 1e-3, u: 1e-6, "µ": 1e-6, μ: 1e-6,
   n: 1e-9, p: 1e-12,
-};
+});
 
 // ---------------------------------------------------------------------------
 // Sayı ayrıştırma (number.py parse_number)
@@ -254,7 +294,7 @@ export function tokenize(expr, { names = null } = {}) {
       i += 1;
       continue;
     }
-    if ("+-*/%&|()".includes(ch) || ch in OPERATOR_ALIASES) {
+    if ("+-*/%&|()".includes(ch) || hasOwn(OPERATOR_ALIASES, ch)) {
       const operatorChar = OPERATOR_ALIASES[ch] ?? ch;
       const unaryAllowed =
         tokens.length === 0 ||
@@ -300,15 +340,35 @@ export function tokenize(expr, { names = null } = {}) {
     }
     if (/[0-9.]/.test(ch)) {
       // Ön ekli tam sayı: 0b / 0x / 0o
-      if (ch === "0" && i + 2 < source.length && "bBxXoO".includes(source[i + 1])) {
+      if (ch === "0" && i + 1 < source.length && "bBxXoO".includes(source[i + 1])) {
         const prefix = source[i + 1].toLowerCase();
         const allowed = prefix === "b" ? "01" : prefix === "x" ? "0123456789abcdefABCDEF" : "01234567";
         let j = i + 2;
         while (j < source.length && (allowed.includes(source[j]) || source[j] === "_")) j += 1;
         if (j > i + 2) {
+          // Taban için geçersiz bir basamak (örn. 0b102) sayı sözcüğünün parçasıdır.
+          if (j < source.length && /[0-9]/.test(source[j]) && !allowed.includes(source[j])) {
+            let k = j;
+            while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
+            fail("invalid_number", { literal: source.slice(i, k), position: i });
+          }
           push(TokenType.NUMBER, parseNumberLiteral(source.slice(i, j)), i);
           i = j;
           continue;
+        }
+        // Geçerli basamak yok: `0x`, `0b2`, `0o8`. Önek harfi bağlı bir
+        // değişkense (örn. x tanımlıyken `0x` = 0*x) normal sayı yoluna düş.
+        const prefixBound = Boolean(names && hasOwn(names, prefix));
+        const afterPrefix = source[i + 2];
+        if (!prefixBound) {
+          if (afterPrefix !== undefined && /[0-9]/.test(afterPrefix)) {
+            let k = i + 2;
+            while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
+            fail("invalid_number", { literal: source.slice(i, k), position: i });
+          }
+          if (afterPrefix === undefined || !/[A-Za-zÀ-ɏµμΜ0-9_]/.test(afterPrefix)) {
+            fail("invalid_number", { literal: source.slice(i, i + 2), position: i });
+          }
         }
       }
       let j = i;
@@ -346,18 +406,18 @@ export function tokenize(expr, { names = null } = {}) {
       i += 1;
       continue;
     }
-    if (ch in SUPERSCRIPT_DIGITS || ch === "⁻") {
+    if (hasOwn(SUPERSCRIPT_DIGITS, ch) || ch === "⁻") {
       const start = i;
       let negative = false;
       if (ch === "⁻") {
         negative = true;
         i += 1;
-        if (!(source[i] in SUPERSCRIPT_DIGITS)) {
+        if (!hasOwn(SUPERSCRIPT_DIGITS, source[i])) {
           fail("invalid_character", { character: "⁻", position: start });
         }
       }
       let exponent = 0;
-      while (source[i] in SUPERSCRIPT_DIGITS) {
+      while (hasOwn(SUPERSCRIPT_DIGITS, source[i])) {
         exponent = exponent * 10 + Number(SUPERSCRIPT_DIGITS[source[i]]);
         i += 1;
       }
@@ -370,7 +430,7 @@ export function tokenize(expr, { names = null } = {}) {
       let j = i + 1;
       while (j < source.length && /[0-9]/.test(source[j])) j += 1;
       const candidate = source.slice(i, j);
-      if (names && candidate in names) {
+      if (names && hasOwn(names, candidate)) {
         push(TokenType.CONSTANT, candidate, i);
       } else if (names) {
         fail("unknown_name", { name: candidate, position: i });
@@ -380,15 +440,15 @@ export function tokenize(expr, { names = null } = {}) {
       i = j;
       continue;
     }
-    if (/[A-Za-zÀ-ɏ]/.test(ch) || ch === "π") {
+    if (/[A-Za-zÀ-ɏµμΜ]/.test(ch) || ch === "π") {
       let j = i;
-      while (j < source.length && (/[A-Za-zÀ-ɏ]/.test(source[j]) || source[j] === "̇")) j += 1;
+      while (j < source.length && (/[A-Za-zÀ-ɏµμΜ]/.test(source[j]) || source[j] === "̇")) j += 1;
       // log2, to_binary gibi uzun fonksiyon adları için uzat.
       if (j < source.length && source[j] === "_") {
         let k = j;
         while (k < source.length && /[A-Za-z0-9_̇]/.test(source[k])) k += 1;
         const extended = normalizeWord(source.slice(i, k));
-        if (extended in FUNCTIONS) j = k;
+        if (hasOwn(FUNCTIONS, extended)) j = k;
       }
       // Rakam içeren adlar: atan2, log2, bin2int. Bütün alfanümerik koşu bir
       // fonksiyon adıysa onu al; değilse harf+rakam koşusunu (örn. log2)
@@ -397,28 +457,28 @@ export function tokenize(expr, { names = null } = {}) {
         let k = j;
         while (k < source.length && /[0-9]/.test(source[k])) k += 1;
         let runEnd = k;
-        while (runEnd < source.length && /[A-Za-zÀ-ɏ0-9̇]/.test(source[runEnd])) runEnd += 1;
+        while (runEnd < source.length && /[A-Za-zÀ-ɏµμΜ0-9̇]/.test(source[runEnd])) runEnd += 1;
         const runCandidate = normalizeWord(source.slice(i, runEnd));
-        if (runCandidate in FUNCTIONS) {
+        if (hasOwn(FUNCTIONS, runCandidate)) {
           j = runEnd;
         } else {
           const candidate = normalizeWord(source.slice(i, k));
-          if (candidate in FUNCTIONS || (names && candidate in names)) j = k;
+          if (hasOwn(FUNCTIONS, candidate) || (names && hasOwn(names, candidate))) j = k;
         }
       }
       let word = normalizeWord(source.slice(i, j));
       const raw = source.slice(i, j);
       if (raw === "π") word = "pi";
-      if (word in FUNCTIONS) {
+      if (hasOwn(FUNCTIONS, word)) {
         push(TokenType.FUNCTION, word, i);
-      } else if (word in CONSTANTS || (names && word in names)) {
+      } else if (hasOwn(CONSTANTS, word) || (names && hasOwn(names, word))) {
         push(TokenType.CONSTANT, word, i);
       } else if (raw === "deg") {
         push(TokenType.CONSTANT, raw, i);
-      } else if (raw in ENGINEERING_PREFIXES && !(names && word in names)) {
+      } else if (hasOwn(ENGINEERING_PREFIXES, raw) && !(names && hasOwn(names, word))) {
         // Mühendislik öneki (1k, 2M, 3.2n): bağlanmış değişken adı kazanır.
         push(TokenType.CONSTANT, raw, i);
-      } else if (raw in SIZE_ABBREVIATIONS) {
+      } else if (hasOwn(SIZE_ABBREVIATIONS, raw)) {
         push(TokenType.CONSTANT, raw, i);
       } else {
         fail("unknown_name", { name: word, position: i });
@@ -522,7 +582,7 @@ function validateTokens(tokens) {
       if (!validFirst.has(token.type)) fail("invalid_expression", { position: token.position });
       continue;
     }
-    if (!(token.type in allowedPredecessors)) fail("invalid_expression", { position: token.position });
+    if (!hasOwn(allowedPredecessors, token.type)) fail("invalid_expression", { position: token.position });
     const prevType = tokens[i - 1].type;
     if (prevType === TokenType.ARGSEP) continue;
     if (OPERAND_END.has(prevType) && OPERAND_START.has(token.type)) {
@@ -550,11 +610,11 @@ function validateTokens(tokens) {
 // Shunting-yard (evaluator.py _to_rpn)
 // ---------------------------------------------------------------------------
 
-const PRECEDENCE = {
+const PRECEDENCE = nullDict({
   "|": 1, "^^": 2, "&": 3, "<<": 4, ">>": 4, "+": 5, "-": 5,
   "*": 6, "/": 6, "//": 6, "%": 6, "u-": 7, "u+": 7, "bnot": 7,
   "**": 8, sqrt: 9,
-};
+});
 
 function functionToken(name, arity) {
   return arity === 1 ? name : `${name}#${arity}`;
@@ -566,10 +626,17 @@ export function toRpn(tokens, { names = null } = {}) {
   const argumentCounts = [];
 
   const constantValue = (name) => {
-    if (name in CONSTANTS) return CONSTANTS[name];
-    if (names && name in names) return names[name];
-    if (name in SIZE_ABBREVIATIONS) return SIZE_ABBREVIATIONS[name];
-    if (name in ENGINEERING_PREFIXES) return ENGINEERING_PREFIXES[name];
+    if (hasOwn(CONSTANTS, name)) return CONSTANTS[name];
+    if (names && hasOwn(names, name)) {
+      const value = names[name];
+      if (typeof value === "bigint") return value;
+      if (typeof value === "number" && Number.isFinite(value)) return value;
+      // Python'un `_named_value` kuralı: gösterim dizgisi (to_binary vb.)
+      // ya da sonlu olmayan değer sayısal ad olarak kullanılamaz.
+      fail("invalid_name_value", { name });
+    }
+    if (hasOwn(SIZE_ABBREVIATIONS, name)) return SIZE_ABBREVIATIONS[name];
+    if (hasOwn(ENGINEERING_PREFIXES, name)) return ENGINEERING_PREFIXES[name];
     if (name === "deg") return Math.PI / 180;
     fail("unknown_constant", { name });
   };
@@ -624,7 +691,7 @@ export function toRpn(tokens, { names = null } = {}) {
         }
         operators.pop();
         const separators = argumentCounts.pop();
-        if (operators.length && operators[operators.length - 1] in FUNCTIONS) {
+        if (operators.length && hasOwn(FUNCTIONS, operators[operators.length - 1])) {
           const name = operators.pop();
           const actual = i > 0 && tokens[i - 1].type === TokenType.LPAREN ? 0 : (separators || 0) + 1;
           checkFunctionArity(name, actual, token.position);
@@ -634,7 +701,7 @@ export function toRpn(tokens, { names = null } = {}) {
       }
       case TokenType.FUNCTION: {
         const name = String(token.value);
-        if (!(name in FUNCTIONS)) fail("unknown_name", { name, position: token.position });
+        if (!hasOwn(FUNCTIONS, name)) fail("unknown_name", { name, position: token.position });
         if (i + 1 >= tokens.length || tokens[i + 1].type !== TokenType.LPAREN) {
           fail("function_parenthesis", { name, position: token.position });
         }
@@ -646,7 +713,7 @@ export function toRpn(tokens, { names = null } = {}) {
         break;
       case TokenType.OPERATOR: {
         const op = String(token.value);
-        if (!(op in PRECEDENCE)) fail("invalid_expression", { position: token.position });
+        if (!hasOwn(PRECEDENCE, op)) fail("invalid_expression", { position: token.position });
         const prec = PRECEDENCE[op];
         while (
           operators.length && operators[operators.length - 1] !== "(" && (
@@ -683,9 +750,12 @@ function digitsFromExponential(text) {
 }
 
 export function formatNumber(value) {
+  if (typeof value !== "number") fail("invalid_expression");
   if (!Number.isFinite(value)) fail("overflow");
   if (value === 0) return "0";
-  const { sign, digits, exponent } = digitsFromExponential(value.toExponential());
+  const parts = digitsFromExponential(value.toExponential());
+  if (!parts) fail("overflow");
+  const { sign, digits, exponent } = parts;
   const adjusted = digits.length - 1 + exponent;
   if (adjusted >= 16 || adjusted <= -5) {
     const mantissa = digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits;
@@ -718,7 +788,10 @@ function formatBigInt(value) {
 export function formatResult(value) {
   if (typeof value === "bigint") return formatBigInt(value);
   if (typeof value === "string") return value;
-  return formatNumber(value);
+  if (typeof value === "number") return formatNumber(value);
+  // Sayısal olmayan iç değerler (örn. silinmiş değişkenin dönüşündeki eski
+  // boolean hatası) taşma gibi görünmemeli; genel bir ifade hatasıdır.
+  fail("invalid_expression");
 }
 
 export function formatIntegerBases(value, { bitWidth = null } = {}) {
@@ -764,6 +837,242 @@ function toBigInt(value) {
 function asNumber(value) {
   return isBigInt(value) ? Number(value) : value;
 }
+
+function integerBigIntOrNull(value) {
+  if (isBigInt(value)) return value;
+  if (typeof value === "number" && Number.isInteger(value)) return BigInt(value);
+  return null;
+}
+
+/** |value| değerinin ikili basamak (bit) sayısı. */
+function bigIntBitLength(value) {
+  const magnitude = value < 0n ? -value : value;
+  return magnitude === 0n ? 0 : magnitude.toString(2).length;
+}
+
+function compareBigInts(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** BigInt/number karışık karşılaştırması; Number(bigint) sonsuza taşmadan. */
+function compareNumeric(a, b) {
+  if (isBigInt(a) || isBigInt(b)) {
+    const aInt = integerBigIntOrNull(a);
+    const bInt = integerBigIntOrNull(b);
+    if (aInt !== null && bInt !== null) return compareBigInts(aInt, bInt);
+    const bigIsA = isBigInt(a);
+    const big = bigIsA ? a : b;
+    const num = bigIsA ? b : a;
+    let cmp;
+    if (big >= 0n) {
+      if (num < 0) cmp = 1;
+      else if (num === 0) cmp = big === 0n ? 0 : 1;
+      else if (big > MAX_FLOAT_INT_BIGINT) cmp = 1;
+      else cmp = compareNumeric(Number(big), num);
+    } else if (num > 0) cmp = -1;
+    else if (num === 0) cmp = -1;
+    else if (big < -MAX_FLOAT_INT_BIGINT) cmp = -1;
+    else cmp = compareNumeric(Number(big), num);
+    return bigIsA ? cmp : -cmp;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Sonlu bir float'ı `coeff * 10**exp10` rasyoneli olarak yazar. Python'un
+ * Decimal terfisinde `_to_decimal` aynı şekilde `str(float)` kullanır; bu
+ * sayede karışık BigInt/float işlemleri ondalık anlamı korur.
+ */
+function decimalRationalFromNumber(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) fail("overflow");
+  if (value === 0) return { coeff: 0n, exp10: 0 };
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/.exec(String(value));
+  if (!match) fail("overflow");
+  const [, sign, intPart, fracPart = "", expPart] = match;
+  const digits = `${sign}${intPart}${fracPart}`.replace(/^-?0+(?=\d)/, (m) => (sign ? "-" : ""));
+  return {
+    coeff: BigInt(digits === "" || digits === "-" ? "0" : digits),
+    exp10: (expPart ? Number(expPart) : 0) - fracPart.length,
+  };
+}
+
+/** BigInt ya da number operandını `coeff * 10**exp10` biçimine çevirir. */
+function rationalOperand(value) {
+  if (isBigInt(value)) return { coeff: value, exp10: 0 };
+  const intValue = integerBigIntOrNull(value);
+  if (intValue !== null) return { coeff: intValue, exp10: 0 };
+  return decimalRationalFromNumber(value);
+}
+
+/** `num / den` (den > 0) oranını taşmadan yaklaşık number olarak döner. */
+function ratioToNumber(num, den) {
+  if (num === 0n) return 0;
+  const negative = num < 0n;
+  const aNum = negative ? -num : num;
+  let exponent = bigIntBitLength(aNum) - bigIntBitLength(den);
+  if (exponent > 1025) return negative ? -Infinity : Infinity;
+  if (exponent < -1200) return negative ? -0 : 0;
+  const cmpPow = exponent >= 0
+    ? compareBigInts(aNum, den << BigInt(exponent))
+    : compareBigInts(aNum << BigInt(-exponent), den);
+  if (cmpPow < 0) exponent -= 1;
+  if (exponent > 1024) return negative ? -Infinity : Infinity;
+  const shift = 70 - exponent;
+  const mantissa = shift >= 0
+    ? (aNum << BigInt(shift)) / den
+    : aNum / (den << BigInt(-shift));
+  let result = Number(mantissa) * Math.pow(2, exponent - 70);
+  if (result === 0 && exponent >= -1100) {
+    result = Number(mantissa) * Math.pow(2, -35) * Math.pow(2, exponent - 35);
+  }
+  return negative ? -result : result;
+}
+
+/**
+ * `num / den * 10**exp10` değerini döndürür: tam sayıysa BigInt, float
+ * aralığındaysa number; aralıktan büyükse kesirli kısmı atılmış BigInt.
+ */
+function convertRational(num, den, exp10) {
+  if (num === 0n) return 0;
+  if (exp10 >= 0) {
+    const scaled = num * (10n ** BigInt(exp10));
+    if (den === 1n) return scaled;
+    if (scaled % den === 0n) return scaled / den;
+    const approx = ratioToNumber(scaled, den);
+    return Number.isFinite(approx) ? approx : scaled / den;
+  }
+  const totalDen = den * (10n ** BigInt(-exp10));
+  if (num % totalDen === 0n) return num / totalDen;
+  const approx = ratioToNumber(num, totalDen);
+  return Number.isFinite(approx) ? approx : num / totalDen;
+}
+
+/**
+ * BigInt(number) karışımını yükseltir: iki tamsayı BigInt kesinliğiyle,
+ * tamsayı olmayan float ondalık rasyonel yoluyla hesaplanır. Böylece
+ * `171! + 1`, `171! / 2` gibi ifadeler TypeError yerine değer üretir.
+ */
+function arithmeticNumeric(a, b, op) {
+  if (op === "/" && isZero(b)) fail("division_zero");
+  if (!isBigInt(a) && !isBigInt(b)) {
+    let result;
+    if (op === "+") result = a + b;
+    else if (op === "-") result = a - b;
+    else if (op === "*") result = a * b;
+    else result = a / b;
+    return checked(result);
+  }
+  const aInt = integerBigIntOrNull(a);
+  const bInt = integerBigIntOrNull(b);
+  if (aInt !== null && bInt !== null) {
+    if (op === "/") {
+      if (bInt === 0n) fail("division_zero");
+      const quotient = aInt / bInt;
+      if (aInt % bInt === 0n) return quotient;
+      const numA = Number(aInt);
+      const numB = Number(bInt);
+      if (Number.isFinite(numA) && Number.isFinite(numB)) return checked(numA / numB);
+      // Bölüm float aralığındaysa (örn. 1/171!) yaklaşık float, değilse
+      // 1'den küçük kesirli kısmı atılmış BigInt bölüm döner.
+      const approx = ratioToNumber(aInt, bInt);
+      return Number.isFinite(approx) ? approx : quotient;
+    }
+    if (op === "*" &&
+        bigIntBitLength(aInt) + bigIntBitLength(bInt) > MAX_BIGINT_RESULT_BITS) {
+      fail("overflow");
+    }
+    if (op === "+") return aInt + bInt;
+    if (op === "-") return aInt - bInt;
+    return aInt * bInt;
+  }
+  const ra = rationalOperand(a);
+  const rb = rationalOperand(b);
+  if (op === "+" || op === "-") {
+    const exp10 = Math.min(ra.exp10, rb.exp10);
+    const ca = ra.coeff * (10n ** BigInt(ra.exp10 - exp10));
+    const cb = rb.coeff * (10n ** BigInt(rb.exp10 - exp10));
+    return convertRational(op === "+" ? ca + cb : ca - cb, 1n, exp10);
+  }
+  if (op === "*") {
+    return convertRational(ra.coeff * rb.coeff, 1n, ra.exp10 + rb.exp10);
+  }
+  let numerator = ra.coeff;
+  let denominator = rb.coeff;
+  if (denominator === 0n) fail("division_zero");
+  if (denominator < 0n) {
+    denominator = -denominator;
+    numerator = -numerator;
+  }
+  return convertRational(numerator, denominator, ra.exp10 - rb.exp10);
+}
+
+/** Tamsayı çiftinde Python tarzı (aşağı yuvarlanan) bölme. */
+function floorDivisionBigInt(x, y) {
+  const quotient = x / y;
+  const remainder = x % y;
+  return remainder !== 0n && (x < 0n) !== (y < 0n) ? quotient - 1n : quotient;
+}
+
+/** Tamsayı çiftinde işareti böleni izleyen Python modülosu. */
+function pythonModuloBigInt(x, y) {
+  const remainder = x % y;
+  return remainder !== 0n && (remainder < 0n) !== (y < 0n) ? remainder + y : remainder;
+}
+
+/** İki operandı ortak onluk ölçeğe getirir; oran ve kalan ölçekten bağımsızdır. */
+function scaledRationalIntegers(a, b) {
+  const ra = rationalOperand(a);
+  const rb = rationalOperand(b);
+  const exp10 = Math.min(ra.exp10, rb.exp10);
+  return {
+    aInt: ra.coeff * (10n ** BigInt(ra.exp10 - exp10)),
+    bInt: rb.coeff * (10n ** BigInt(rb.exp10 - exp10)),
+    exp10,
+  };
+}
+
+/** Pozitif BigInt'in log2'sini yaklaşık number olarak döner (`171!` için de). */
+function bigIntLog2(value) {
+  const bits = bigIntBitLength(value);
+  const shift = Math.max(0, bits - 53);
+  const top = Number(value >> BigInt(shift));
+  return shift + Math.log2(top);
+}
+
+function bigIntLn(value) {
+  return bigIntLog2(value) * Math.LN2;
+}
+
+/** Negatif olmayan BigInt'in karekökünü yaklaşık number olarak döner. */
+function approxSqrtBigInt(value) {
+  if (value === 0n) return 0;
+  let shift = Math.max(0, bigIntBitLength(value) - 53);
+  if (shift % 2 !== 0) shift -= 1;
+  if (shift < 0) shift = 0;
+  const top = Number(value >> BigInt(shift));
+  return Math.sqrt(top) * Math.pow(2, shift / 2);
+}
+
+/** BigInt'in küpkökünü yaklaşık number olarak döner. */
+function approxCbrtBigInt(value) {
+  if (value === 0n) return 0;
+  if (value < 0n) return -approxCbrtBigInt(-value);
+  let shift = Math.max(0, bigIntBitLength(value) - 53);
+  shift -= shift % 3;
+  const top = Number(value >> BigInt(shift));
+  return Math.cbrt(top) * Math.pow(2, shift / 3);
+}
+
+/** `absA / absB` oranını (ikisi de negatif olmayan değerler) yaklaşık döner. */
+function approxRatio(absA, absB) {
+  if (isZero(absA)) return 0;
+  const ra = rationalOperand(absA);
+  const rb = rationalOperand(absB);
+  const diff = ra.exp10 - rb.exp10;
+  if (diff >= 0) return ratioToNumber(ra.coeff * (10n ** BigInt(diff)), rb.coeff);
+  return ratioToNumber(ra.coeff, rb.coeff * (10n ** BigInt(-diff)));
+}
+
 
 function gcdBigInt(a, b) {
   let x = a < 0n ? -a : a;
@@ -870,23 +1179,83 @@ function pythonModulo(a, b) {
   return r;
 }
 
-function power(a, b) {
-  if (isZero(a) && b < 0) fail("zero_power");
-  if (isBigInt(a) || isBigInt(b)) {
-    const base = toBigInt(a);
-    const exponent = toBigInt(b);
-    if (exponent < 0n) {
-      return power(Number(base), Number(exponent));
-    }
-    let result = 1n;
-    let base2 = base;
-    let exp = exponent;
+/**
+ * Negatif olmayan tam üs için BigInt kuvveti. Sonuç boyutu, üs ile tabanın
+ * bit uzunluğu çarpılarak tahmini üst sınırdan önce denetlenir; böylece
+ * `2**1000!` gibi ifadeler devasa sayılar ayırmadan taşma hatası verir
+ * (Python tarafındaki `_decimal_power_work` bütçesinin karşılığı).
+ */
+function bigintPower(base, exponent) {
+  if (exponent === 0n) return 1n;
+  if (base === 0n) return 0n;
+  if (base === 1n) return 1n;
+  if (base === -1n) return exponent & 1n ? -1n : 1n;
+  const absBase = base < 0n ? -base : base;
+  const estimatedBits = Number(exponent) * bigIntLog2(absBase);
+  if (!Number.isFinite(estimatedBits) || estimatedBits > MAX_BIGINT_RESULT_BITS) {
+    fail("overflow");
+  }
+  let result = 1n;
+  let base2 = base;
+  let exp = exponent;
+  try {
     while (exp > 0n) {
       if (exp & 1n) result *= base2;
-      base2 *= base2;
       exp >>= 1n;
+      if (exp > 0n) base2 *= base2;
     }
-    return result;
+  } catch (error) {
+    if (error instanceof RangeError) fail("overflow");
+    throw error;
+  }
+  return result;
+}
+
+function power(a, b) {
+  if (isZero(a) && (isBigInt(b) ? b < 0n : b < 0)) fail("zero_power");
+  const aInt = integerBigIntOrNull(a);
+  const bInt = integerBigIntOrNull(b);
+  if ((isBigInt(a) || isBigInt(b)) && aInt !== null && bInt !== null) {
+    if (bInt >= 0n) return bigintPower(aInt, bInt);
+    // Negatif tam üs kesirli sonuç üretir; büyüklük logaritmayla bulunur.
+    if (aInt === 1n) return 1;
+    if (aInt === -1n) return bInt & 1n ? -1 : 1;
+    if (aInt === 0n) fail("zero_power");
+    const logAbs = bigIntLn(aInt < 0n ? -aInt : aInt);
+    const magnitude = Math.exp(Number(bInt) * logAbs);
+    return aInt < 0n && (bInt & 1n) ? -magnitude : magnitude;
+  }
+  if (isBigInt(a) || isBigInt(b)) {
+    if (a < 0 && bInt === null) fail("complex_power");
+    if (bInt !== null) {
+      // Taban tamsayı olmayan number, üs BigInt tam sayı.
+      if (bInt === 0n) return 1;
+      const exponentNumber = Number(bInt);
+      if (!Number.isFinite(exponentNumber)) {
+        if (a === 0) return 0;
+        const magnitude = Math.abs(a);
+        if (magnitude === 1) return a < 0 && (bInt & 1n) ? -1 : 1;
+        if (magnitude > 1) {
+          if (bInt > 0n) fail("overflow");
+          return 0;
+        }
+        if (bInt > 0n) return 0;
+        fail("overflow");
+      }
+      const result = a ** exponentNumber;
+      if (Number.isNaN(result)) fail("complex_power");
+      if (!Number.isFinite(result)) fail("overflow");
+      return result;
+    }
+    // Taban BigInt, üs tamsayı olmayan number.
+    if (typeof b !== "number" || !Number.isFinite(b)) fail("overflow");
+    if (a === 0n) return 0;
+    if (a === 1n) return 1;
+    if (a < 0n) fail("complex_power");
+    const logResult = b * bigIntLn(a);
+    if (logResult > Math.log(MAX_FLOAT_INT)) fail("overflow");
+    if (logResult < -745) return 0;
+    return Math.exp(logResult);
   }
   if (a < 0 && !Number.isInteger(b)) fail("complex_power");
   const result = a ** b;
@@ -898,11 +1267,11 @@ function power(a, b) {
 function intDivision(a, b) {
   if (isZero(b)) fail("division_zero");
   if (isBigInt(a) || isBigInt(b)) {
-    const x = toBigInt(a);
-    const y = toBigInt(b);
-    const q = x / y;
-    const r = x % y;
-    return r !== 0n && (r < 0n) !== (y < 0n) ? q + 1n : q;
+    const aInt = integerBigIntOrNull(a);
+    const bInt = integerBigIntOrNull(b);
+    if (aInt !== null && bInt !== null) return floorDivisionBigInt(aInt, bInt);
+    const scaled = scaledRationalIntegers(a, b);
+    return floorDivisionBigInt(scaled.aInt, scaled.bInt);
   }
   const quotient = a / b;
   if (!Number.isFinite(quotient)) fail("overflow");
@@ -912,10 +1281,11 @@ function intDivision(a, b) {
 function modulo(a, b) {
   if (isZero(b)) fail("division_zero");
   if (isBigInt(a) || isBigInt(b)) {
-    const x = toBigInt(a);
-    const y = toBigInt(b);
-    const r = x % y;
-    return r !== 0n && (r < 0n) !== (y < 0n) ? r + y : r;
+    const aInt = integerBigIntOrNull(a);
+    const bInt = integerBigIntOrNull(b);
+    if (aInt !== null && bInt !== null) return pythonModuloBigInt(aInt, bInt);
+    const scaled = scaledRationalIntegers(a, b);
+    return convertRational(pythonModuloBigInt(scaled.aInt, scaled.bInt), 1n, scaled.exp10);
   }
   return checked(pythonModulo(a, b));
 }
@@ -929,12 +1299,13 @@ function bitwise(op) {
     else if (op === "or") result = values.reduce((acc, v) => acc | v);
     else if (op === "xor") result = values.reduce((acc, v) => acc ^ v);
     else if (op === "shl" || op === "shr") {
-      const shift = Number(values[1]);
-      if (shift < 0) fail("domain");
-      result = op === "shl" ? values[0] << BigInt(Math.min(shift, 1024)) : values[0] >> BigInt(Math.min(shift, 1024));
-      if (op === "shl" && (result > BigInt(MAX_FLOAT_INT) || result < -BigInt(MAX_FLOAT_INT))) fail("overflow");
+      const shift = values[1];
+      if (shift < 0n) fail("domain");
+      // Python `_shift_count` sınırı: 1023'ü aşan kaydırma sessizce kesilmez.
+      if (shift > MAX_SHIFT) fail("overflow");
+      result = op === "shl" ? values[0] << shift : values[0] >> shift;
     } else fail("invalid_expression");
-    if (result > BigInt(MAX_FLOAT_INT) || result < -BigInt(MAX_FLOAT_INT)) fail("overflow");
+    if (result > MAX_FLOAT_INT_BIGINT || result < -MAX_FLOAT_INT_BIGINT) fail("overflow");
     return Number(result);
   };
 }
@@ -988,15 +1359,22 @@ function combination(n, r, ordered) {
 
 function integerAggregate(values, lcm) {
   const integers = values.map((v) => {
-    if (!Number.isFinite(v) || !Number.isInteger(v)) fail("domain");
-    return BigInt(v);
+    const intValue = integerBigIntOrNull(v);
+    if (intValue === null) fail("domain");
+    return intValue;
   });
   let result = lcm ? 1n : 0n;
   if (lcm && integers.includes(0n)) return 0;
   for (const value of integers) {
-    if (lcm) result = (result / gcdBigInt(result, value)) * value;
-    else result = gcdBigInt(result, value);
-    if (result >= INTEGER_AGGREGATE_LIMIT) fail("overflow");
+    if (lcm) {
+      const magnitude = value < 0n ? -value : value;
+      result = (result / gcdBigInt(result, value)) * magnitude;
+    } else {
+      result = gcdBigInt(result, value);
+    }
+    if (result >= INTEGER_AGGREGATE_LIMIT || result <= -INTEGER_AGGREGATE_LIMIT) {
+      fail("overflow");
+    }
   }
   if (result <= BigInt(Number.MAX_SAFE_INTEGER)) return Number(result);
   return result;
@@ -1043,45 +1421,116 @@ function toDisplay(value, fn) {
   return text;
 }
 
+/** Python `to_binary`/`to_hex`/`to_octal` biçimi: işaret önekten önce gelir. */
+function signedBaseDisplay(value, radix, prefix) {
+  const negative = value < 0n;
+  const magnitude = negative ? -value : value;
+  return `${negative ? "-" : ""}${prefix}${magnitude.toString(radix)}`;
+}
+
+const absNumeric = (v) => (isBigInt(v) ? (v < 0n ? -v : v) : Math.abs(v));
+
+/** BigInt içeren ortalama; tamsayılar ve ondalık float'lar rasyonel toplamla. */
+function meanValues(values) {
+  if (!values.some(isBigInt)) return meanNumber(values.map(asNumber));
+  const rationals = values.map(rationalOperand);
+  let exp10 = rationals[0].exp10;
+  for (const rational of rationals) exp10 = Math.min(exp10, rational.exp10);
+  let total = 0n;
+  for (const rational of rationals) {
+    total += rational.coeff * (10n ** BigInt(rational.exp10 - exp10));
+  }
+  return convertRational(total, BigInt(values.length), exp10);
+}
+
+function medianValues(values) {
+  if (!values.some(isBigInt)) {
+    const sample = values.map(asNumber).sort((x, y) => x - y);
+    const middle = Math.floor(sample.length / 2);
+    if (sample.length % 2) return sample[middle];
+    return (sample[middle - 1] + sample[middle]) / 2;
+  }
+  const sample = [...values].sort(compareNumeric);
+  const middle = Math.floor(sample.length / 2);
+  if (sample.length % 2) return sample[middle];
+  return arithmeticNumeric(
+    arithmeticNumeric(sample[middle - 1], sample[middle], "+"),
+    2,
+    "/",
+  );
+}
+
+/** Hipotenüs; en büyük bileşen float aralığındaysa doğrudan, değilse ölçekli. */
+function hypotValues(values) {
+  const numbers = values.map(asNumber);
+  if (numbers.every(Number.isFinite)) return Math.hypot(...numbers);
+  let largest = absNumeric(values[0]);
+  for (const value of values.slice(1)) {
+    const magnitude = absNumeric(value);
+    if (compareNumeric(magnitude, largest) > 0) largest = magnitude;
+  }
+  let sumSquares = 0;
+  for (const value of values) {
+    const ratio = approxRatio(absNumeric(value), largest);
+    sumSquares += ratio * ratio;
+  }
+  return arithmeticNumeric(largest, Math.sqrt(sumSquares), "*");
+}
+
 // ---------------------------------------------------------------------------
 // Fonksiyon kaydı
 // ---------------------------------------------------------------------------
 
-export const FUNCTION_ARITIES = {};
-const FUNCTION_DEFS = {
-  sqrt: { arity: [1, 1], fn: (a) => (a < 0 ? fail("sqrt_domain") : Math.sqrt(a)) },
-  cbrt: { arity: [1, 1], fn: (a) => Math.cbrt(a) },
+export const FUNCTION_ARITIES = nullDict();
+const FUNCTION_DEFS = nullDict({
+  sqrt: { arity: [1, 1], fn: (a) => {
+    if (a < 0) fail("sqrt_domain");
+    return isBigInt(a) ? approxSqrtBigInt(a) : Math.sqrt(a);
+  } },
+  cbrt: { arity: [1, 1], fn: (a) => (isBigInt(a) ? approxCbrtBigInt(a) : Math.cbrt(a)) },
   sin: { arity: [1, 1], fn: null },
   cos: { arity: [1, 1], fn: null },
   tan: { arity: [1, 1], fn: null },
-  asin: { arity: [1, 1], fn: (a) => Math.asin(a) },
-  acos: { arity: [1, 1], fn: (a) => Math.acos(a) },
-  atan: { arity: [1, 1], fn: (a) => Math.atan(a) },
-  atan2: { arity: [2, 2], fn: (y, x) => Math.atan2(y, x) },
+  asin: { arity: [1, 1], fn: (a) => {
+    const x = asNumber(a);
+    if (!(x >= -1 && x <= 1)) fail("domain");
+    return Math.asin(x);
+  } },
+  acos: { arity: [1, 1], fn: (a) => {
+    const x = asNumber(a);
+    if (!(x >= -1 && x <= 1)) fail("domain");
+    return Math.acos(x);
+  } },
+  atan: { arity: [1, 1], fn: (a) => Math.atan(asNumber(a)) },
+  atan2: { arity: [2, 2], fn: (y, x) => Math.atan2(asNumber(y), asNumber(x)) },
   log: { arity: [1, 2], fn: null },
-  log2: { arity: [1, 1], fn: (a) => (a <= 0 ? fail("log_domain") : Math.log2(a)) },
-  ln: { arity: [1, 1], fn: (a) => (a <= 0 ? fail("ln_domain") : Math.log(a)) },
-  abs: { arity: [1, 1], fn: (a) => Math.abs(a) },
+  log2: { arity: [1, 1], fn: (a) => {
+    if (a <= 0) fail("log_domain");
+    return isBigInt(a) ? bigIntLog2(a) : Math.log2(a);
+  } },
+  ln: { arity: [1, 1], fn: (a) => {
+    if (a <= 0) fail("ln_domain");
+    return isBigInt(a) ? bigIntLn(a) : Math.log(a);
+  } },
+  abs: { arity: [1, 1], fn: (a) => (isBigInt(a) ? (a < 0n ? -a : a) : Math.abs(a)) },
   factorial: { arity: [1, 1], fn: factorial },
-  exp: { arity: [1, 1], fn: (a) => Math.exp(a) },
+  exp: { arity: [1, 1], fn: (a) => Math.exp(asNumber(a)) },
   floor: { arity: [1, 1], fn: (a) => (isBigInt(a) ? a : Math.floor(a)) },
   ceil: { arity: [1, 1], fn: (a) => (isBigInt(a) ? a : Math.ceil(a)) },
   round: { arity: [1, 1], fn: (a) => (isBigInt(a) ? a : roundHalfEven(a)) },
   trunc: { arity: [1, 1], fn: (a) => (isBigInt(a) ? a : Math.trunc(a)) },
   chop: { arity: [1, 2], fn: (a, epsilon) => {
     const limit = epsilon === undefined ? 1e-10 : epsilon;
+    if (isBigInt(a) || isBigInt(limit)) {
+      return compareNumeric(absNumeric(a), limit) < 0 ? 0 : a;
+    }
     return Math.abs(a) < limit ? 0 : a;
   } },
-  min: { arity: [2, null], fn: (...values) => Math.min(...values.map(asNumber)) },
-  max: { arity: [2, null], fn: (...values) => Math.max(...values.map(asNumber)) },
-  hypot: { arity: [2, null], fn: (...values) => Math.hypot(...values.map(asNumber)) },
-  mean: { arity: [2, null], fn: (...values) => meanNumber(values.map(asNumber)) },
-  median: { arity: [2, null], fn: (...values) => {
-    const sample = values.map(asNumber).sort((x, y) => x - y);
-    const middle = Math.floor(sample.length / 2);
-    if (sample.length % 2) return sample[middle];
-    return (sample[middle - 1] + sample[middle]) / 2;
-  } },
+  min: { arity: [2, null], fn: (...values) => values.reduce((best, v) => (compareNumeric(v, best) < 0 ? v : best)) },
+  max: { arity: [2, null], fn: (...values) => values.reduce((best, v) => (compareNumeric(v, best) > 0 ? v : best)) },
+  hypot: { arity: [2, null], fn: (...values) => hypotValues(values) },
+  mean: { arity: [2, null], fn: (...values) => meanValues(values) },
+  median: { arity: [2, null], fn: (...values) => medianValues(values) },
   variance: { arity: [2, null], fn: (...values) => varianceNumber(values.map(asNumber)) },
   stdev: { arity: [2, null], fn: (...values) => Math.sqrt(varianceNumber(values.map(asNumber))) },
   ncr: { arity: [2, 2], fn: (n, r) => combination(n, r, false) },
@@ -1089,8 +1538,8 @@ const FUNCTION_DEFS = {
   npr: { arity: [2, 2], fn: (n, r) => combination(n, r, true) },
   gcd: { arity: [2, null], fn: (...values) => integerAggregate(values, false) },
   lcm: { arity: [2, null], fn: (...values) => integerAggregate(values, true) },
-  sum: { arity: [1, null], fn: (...values) => values.reduce((acc, v) => checked(asNumber(acc) + asNumber(v))) },
-  product: { arity: [1, null], fn: (...values) => values.reduce((acc, v) => checked(asNumber(acc) * asNumber(v)), 1) },
+  sum: { arity: [1, null], fn: (...values) => values.reduce((acc, v) => arithmeticNumeric(acc, v, "+")) },
+  product: { arity: [1, null], fn: (...values) => values.reduce((acc, v) => arithmeticNumeric(acc, v, "*"), 1) },
   popcount: { arity: [1, 1], fn: popcount },
   trailing_zeros: { arity: [1, 1], fn: trailingZeros },
   ctz: { arity: [1, 1], fn: trailingZeros },
@@ -1098,13 +1547,13 @@ const FUNCTION_DEFS = {
   bin2int: { arity: [1, 1], fn: bin2int },
   to_signed: { arity: [2, 2], fn: toSigned },
   twos_complement: { arity: [2, 2], fn: twosComplement },
-  to_binary: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => `0b${n.toString(2)}`) },
-  to_hex: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => `0x${n.toString(16)}`) },
-  to_octal: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => `0o${n.toString(8)}`) },
+  to_binary: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => signedBaseDisplay(n, 2, "0b")) },
+  to_hex: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => signedBaseDisplay(n, 16, "0x")) },
+  to_octal: { arity: [1, 1], fn: (a) => toDisplay(a, (n) => signedBaseDisplay(n, 8, "0o")) },
   bytes_to_hex: { arity: [1, 1], fn: bytesToHex },
-};
+});
 
-export const FUNCTIONS = {};
+export const FUNCTIONS = nullDict();
 for (const [name, def] of Object.entries(FUNCTION_DEFS)) {
   FUNCTION_ARITIES[name] = def.arity;
   FUNCTIONS[name] = def.fn;
@@ -1114,7 +1563,7 @@ const TRIG_NAMES = new Set(["sin", "cos", "tan"]);
 const INVERSE_TRIG_NAMES = new Set(["asin", "acos", "atan", "atan2"]);
 
 function checkFunctionArity(name, actual, position) {
-  const bounds = FUNCTION_ARITIES[name];
+  const bounds = hasOwn(FUNCTION_ARITIES, name) ? FUNCTION_ARITIES[name] : null;
   if (!bounds) fail("unknown_name", { name, position });
   const [minimum, maximum] = bounds;
   if (actual < minimum || (maximum !== null && actual > maximum)) {
@@ -1122,20 +1571,22 @@ function checkFunctionArity(name, actual, position) {
   }
 }
 
-function log10(a) {
+function log10Value(a) {
   if (a <= 0) fail("log_domain");
-  return Math.log10(a);
+  return isBigInt(a) ? bigIntLn(a) / Math.LN10 : Math.log10(a);
 }
 
-function logBase(value, base) {
-  if (value <= 0 || base <= 0 || base === 1) fail("domain");
-  return Math.log(value) / Math.log(base);
+function logBaseValue(value, base) {
+  if (value <= 0 || base <= 0 || compareNumeric(base, 1) === 0) fail("domain");
+  const lnValue = isBigInt(value) ? bigIntLn(value) : Math.log(value);
+  const lnBase = isBigInt(base) ? bigIntLn(base) : Math.log(base);
+  return lnValue / lnBase;
 }
 
 function applyFunction(name, args, { angleUnit = "radians", displayRoots = true } = {}) {
   const degrees = angleUnit === "degrees";
-  if (name === "log" && args.length === 2) return logBase(args[0], args[1]);
-  if (name === "log") return log10(args[0]);
+  if (name === "log" && args.length === 2) return checked(logBaseValue(args[0], args[1]));
+  if (name === "log") return checked(log10Value(args[0]));
   if (TRIG_NAMES.has(name)) {
     const angle = checkAngle(asNumber(args[0]), degrees);
     let value = name === "sin" ? Math.sin(angle)
@@ -1152,9 +1603,8 @@ function applyFunction(name, args, { angleUnit = "radians", displayRoots = true 
     const value = FUNCTIONS[name](asNumber(args[0]));
     return checked(degrees ? (value * 180) / Math.PI : value);
   }
-  const fn = FUNCTIONS[name];
-  if (!fn) fail("unknown_name", { name });
-  return checked(fn(...args));
+  if (!hasOwn(FUNCTIONS, name)) fail("unknown_name", { name });
+  return checked(FUNCTIONS[name](...args));
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,14 +1622,11 @@ function numericOperand(value) {
   return value instanceof Percentage ? value.value : value;
 }
 
-const OPERATORS = {
-  "+": (a, b) => checked(a + b),
-  "-": (a, b) => checked(a - b),
-  "*": (a, b) => checked(a * b),
-  "/": (a, b) => {
-    if (isZero(b)) fail("division_zero");
-    return checked(a / b);
-  },
+const OPERATORS = nullDict({
+  "+": (a, b) => arithmeticNumeric(a, b, "+"),
+  "-": (a, b) => arithmeticNumeric(a, b, "-"),
+  "*": (a, b) => arithmeticNumeric(a, b, "*"),
+  "/": (a, b) => arithmeticNumeric(a, b, "/"),
   "//": intDivision,
   "%": modulo,
   "**": power,
@@ -1188,7 +1635,7 @@ const OPERATORS = {
   "^^": bitwise("xor"),
   "<<": bitwise("shl"),
   ">>": bitwise("shr"),
-};
+});
 
 export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}) {
   const stack = [];
@@ -1205,11 +1652,11 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
       const wasPercent = operand instanceof Percentage;
       let value;
       if (token === "percent") {
-        stack.push(new Percentage(a / 100));
+        stack.push(new Percentage(arithmeticNumeric(a, 100, "/")));
         continue;
       }
       if (token === "degree") {
-        const converted = a * (Math.PI / 180);
+        const converted = arithmeticNumeric(a, Math.PI / 180, "*");
         stack.push(wasPercent ? new Percentage(converted) : converted);
         continue;
       }
@@ -1221,15 +1668,15 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
       stack.push(wasPercent ? new Percentage(checked(value)) : checked(value));
       continue;
     }
-    if (token in FUNCTIONS || token.includes("#")) {
+    if (hasOwn(FUNCTIONS, token) || token.includes("#")) {
       let name;
       let arity;
-      if (token in FUNCTIONS) {
+      if (hasOwn(FUNCTIONS, token)) {
         name = token;
         arity = 1;
       } else {
         const [base, arityText] = token.split("#");
-        if (!arityText || !/^\d+$/.test(arityText) || !(base in FUNCTIONS)) {
+        if (!arityText || !/^\d+$/.test(arityText) || !hasOwn(FUNCTIONS, base)) {
           fail("invalid_expression");
         }
         name = base;
@@ -1242,14 +1689,14 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
       stack.push(applyFunction(name, args, { angleUnit, displayRoots }));
       continue;
     }
-    if (token in OPERATORS) {
+    if (hasOwn(OPERATORS, token)) {
       if (stack.length < 2) fail("invalid_expression");
       const right = stack.pop();
       const a = numericOperand(stack.pop());
       const b = numericOperand(right);
       let second = b;
       if ((token === "+" || token === "-") && right instanceof Percentage) {
-        second = a * b;
+        second = arithmeticNumeric(a, b, "*");
       }
       stack.push(OPERATORS[token](a, second));
       continue;
@@ -1277,9 +1724,9 @@ export function evaluateExpression(expr, { names = null, angleUnit = "radians", 
 }
 
 function normalizeAssignmentTarget(target) {
-  if (!target || !/^[A-Za-zÀ-ɏ]/.test(target)) return null;
+  if (!target || !/^[A-Za-zÀ-ɏµμΜ]/.test(target)) return null;
   let end = 1;
-  while (end < target.length && (/[A-Za-zÀ-ɏ0-9]/.test(target[end]) || target[end] === "̇")) end += 1;
+  while (end < target.length && (/[A-Za-zÀ-ɏµμΜ0-9]/.test(target[end]) || target[end] === "̇")) end += 1;
   if (end !== target.length) return null;
   return normalizeWord(target);
 }
@@ -1294,7 +1741,7 @@ export class Session {
   }
 
   names() {
-    const names = {};
+    const names = nullDict();
     for (const [key, value] of this.variables) names[key] = value;
     if (this.ans !== null) names.ans = this.ans;
     this.history.forEach((value, index) => {
@@ -1329,7 +1776,9 @@ export class Session {
       return removed;
     }
     if (!this.variables.has(normalized)) fail("unknown_name", { name: normalized });
-    return this.variables.delete(normalized);
+    const removed = this.variables.get(normalized);
+    this.variables.delete(normalized);
+    return removed;
   }
 
   evaluate(expression) {
@@ -1340,9 +1789,11 @@ export class Session {
     const statement = text.trim();
     const words = statement.split(/\s+/);
     if (words.length === 2 && normalizeWord(words[0]) === "del") {
+      this.lastAssignment = null;
       return this.delete(words[1]);
     }
     if (["who", "who_ls"].includes(normalizeWord(statement))) {
+      this.lastAssignment = null;
       const listed = [...this.variables.keys()].sort();
       if (this.ans !== null) listed.push("ans");
       return listed.join(", ");

@@ -48,6 +48,25 @@ mirrors this document in a fresh virtual environment: editable `.[dev]`
 installation followed by `make verify`. This distinguishes incomplete local
 setup from genuine test, quality, or packaging failures.
 
+## Web version checks
+
+The browser port in `web/` has its own test suite (Node only, no
+`npm install` needed) and a differential parity harness that runs the
+corpus in `web/tests/parity-corpus.json` through both engines and compares
+values and error codes:
+
+```sh
+make web-test                                # node --test web/tests/*.test.mjs
+make web-parity PYTHON=.venv/bin/python      # python3 web/tests/parity_check.py
+```
+
+When changing engine behavior that the web port mirrors, update the JS
+tests (and the parity corpus when an expression's expected equivalence
+changes) in the same pull request. Intentional JS/Python differences are
+listed in `KNOWN_DIVERGENCES` in `web/tests/parity_check.py` and in
+`web/README.md`; add new ones there rather than weakening the comparison.
+CI runs both checks in the **Web engine tests and parity** job.
+
 ## Making changes
 
 - Keep parsing, numeric operations, and CLI presentation concerns separated.

@@ -1,4 +1,4 @@
-.PHONY: test lint typecheck format-check check wheel verify mutation mutation-results mutation-gate mutation-advisory mutation-baseline
+.PHONY: test lint typecheck format-check check wheel verify web-test web-parity mutation mutation-results mutation-gate mutation-advisory mutation-baseline
 
 # Interpreter used by the targets. Override on the command line if needed,
 # e.g. `make mutation PYTHON=.venv/bin/python`.
@@ -17,6 +17,14 @@ format-check:
 	$(PYTHON) -m ruff format --check .
 
 check: test lint typecheck format-check
+
+# Web engine (web/js) tests and the JS/Python differential parity check.
+# Kept out of `check` so the Python-only verify path does not require Node.
+web-test:
+	node --test web/tests/*.test.mjs
+
+web-parity:
+	$(PYTHON) web/tests/parity_check.py
 
 # Packaging verification mirrors the contributor guide and clean-checkout CI.
 # Override WHEEL_DIR to keep build artifacts somewhere else.

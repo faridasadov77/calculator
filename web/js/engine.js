@@ -9,6 +9,11 @@
  * değerler) web sürümünde üst/alt taşma hatasına karşılık gelir.
  */
 
+import { evaluateCasStatement } from "./cas.js";
+import { evaluateComplexExpression } from "./complex.js";
+import { evaluateDecimalExpression } from "./decimal.js";
+import { convertUnits, resolveUnit } from "./units.js";
+
 export const MAX_EXPRESSION_LENGTH = 100000;
 export const MAX_FACTORIAL = 10000;
 export const MAX_HISTORY_ENTRIES = 10000;
@@ -64,6 +69,32 @@ export const MESSAGES = nullDict({
   infinity: "Sonsuz değer geçersizdir",
   unknown_constant: "Bilinmeyen sabit: '{name}'",
   invalid_name_value: "'{name}' değeri sonlu bir gerçek sayı olmalıdır",
+  // Yeni kipler (karmaşık sayılar, sembolik CAS, birim dönüşümü, ondalık
+  // hassasiyet, çevrimdışı araçlar) için errors.py ile aynı kodlar.
+  resource_limit: "Hesaplama kaynak sınırını aştı ({limit} işlem)",
+  empty_number: "Boş sayı girişi",
+  display_limit: "Sayı gösterimi sınırı aşıldı (en fazla {limit} bit)",
+  calculator_input: "'{parameter}' değeri bu hesaplama için geçerli değil: {expected}",
+  precision_range: "Ondalık hassasiyet {minimum} ile {maximum} basamak arasında olmalıdır",
+  unknown_unit: "Bilinmeyen birim: '{unit}'",
+  incompatible_units: "Uyumsuz birimler: '{source}' ve '{target}'",
+  complex_unsupported: "Karmaşık sayı kipinde '{name}' desteklenmiyor",
+  symbolic_unsupported: "Yalnızca x değişkenli polinom işlemleri desteklenir",
+  symbolic_limit: "Polinomun derecesi veya katsayı büyüklüğü sınırı aşıldı",
+  cas_limit: "Sembolik hesaplama sınırı aşıldı ({limit})",
+  cas_invalid_equation: "Denklem tek bir '=' içermeli ve iki tarafı da dolu olmalıdır",
+  cas_unknown_function: "Sembolik fonksiyon izin verilenler arasında değil: '{function}'",
+  cas_function_arguments: "'{function}' fonksiyonuna geçersiz sayıda bağımsız değişken verildi",
+  cas_function_error: "'{function}' sembolik fonksiyonu bu girdilerle çalıştırılamadı",
+  cas_operation_error: "Sembolik '{operation}' işlemi çözülemedi",
+  cas_unknown_operation: "Bilinmeyen sembolik işlem: '{operation}'",
+  cas_order_range: "Türev/seri derecesi 1 ile {maximum} arasında olmalıdır",
+  cas_invalid_direction: "Limit yönü '+' veya '-' olmalıdır",
+  cas_invalid_function_definition: "Geçersiz fonksiyon tanımı; 'ad(parametreler) := gövde' biçimini kullanın",
+  cas_invalid_name: "Geçersiz sembol adı: '{name}'",
+  cas_reserved_name: "'{name}' sembol adı olarak kullanılamaz",
+  cas_invalid_value: "'{name}' geçerli bir sembolik sayı veya ifade değil",
+  cas_result_error: "Sembolik sonuç güvenli biçimde oluşturulamadı",
 });
 
 export class CalcError extends Error {
@@ -152,14 +183,14 @@ export const CONSTANTS = nullDict({
   tau: Math.PI * 2,
 });
 
-const SIZE_ABBREVIATIONS = nullDict({
+export const SIZE_ABBREVIATIONS = nullDict({
   KB: 1024,
   MB: 1024 ** 2,
   GB: 1024 ** 3,
   TB: 1024 ** 4,
 });
 
-const ENGINEERING_PREFIXES = nullDict({
+export const ENGINEERING_PREFIXES = nullDict({
   k: 1e3, M: 1e6, G: 1e9, m: 1e-3, u: 1e-6, "µ": 1e-6, μ: 1e-6,
   n: 1e-9, p: 1e-12,
 });
@@ -271,7 +302,7 @@ function isPostfixPercent(source, index) {
  * İfadeyi tokenlara ayırır. `names`, oturum değişkenlerini (ans, _n, ...)
  * bağlar; anahtarlar küçük harfli kanonik addır.
  */
-export function tokenize(expr, { names = null } = {}) {
+export function tokenize(expr, { names = null, symbolic = false, symbolicFunctions = null, rawNumbers = false } = {}) {
   if (typeof expr !== "string") throw new TypeError("expression must be a string");
   if (expr.length > MAX_EXPRESSION_LENGTH) {
     fail("expression_too_long", { limit: MAX_EXPRESSION_LENGTH });
@@ -281,7 +312,12 @@ export function tokenize(expr, { names = null } = {}) {
   const functionCallParens = [];
   let i = 0;
 
-  const push = (type, value, position) => tokens.push({ type, value, position });
+  const push = (type, value, position, extra = null) => {
+    const token = { type, value, position };
+    if (extra) Object.assign(token, extra);
+    tokens.push(token);
+    return token;
+  };
 
   while (i < source.length) {
     const ch = source[i];
@@ -323,6 +359,12 @@ export function tokenize(expr, { names = null } = {}) {
     }
     if (ch === "~") {
       push(TokenType.UNARY_MINUS, "bnot", i);
+      i += 1;
+      continue;
+    }
+    if (symbolic && ch === "=" && source[i + 1] !== "=") {
+      // CAS kipi: denklemler ve solve(...) içi eşitlikler için '=' işleci.
+      push(TokenType.OPERATOR, "=", i);
       i += 1;
       continue;
     }
@@ -384,7 +426,7 @@ export function tokenize(expr, { names = null } = {}) {
             while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
             fail("invalid_number", { literal: source.slice(i, k), position: i });
           }
-          push(TokenType.NUMBER, parseNumberLiteral(source.slice(i, j)), i);
+          push(TokenType.NUMBER, rawNumbers ? source.slice(i, j) : parseNumberLiteral(source.slice(i, j)), i, { literal: source.slice(i, j) });
           i = j;
           continue;
         }
@@ -419,7 +461,7 @@ export function tokenize(expr, { names = null } = {}) {
         }
       }
       const raw = source.slice(i, exponentStart) + source.slice(exponentStart, j);
-      push(TokenType.NUMBER, parseNumberLiteral(raw), i);
+      push(TokenType.NUMBER, rawNumbers ? raw : parseNumberLiteral(raw), i, { literal: raw });
       i = j;
       continue;
     }
@@ -455,7 +497,7 @@ export function tokenize(expr, { names = null } = {}) {
       }
       push(TokenType.OPERATOR, "**", start);
       if (negative) push(TokenType.UNARY_MINUS, "-", start);
-      push(TokenType.NUMBER, exponent, start);
+      push(TokenType.NUMBER, exponent, start, { literal: String(exponent) });
       continue;
     }
     if (ch === "_") {
@@ -469,6 +511,28 @@ export function tokenize(expr, { names = null } = {}) {
       } else {
         fail("invalid_character", { character: ch, position: i });
       }
+      i = j;
+      continue;
+    }
+    if (ch === "ⅈ") {
+      // calcpy kolaylığı: ⅈ, i (sanal birim) için Unicode karşılığıdır.
+      push(TokenType.CONSTANT, "i", i);
+      i += 1;
+      continue;
+    }
+    if (symbolic && (/[A-Za-zÀ-ɏµμΜ]/.test(ch) || ch === "π")) {
+      // CAS kipi: her ad bir semboldür; bilinen bir fonksiyon adından sonra
+      // '(' geliyorsa fonksiyon çağrısıdır, aksi halde örtük çarpma kurulur.
+      let j = i;
+      if (ch === "π") j = i + 1;
+      while (j < source.length && (/[A-Za-zÀ-ɏµμΜ0-9_]/.test(source[j]) || source[j] === "̇")) j += 1;
+      const raw = source.slice(i, j);
+      const word = raw === "π" ? "pi" : normalizeWord(raw);
+      let k = j;
+      while (k < source.length && /\s/.test(source[k])) k += 1;
+      const isCall = source[k] === "(" && (hasOwn(FUNCTIONS, word) ||
+        (symbolicFunctions != null && symbolicFunctions.has(word)));
+      push(isCall ? TokenType.FUNCTION : TokenType.CONSTANT, word, i);
       i = j;
       continue;
     }
@@ -566,7 +630,7 @@ export function insertImplicitMultiplication(tokens) {
   return result;
 }
 
-function validateTokens(tokens) {
+export function validateTokens(tokens) {
   if (!tokens.length) fail("invalid_expression");
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -669,7 +733,7 @@ function functionToken(name, arity) {
   return arity === 1 ? name : `${name}#${arity}`;
 }
 
-export function toRpn(tokens, { names = null } = {}) {
+export function toRpn(tokens, { names = null, values = null, numberParser = null } = {}) {
   const output = [];
   const operators = [];
   const argumentCounts = [];
@@ -694,9 +758,15 @@ export function toRpn(tokens, { names = null } = {}) {
     const token = tokens[i];
     switch (token.type) {
       case TokenType.NUMBER:
-        output.push(token.value);
+        output.push(numberParser ? numberParser(token.literal ?? token.value, token.position) : token.value);
         break;
       case TokenType.CONSTANT:
+        // `values` (karmaşık/ondalık/CAS kipleri) oturum değerlerini ve
+        // özel sabitleri (ör. sanal birim i) doğrudan RPN'e koyar.
+        if (values && hasOwn(values, String(token.value))) {
+          output.push(values[String(token.value)]);
+          break;
+        }
         output.push(constantValue(String(token.value)));
         break;
       case TokenType.UNARY_MINUS:
@@ -838,6 +908,11 @@ export function formatResult(value) {
   if (typeof value === "bigint") return formatBigInt(value);
   if (typeof value === "string") return value;
   if (typeof value === "number") return formatNumber(value);
+  // Decimal / Complex gibi kiplere özgü değerler kendi metin biçimlerini
+  // `toCalcText()` ile üretir (modül döngüsü olmadan duck typing).
+  if (value !== null && typeof value === "object" && typeof value.toCalcText === "function") {
+    return value.toCalcText();
+  }
   // Sayısal olmayan iç değerler (örn. silinmiş değişkenin dönüşündeki eski
   // boolean hatası) taşma gibi görünmemeli; genel bir ifade hatasıdır.
   fail("invalid_expression");
@@ -1767,8 +1842,38 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
 // İfade değerlendirme ve oturum
 // ---------------------------------------------------------------------------
 
-export function evaluateExpression(expr, { names = null, angleUnit = "radians", displayRoots = true } = {}) {
+/**
+ * Ondalık hassasiyet ayarı (Python `--precision`): 2–1000 anlamlı basamak.
+ * `null`/tanımsız varsayılan ikili64 yolunu korur.
+ */
+export function validatePrecisionOption(precision) {
+  if (precision === null || precision === undefined) return null;
+  if (
+    typeof precision !== "number" ||
+    !Number.isInteger(precision) ||
+    precision < 2 ||
+    precision > 1000
+  ) {
+    fail("precision_range", { minimum: 2, maximum: 1000 });
+  }
+  return precision;
+}
+
+export function evaluateExpression(
+  expr,
+  { names = null, angleUnit = "radians", displayRoots = true, precision = null, complex = false } = {},
+) {
   if (!expr || !expr.trim()) fail("empty_expression");
+  if (complex) return evaluateComplexExpression(expr, { names });
+  const digits = validatePrecisionOption(precision);
+  if (digits !== null) {
+    return evaluateDecimalExpression(expr, {
+      names,
+      precision: digits,
+      angleUnit,
+      displayRoots,
+    });
+  }
   const tokens = insertImplicitMultiplication(tokenize(expr, { names }));
   validateTokens(tokens);
   const rpn = toRpn(tokens, { names });
@@ -1783,9 +1888,56 @@ function normalizeAssignmentTarget(target) {
   return normalizeWord(target);
 }
 
+/**
+ * "5 km to mi" / "1 m → ft" gibi birim dönüşümü ifadelerini tanır.
+ * Sağ taraf bilinen bir birimse ve sol taraf "değer + birim" biçimindeyse
+ * `{ expression, source, target }` döner; aksi halde `null`.
+ */
+function parseUnitConversion(text) {
+  const match = /^([\s\S]+?)\s+(?:to|→|->)\s+([\s\S]+)$/.exec(text);
+  if (!match) return null;
+  const left = match[1].trim();
+  const targetText = match[2].trim();
+  if (!left || !targetText) return null;
+  try {
+    resolveUnit(targetText);
+  } catch {
+    return null;
+  }
+  // Sol taraftan birim soneki: en uzun eşleşen birim adı kazanır
+  // ("fl oz" gibi boşluklu birimler için).
+  const parts = left.split(/\s+/);
+  for (let index = 1; index < parts.length; index += 1) {
+    const unitText = parts.slice(index).join(" ");
+    const valueText = parts.slice(0, index).join(" ");
+    if (!valueText) continue;
+    try {
+      resolveUnit(unitText);
+    } catch {
+      continue;
+    }
+    return { expression: valueText, source: unitText, target: targetText };
+  }
+  return null;
+}
+
+/** "ad = ifade" biçimindeki en dış atamayı ayırır; geçerli değilse null. */
+function splitTopLevelAssignment(text) {
+  const equals = text.indexOf("=");
+  if (equals < 0 || text.indexOf("=", equals + 1) >= 0) return null;
+  const right = text.slice(equals + 1);
+  if (!right.trim()) return null;
+  const name = normalizeAssignmentTarget(text.slice(0, equals).trim());
+  if (!name || reservedNames().has(name)) return null;
+  return { name, right };
+}
+
 export class Session {
-  constructor({ angleUnit = "radians" } = {}) {
+  constructor({ angleUnit = "radians", precision = null, complex = false, cas = false } = {}) {
     this.angleUnit = angleUnit === "degrees" ? "degrees" : "radians";
+    this.precision = validatePrecisionOption(precision);
+    this.complex = Boolean(complex);
+    this.cas = Boolean(cas);
     this.variables = new Map();
     this.ans = null;
     this.history = [];
@@ -1793,14 +1945,39 @@ export class Session {
     this.lastInfo = false;
   }
 
+  /** Etkin moda göre ifade değerlendirme seçenekleri. */
+  modeOptions(names) {
+    return {
+      names,
+      angleUnit: this.angleUnit,
+      precision: this.precision,
+      complex: this.complex,
+    };
+  }
+
   names() {
     const names = nullDict();
-    for (const [key, value] of this.variables) names[key] = value;
-    if (this.ans !== null) names.ans = this.ans;
+    // Ondalık kip dışında Decimal değerler (ör. birim dönüşümü sonucu)
+    // binary64'e indirgenir; ondalık kipte tam basamaklar korunur.
+    const keepDecimal = this.precision !== null;
+    const put = (key, value) => {
+      if (!keepDecimal && value && typeof value === "object" && value.kind === "decimal") {
+        try {
+          names[key] = value.toNumber();
+          return;
+        } catch {
+          // binary64 aralığı dışı: Decimal olduğu gibi kalır, motor
+          // anlamlı bir hata verir.
+        }
+      }
+      names[key] = value;
+    };
+    for (const [key, value] of this.variables) put(key, value);
+    if (this.ans !== null) put("ans", this.ans);
     this.history.forEach((value, index) => {
-      names[`_${index + 1}`] = value;
+      put(`_${index + 1}`, value);
     });
-    if (this.history.length) names._ = this.history[this.history.length - 1];
+    if (this.history.length) put("_", this.history[this.history.length - 1]);
     return names;
   }
 
@@ -1858,25 +2035,49 @@ export class Session {
       return listed.join(", ");
     }
     this.lastInfo = false;
+    if (!this.cas) {
+      // Birim dönüşümü: "5 km to mi", "1 m → ft", "32 F to C".
+      const conversion = parseUnitConversion(text);
+      if (conversion) {
+        // "x = 5 km to mi" hem atama hem dönüşümdür.
+        const assignment = splitTopLevelAssignment(conversion.expression);
+        const source = assignment ? assignment.right : conversion.expression;
+        const value = evaluateExpression(source, this.modeOptions(this.names()));
+        const converted = convertUnits(value, conversion.source, conversion.target);
+        if (assignment) {
+          this.variables.set(assignment.name, converted);
+          this.lastAssignment = assignment.name;
+        } else {
+          this.lastAssignment = null;
+        }
+        return this.commit(converted);
+      }
+    }
+    if (this.cas) {
+      // Sembolik CAS kipi: denklemler, semboller, sadeleştirme/türev/çözüm.
+      return evaluateCasStatement(this, text);
+    }
 
     const equals = text.indexOf("=");
     const names = this.names();
+    const options = this.modeOptions(names);
     if (equals < 0) {
       this.lastAssignment = null;
-      return this.commit(evaluateExpression(text, { names, angleUnit: this.angleUnit }));
+      return this.commit(evaluateExpression(text, options));
     }
     if (text.indexOf("=", equals + 1) >= 0) fail("invalid_assignment");
     const target = text.slice(0, equals).trim();
     const name = normalizeAssignmentTarget(target);
     if (!name) {
-      // Denklem çözümü web sürümünde desteklenmiyor; ifade olarak değerlendir.
+      // Atama hedefi olmayan '=' ifadeleri varsayılan kipte geçersizdir;
+      // denklem çözümü CAS kipinde desteklenir.
       this.lastAssignment = null;
-      return this.commit(evaluateExpression(text, { names, angleUnit: this.angleUnit }));
+      return this.commit(evaluateExpression(text, options));
     }
     if (reservedNames().has(name)) fail("reserved_name", { name });
     const right = text.slice(equals + 1);
     if (!right.trim()) fail("missing_operand");
-    const value = evaluateExpression(right, { names, angleUnit: this.angleUnit });
+    const value = evaluateExpression(right, options);
     this.variables.set(name, value);
     this.lastAssignment = name;
     return this.commit(value);

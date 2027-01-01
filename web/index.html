@@ -142,6 +142,49 @@
   .guide code[data-expr]:hover { border-color: var(--accent); color: var(--accent); }
   .guide .muted { color: var(--muted); }
   .guide .warn { color: var(--accent); }
+
+  /* Mod çipleri, hassasiyet alanı ve çevrimdışı araçlar */
+  .precision-field { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; color: var(--muted); }
+  .precision-field[hidden] { display: none; }
+  .precision-field input {
+    width: 78px; font: inherit; font-size: .9rem; padding: 5px 8px;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .precision-field input:focus { outline: none; border-color: var(--accent-2); }
+  .tools { grid-column: 1 / -1; }
+  .tool-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .tool-chips button {
+    font: inherit; font-size: .85rem; cursor: pointer;
+    background: #232b36; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px;
+  }
+  .tool-chips button:hover { border-color: var(--accent); color: var(--accent); }
+  .tool-chips button[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+  .tool-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 12px; align-items: end; }
+  .tool-form label { display: flex; flex-direction: column; gap: 4px; font-size: .8rem; color: var(--muted); }
+  .tool-form input[type="number"], .tool-form input[type="text"], .tool-form input[type="date"],
+  .tool-form input[type="time"], .tool-form select {
+    font: inherit; font-size: .95rem; padding: 8px 10px; color: var(--text);
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .tool-form .check { flex-direction: row; align-items: center; gap: 8px; font-size: .9rem; color: var(--text); padding-bottom: 9px; }
+  .tool-form button[type="submit"] {
+    font: inherit; font-weight: 600; cursor: pointer;
+    background: var(--accent); border: 1px solid var(--accent); color: #111;
+    border-radius: 10px; padding: 10px 16px;
+  }
+  .tool-result { margin-top: 14px; }
+  .tool-result .rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 4px 20px; margin: 0; }
+  .tool-result .rows div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed var(--border); padding: 4px 0; font-size: .92rem; }
+  .tool-result .rows dt { color: var(--muted); }
+  .tool-result .rows dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; word-break: break-all; }
+  .tool-result .table-wrap { max-height: 320px; overflow: auto; margin-top: 12px; }
+  .tool-result table { width: 100%; border-collapse: collapse; font-size: .85rem; }
+  .tool-result th, .tool-result td { border: 1px solid var(--border); padding: 4px 8px; text-align: right; font-variant-numeric: tabular-nums; }
+  .tool-result th:first-child, .tool-result td:first-child { text-align: left; }
+  .tool-result th { background: var(--panel-2); color: var(--muted); position: sticky; top: 0; }
+  .tool-result .tool-error { color: var(--danger); font-size: .92rem; }
 </style>
 </head>
 <body>
@@ -162,6 +205,13 @@
     <div class="toolbar">
       <button type="button" class="chip" id="angleToggle" aria-pressed="false" title="Açı birimi">RAD</button>
       <button type="button" class="chip" id="basesToggle" aria-pressed="false" title="Tam sayı sonuçlarında ikilik/onaltılık gösterimi">2'lik / 16'lık</button>
+      <button type="button" class="chip" id="complexToggle" aria-pressed="false" title="Karmaşık sayılar: i, sqrt(-1), (1+2i)^2">Karmaşık</button>
+      <button type="button" class="chip" id="decimalToggle" aria-pressed="false" title="Ondalık hassasiyet (Python --precision): 2–1000 basamak">Ondalık</button>
+      <span class="precision-field" id="precisionField" hidden>
+        <label for="precisionInput">basamak</label>
+        <input id="precisionInput" type="number" min="2" max="1000" step="1" value="50" inputmode="numeric" aria-label="Ondalık basamak sayısı">
+      </span>
+      <button type="button" class="chip" id="casToggle" aria-pressed="false" title="Sembolik CAS: solve, diff, integrate, factor, expand">CAS</button>
       <span class="spacer"></span>
       <button type="button" class="chip" id="copyBtn" title="Sonucu kopyala">Kopyala</button>
       <button type="button" class="chip" id="guideToggle" aria-expanded="true" title="Özellikler ve kullanım kılavuzunu göster/gizle">Kılavuzu gizle</button>
@@ -193,6 +243,14 @@
       <ul id="examples"></ul>
     </section>
   </div>
+
+  <section class="card tools" id="tools" aria-label="Çevrimdışı araçlar">
+    <h2>Çevrimdışı araçlar</h2>
+    <p class="help-text" id="toolHint">Kredi, faiz, sağlık, tarih, ağ ve parola hesaplayıcıları — hepsi tarayıcıda, ağ bağlantısı olmadan çalışır.</p>
+    <div class="tool-chips" id="toolChips" role="tablist" aria-label="Araç seçimi"></div>
+    <form class="tool-form" id="toolForm" autocomplete="off"></form>
+    <div class="tool-result" id="toolResult" role="status" aria-live="polite"></div>
+  </section>
 </main>
 
 <section class="guide card" id="guide" aria-label="Özellikler ve kullanım kılavuzu">
@@ -604,10 +662,70 @@
       <li>Taban (2'lik/16'lık) satırı 256 bitten uzun tam sayılarda kısaltılır; tam onaltılık/ikilik metin yalnızca daha küçük değerlerde gösterilir.</li>
       <li>Binary64 aralığını aşan <b>tam</b> hazır bilgiler de kesin BigInt olarak okunur (<code data-expr="1e400">1e400</code> → <code>1e+400</code>); 1 000 000 bit sonuç sınırını aşan hazır bilgiler taşma hatası verir.</li>
       <li>Ondalık ayırıcı yalnızca <code>.</code>'dir; binlik ayırıcı desteklenmez.</li>
-      <li>Karşılaştırmalı olarak Python/CLI sürümünde bulunan karmaşık sayılar, sembolik CAS/denklem çözme, birim dönüşümü, ondalık hassasiyet ayarı (<code>--precision</code>) ve çevrimdışı araçlar web sürümünde yoktur.</li>
+      <li>Karmaşık sayılar, sembolik CAS, birim dönüşümü, ondalık hassasiyet ve çevrimdışı araçlar artık web sürümünde de var (bölüm 11).</li>
       <li><b>Gizlilik:</b> sunucu yok, ağ isteği yok; ifadeler güvenli bir sözdizimiyle ayrıştırılır (kod çalıştırılmaz). Oturum yalnızca tarayıcınızın <code>localStorage</code> alanındadır; tarayıcı verilerinizi silerek tamamen kaldırabilirsiniz.</li>
     </ul>
 
+    <h3>11. Karmaşık Sayılar, CAS, Birim Dönüşümü, Hassasiyet ve Çevrimdışı Araçlar</h3>
+    <p>Bu özellikler Python/CLI sürümündeki <code>--complex</code>, <code>--cas</code>, <code>--precision</code>, <code>--convert</code> ve <code>calculator-tools</code> karşılıklarıdır. Üç kip <b>birbirini dışlar</b>: birini açmak diğerlerini kapatır (CLI'da da aynı kural geçerlidir).</p>
+
+    <h4>11.1. Karmaşık sayılar (<code>Karmaşık</code>)</h4>
+    <table>
+      <thead><tr><th>İfade</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="i">i</code></td><td><code>1i</code></td></tr>
+        <tr><td><code data-expr="(1+2i)^2">(1+2i)^2</code></td><td><code>-3 + 4i</code></td></tr>
+        <tr><td><code data-expr="sqrt(-4)">sqrt(-4)</code></td><td><code>2i</code></td></tr>
+        <tr><td><code data-expr="ln(-1)">ln(-1)</code></td><td><code>3.14159...i</code></td></tr>
+        <tr><td><code data-expr="abs(3+4i)">abs(3+4i)</code></td><td><code>5</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Desteklenen işleçler <code>+ - * / **</code>, fonksiyonlar <code>sqrt exp ln log sin cos tan asin acos atan abs</code>. Yalnızca radyan; <code>log(8, 2)</code> gibi tabanlı logaritma ve derece modu desteklenmez.</p>
+
+    <h4>11.2. Ondalık hassasiyet (<code>Ondalık</code> + basamak kutusu)</h4>
+    <p>İfadeler binary64 yerine keyfi duyarlıklı ondalık aritmetikle hesaplanır; basamak sayısı <b>2–1000</b> arasında seçilebilir (varsayılan 50).</p>
+    <table>
+      <thead><tr><th>İfade</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="1/3">1/3</code></td><td><code>0.3333333333333333333333333333333333333333333333333</code> (50 basamak)</td></tr>
+        <tr><td><code data-expr="0.1 + 0.2">0.1 + 0.2</code></td><td><code>0.3</code></td></tr>
+        <tr><td><code data-expr="sqrt(2)^2">sqrt(2)^2</code></td><td><code>2.000...0</code> (yuvarlama izi kalmaz)</td></tr>
+        <tr><td><code data-expr="1e-400">1e-400</code></td><td><code>1e-400</code> (alt taşma yok)</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Basamak kutusu 2–1000 dışına çıkarsa hata gösterilir. Ondalık kipte derece modu ve karmaşık sayılar kapalıdır.</p>
+
+    <h4>11.3. Sembolik CAS (<code>CAS</code>)</h4>
+    <p>Semboller, denklemler ve cebirsel işlemler: <code>solve</code>, <code>diff</code>, <code>integrate</code>, <code>factor</code>, <code>expand</code>, <code>simplify</code>, <code>cancel</code>, <code>apart</code>, <code>trigsimp</code>, <code>limit</code>, <code>series</code>, <code>subs</code>, <code>nsolve</code>, <code>analyze</code>. Oturum <code>f(a,b) := gövde</code> fonksiyon tanımlarını, <code>n = ifade</code> atamalarını, <code>lhs = rhs</code> otomatik çözümünü ve sondaki <code>?</code> ile analiz raporunu destekler.</p>
+    <table>
+      <thead><tr><th>İfade</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="x^2 - 5*x + 6 = 0">x^2 - 5*x + 6 = 0</code></td><td><code>[2, 3]</code></td></tr>
+        <tr><td><code data-expr="factor(x^3 - 1)">factor(x^3 - 1)</code></td><td><code>(x - 1)*(x^2 + x + 1)</code></td></tr>
+        <tr><td><code data-expr="diff(sin(x)*x, x)">diff(sin(x)*x, x)</code></td><td><code>cos(x)*x + sin(x)</code></td></tr>
+        <tr><td><code data-expr="integrate(1/(x^2 + 1), x)">integrate(1/(x^2 + 1), x)</code></td><td><code>atan(x)</code></td></tr>
+        <tr><td><code data-expr="limit(sin(x)/x, x, 0)">limit(sin(x)/x, x, 0)</code></td><td><code>1</code></td></tr>
+        <tr><td><code data-expr="series(exp(x), x, 0, 5)">series(exp(x), x, 0, 5)</code></td><td><code>1 + x + x^2/2 + x^3/6 + x^4/24 + O(x^5)</code></td></tr>
+        <tr><td><code data-expr="x^2 - 4?">x^2 - 4?</code></td><td>analiz raporu (açılmış, çarpanlara ayrılmış, türev, integral, kökler, seri)</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">CAS kipi sembolik bir çekirdekle sınırlıdır: rasyonel polinomlar, karesel/kübik kökler, temel trigonometri ve logaritma türev/ integralleri desteklenir; genel sembolik integrasyon ve çok değişkenli çözümleme yoktur. Sonuçlar <code>sqrt(2)</code>, <code>ln(x)</code> gibi sembolik metindir.</p>
+
+    <h4>11.4. Birim dönüşümü</h4>
+    <p>Herhangi bir kipte <code>değer birim to birim</code> yazabilirsiniz (<code>to</code>, <code>→</code> veya <code>-&gt;</code>):</p>
+    <table>
+      <thead><tr><th>İfade</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="1 km to mi">1 km to mi</code></td><td><code>0.62137119223733396961743418436331822158593812137119</code></td></tr>
+        <tr><td><code data-expr="32 F to C">32 F to C</code></td><td><code>0</code></td></tr>
+        <tr><td><code data-expr="1 kWh to J">1 kWh to J</code></td><td><code>3600000</code></td></tr>
+        <tr><td><code data-expr="2+3 km to m">2+3 km to m</code></td><td><code>5000</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Uzunluk, alan, hacim, kütle, süre, hız, enerji, güç, basınç, sıcaklık, veri ve yemek ölçü birimleri tanımlıdır; sıcaklık mutlak okuma değerleridir (<code>°C</code>, <code>°F</code>, <code>K</code>). Uyumsuz boyutlar <code>Uyumsuz birimler</code> hatası verir.</p>
+
+    <h4>11.5. Çevrimdışı araçlar</h4>
+    <p>Sayfanın altındaki <b>Çevrimdışı araçlar</b> paneli, Python <code>calculator-tools</code> komutlarının tarayıcıdaki karşılıklarıdır: kredi taksit ve ödeme planı, bileşik/basit faiz, KDV, indirim, bahşiş, VKİ, kalori ihtiyacı, yaş, gün farkı, saat arası süre, tarihe ekleme, daire, üçgen, yakıt maliyeti, alt ağ (CIDR), parola üretici ve rastgele tam sayı. Sonuçlar kuruşa yuvarlanmış para birimi dahil 50 basamaklı ondalık aritmetikle hesaplanır; parola ve rastgele sayılar <code>crypto.getRandomValues</code> ile üretilir.</p>
   </div>
 </section>
 

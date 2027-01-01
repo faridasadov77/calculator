@@ -58,7 +58,12 @@ class FakeElement {
     for (const handler of this.listeners[type] ?? []) handler(event);
   }
 
-  focus() {}
+  focus() {
+    // Gerçek tarayıcıda odak, sanal klavyeyi açan ve sayfayı kaydıran
+    // eylemdir; testlerde çağrı sayısı izlenir.
+    if (globalThis.document) globalThis.document.activeElement = this;
+    this.focusCount = (this.focusCount ?? 0) + 1;
+  }
 
   select() {
     this.selectionStart = 0;
@@ -382,6 +387,55 @@ test("kılavuz gizlenebilir/gösterilebilir ve örnek ifadeler eklenebilir", asy
   example.closest = (selector) => (selector === "[data-expr]" ? example : null);
   guide.dispatch("click", { target: example });
   assert.equal(dom.byId("expr").value, "sqrt(25)");
+});
+
+test("mobilde tuş takımı ifade kutusuna odaklanmaz (klavye açılmaz)", async () => {
+  // pointer: coarse -> dokunmatik cihaz; tuş takımı sanal klavyeyi
+  // açtırmamalı ve sayfayı ifade satırına kaydırmamalıdır.
+  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  try {
+    const dom = await loadApp(new FakeStorage());
+    const input = dom.byId("expr");
+    assert.equal(input.focusCount ?? 0, 0, "sayfa yüklenirken odaklanmaz");
+    const keypad = dom.byId("keypad");
+    const press = (label) => {
+      const button = keypad.children.find((child) => child.textContent === label);
+      assert.ok(button, `${label} tuşu bulunur`);
+      button.dispatch("click");
+    };
+
+    press("7");
+    press("8");
+    assert.equal(input.value, "78");
+    assert.equal(input.focusCount ?? 0, 0, "rakam tuşları odaklanmaz");
+
+    press("=");
+    assert.equal(input.value, "78");
+    assert.equal(dom.byId("result").textContent, "78");
+    assert.equal(input.focusCount ?? 0, 0, "eşittir tuşu odaklanmaz");
+
+    press("⌫");
+    assert.equal(input.value, "7");
+    assert.equal(input.focusCount ?? 0, 0, "silme tuşu odaklanmaz");
+
+    press("C");
+    assert.equal(input.value, "");
+    assert.equal(input.focusCount ?? 0, 0, "temizleme tuşu odaklanmaz");
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("masaüstünde tuş takımı odak korur", async () => {
+  const dom = await loadApp(new FakeStorage());
+  const input = dom.byId("expr");
+  assert.ok((input.focusCount ?? 0) > 0, "başlangıçta odak ifade kutusundadır");
+  const before = input.focusCount;
+  const keypad = dom.byId("keypad");
+  const seven = keypad.children.find((child) => child.textContent === "7");
+  seven.dispatch("click");
+  assert.equal(input.value, "7");
+  assert.ok(input.focusCount > before, "rakam tuşu odak kaybolmadan çalışır");
 });
 
 test("kota aşımında saklama geçmişsiz yedekle yeniden denenir", async () => {

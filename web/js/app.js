@@ -33,6 +33,47 @@ const toolForm = $("toolForm");
 const toolResult = $("toolResult");
 const toolHint = $("toolHint");
 
+// Mobil cihazlarda tuş takımı ifade kutusuna odaklanmadan çalışır; böylece
+// sanal klavye açılmaz ve sayfa ifade satırına kaydırılmaz. Masaüstünde odak
+// korunur, böylece fiziksel klavyeyle yazmaya devam edilebilir.
+const coarsePointer = (() => {
+  if (typeof window === "undefined") return false;
+  if (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) {
+    return true;
+  }
+  if (typeof window.ontouchstart !== "undefined") return true;
+  return typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
+})();
+let caretOffset = 0; // Odak dışıyken imleç konumunu hatırlar.
+
+function focusForTyping() {
+  if (!coarsePointer) exprInput.focus();
+}
+
+function syncCaretFromInput() {
+  if (document.activeElement === exprInput && typeof exprInput.selectionStart === "number") {
+    caretOffset = exprInput.selectionStart;
+  }
+}
+
+function placeCaret(offset) {
+  caretOffset = Math.max(0, Math.min(offset, exprInput.value.length));
+  if (document.activeElement === exprInput && typeof exprInput.setSelectionRange === "function") {
+    exprInput.setSelectionRange(caretOffset, caretOffset);
+  }
+}
+
+function currentSelection() {
+  const focused = document.activeElement === exprInput;
+  const start = focused && typeof exprInput.selectionStart === "number"
+    ? exprInput.selectionStart
+    : caretOffset;
+  const end = focused && typeof exprInput.selectionEnd === "number"
+    ? exprInput.selectionEnd
+    : start;
+  return [start, end];
+}
+
 // ---------------------------------------------------------------------------
 // Oturum ve kalıcılık
 // ---------------------------------------------------------------------------
@@ -402,7 +443,7 @@ function setMode(next) {
   persist();
   renderModes();
   clearResultState();
-  exprInput.focus();
+  focusForTyping();
 }
 
 // ---------------------------------------------------------------------------
@@ -437,8 +478,12 @@ function renderHistory() {
     button.addEventListener("click", () => {
       exprInput.value = item.expr;
       clearResultState();
-      exprInput.focus();
-      exprInput.select();
+      if (coarsePointer) {
+        placeCaret(item.expr.length);
+      } else {
+        exprInput.focus();
+        exprInput.select();
+      }
     });
     li.append(button);
     historyEl.append(li);
@@ -533,6 +578,7 @@ function clearResultState() {
  */
 function clearState() {
   exprInput.value = "";
+  placeCaret(0);
   clearResultState();
 }
 
@@ -593,17 +639,16 @@ function calculate() {
   renderVars();
   // Zincirleme hesap için sonuç girdiye konur (ans da oturumda saklıdır).
   exprInput.value = text;
-  exprInput.focus();
-  exprInput.setSelectionRange(text.length, text.length);
+  placeCaret(text.length);
+  focusForTyping();
 }
 
 function insertText(text) {
-  const start = exprInput.selectionStart ?? exprInput.value.length;
-  const end = exprInput.selectionEnd ?? exprInput.value.length;
+  syncCaretFromInput();
+  const [start, end] = currentSelection();
   exprInput.value = exprInput.value.slice(0, start) + text + exprInput.value.slice(end);
-  const caret = start + text.length;
-  exprInput.focus();
-  exprInput.setSelectionRange(caret, caret);
+  placeCaret(start + text.length);
+  focusForTyping();
 }
 
 // ---------------------------------------------------------------------------
@@ -656,18 +701,19 @@ function buildButtons() {
       if (row.action === "equals") calculate();
       else if (row.action === "clear") {
         clearState();
-        exprInput.focus();
+        placeCaret(0);
+        focusForTyping();
       } else if (row.action === "backspace") {
-        const start = exprInput.selectionStart ?? exprInput.value.length;
-        const end = exprInput.selectionEnd ?? exprInput.value.length;
+        syncCaretFromInput();
+        const [start, end] = currentSelection();
         if (start === end && start > 0) {
           exprInput.value = exprInput.value.slice(0, start - 1) + exprInput.value.slice(start);
-          exprInput.setSelectionRange(start - 1, start - 1);
+          placeCaret(start - 1);
         } else {
           exprInput.value = exprInput.value.slice(0, start) + exprInput.value.slice(end);
-          exprInput.setSelectionRange(start, start);
+          placeCaret(start);
         }
-        exprInput.focus();
+        focusForTyping();
       } else if (row.insert) {
         insertText(row.insert);
       }
@@ -698,7 +744,8 @@ function buildExamples() {
     button.addEventListener("click", () => {
       exprInput.value = example;
       clearResultState();
-      exprInput.focus();
+      placeCaret(example.length);
+      focusForTyping();
     });
     li.append(button);
     examplesEl.append(li);
@@ -860,9 +907,15 @@ exprInput.addEventListener("keydown", (event) => {
     calculate();
   } else if (event.key === "Escape") {
     clearState();
-    exprInput.focus();
+    focusForTyping();
   }
 });
+
+// İfade kutusu odaktayken imleç konumu izlenir; böylece odak başka bir yere
+// geçtiğinde (ör. tuş takımı) metin doğru yerden eklenir/silinir.
+for (const type of ["focus", "click", "keyup", "input"]) {
+  exprInput.addEventListener(type, syncCaretFromInput);
+}
 
 angleToggle.addEventListener("click", () => {
   session.angleUnit = session.angleUnit === "degrees" ? "radians" : "degrees";
@@ -945,4 +998,4 @@ buildExamples();
 buildToolChips();
 renderToolForm();
 renderAll();
-exprInput.focus();
+focusForTyping();

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hesap Makinesi — Faridasadov Calculator</title>
+<meta name="description" content="Faridasadov Calculator'ın web sürümü: bilimsel hesap makinesi, değişkenler, fonksiyonlar ve istatistik.">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --panel: #171b22;
+    --panel-2: #1e242e;
+    --border: #2a323d;
+    --text: #e8edf3;
+    --muted: #93a1b3;
+    --accent: #f59e0b;
+    --accent-2: #38bdf8;
+    --danger: #f87171;
+    --ok: #34d399;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(1200px 600px at 50% -10%, #1c2534 0%, var(--bg) 55%);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 14px 48px;
+  }
+  header { text-align: center; margin: 10px 0 18px; max-width: 760px; }
+  header h1 { margin: 0 0 6px; font-size: clamp(1.4rem, 4vw, 2rem); letter-spacing: .2px; }
+  header p { margin: 0; color: var(--muted); font-size: .95rem; }
+  main { width: 100%; max-width: 880px; display: grid; gap: 16px; }
+  @media (min-width: 860px) {
+    main { grid-template-columns: minmax(0, 1.35fr) minmax(240px, .85fr); align-items: start; }
+    .side { order: 2; }
+    .calc { order: 1; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.35);
+  }
+  label.field-label { display:block; font-size:.78rem; text-transform:uppercase; letter-spacing:.08em; color: var(--muted); margin-bottom:6px; }
+  #expr {
+    width: 100%;
+    font: inherit;
+    font-size: clamp(1.25rem, 3.5vw, 1.7rem);
+    font-variant-numeric: tabular-nums;
+    padding: 14px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    outline: none;
+  }
+  #expr:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56,189,248,.18); }
+  #result {
+    min-height: 2.2em;
+    margin-top: 10px;
+    font-size: clamp(1.4rem, 4vw, 2rem);
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+    color: var(--ok);
+  }
+  #result:empty::before { content: "Sonuç burada görünecek"; color: var(--muted); font-size: 1rem; }
+  #bases { color: var(--accent-2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; word-break: break-all; min-height: 1.1em; }
+  #error { color: var(--danger); min-height: 1.3em; font-size: .95rem; margin-top: 4px; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; align-items: center; }
+  .chip {
+    font: inherit; font-size: .85rem; cursor: pointer;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px;
+  }
+  .chip:hover { border-color: var(--accent-2); }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
+  .toolbar .spacer { flex: 1; }
+  .funcs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
+  .funcs button {
+    font: inherit; font-size: .85rem; cursor: pointer;
+    background: #232b36; color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 7px 10px; min-width: 44px;
+  }
+  .funcs button:hover { border-color: var(--accent); color: var(--accent); }
+  .keypad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 10px; }
+  .keypad button {
+    font: inherit; font-size: 1.15rem; padding: 16px 4px; cursor: pointer;
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 12px; user-select: none;
+  }
+  .keypad button:hover { border-color: var(--accent-2); }
+  .keypad button:active { transform: translateY(1px); }
+  .keypad .op { color: var(--accent-2); font-weight: 600; }
+  .keypad .danger { color: var(--danger); }
+  .keypad .equals { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 700; font-size: 1.35rem; }
+  .keypad .equals:hover { background: #fbbf24; }
+  h2 { font-size: .95rem; margin: 4px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .side .card + .card { margin-top: 16px; }
+  #history, #vars, #examples { list-style: none; margin: 0; padding: 0; }
+  #history li, #vars li, #examples li { margin: 0 0 6px; }
+  #history button, #vars button, #examples button {
+    font: inherit; width: 100%; text-align: left; cursor: pointer;
+    background: transparent; color: var(--text); border: 1px solid transparent;
+    border-radius: 8px; padding: 7px 9px;
+  }
+  #history button:hover, #vars button:hover, #examples button:hover { background: var(--panel-2); border-color: var(--border); }
+  #history .h-expr { color: var(--muted); font-size: .82rem; word-break: break-all; }
+  #history .h-res { font-variant-numeric: tabular-nums; word-break: break-all; }
+  #vars button { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .empty-note { color: var(--muted); font-size: .9rem; }
+  kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: .8em; }
+  .help-text { color: var(--muted); font-size: .88rem; line-height: 1.55; }
+  footer { margin-top: 26px; color: var(--muted); font-size: .85rem; text-align: center; max-width: 760px; }
+  footer a { color: var(--accent-2); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🧮 Hesap Makinesi</h1>
+  <p>Faridasadov Calculator'ın web sürümü — bilimsel fonksiyonlar, değişkenler ve istatistik, tamamen tarayıcınızda.</p>
+</header>
+
+<main>
+  <section class="card calc" aria-label="Hesap makinesi">
+    <label class="field-label" for="expr">İfade</label>
+    <input id="expr" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+           placeholder="örn. 2(3+4)! veya x = sqrt(2) + 10%" aria-label="Hesaplanacak ifade">
+    <div id="result" role="status" aria-live="polite"></div>
+    <div id="bases" aria-hidden="true"></div>
+    <div id="error" role="alert"></div>
+
+    <div class="toolbar">
+      <button type="button" class="chip" id="angleToggle" aria-pressed="false" title="Açı birimi">RAD</button>
+      <button type="button" class="chip" id="basesToggle" aria-pressed="false" title="Tam sayı sonuçlarında ikilik/onaltılık gösterimi">2'lik / 16'lık</button>
+      <span class="spacer"></span>
+      <button type="button" class="chip" id="copyBtn" title="Sonucu kopyala">Kopyala</button>
+    </div>
+
+    <div class="funcs" id="funcs" aria-label="Fonksiyonlar"></div>
+
+    <div class="keypad" id="keypad" aria-label="Tuş takımı"></div>
+    <p class="help-text">İpucu: <kbd>Enter</kbd> hesaplar, <kbd>Esc</kbd> temizler. <code>x = 5</code> gibi atama yapabilir, sonra
+      <code>x*2</code>, <code>ans</code> veya <code>_1</code> kullanabilirsiniz.</p>
+  </section>
+
+  <div class="side">
+    <section class="card" aria-label="Geçmiş">
+      <h2>Geçmiş</h2>
+      <ul id="history"></ul>
+      <p class="empty-note" id="historyEmpty">Henüz hesaplama yok.</p>
+    </section>
+
+    <section class="card" aria-label="Değişkenler">
+      <h2>Değişkenler <span id="varsCount"></span></h2>
+      <ul id="vars"></ul>
+      <p class="empty-note" id="varsEmpty">Değişken yok — <code>r = 2</code> gibi bir atama deneyin.</p>
+      <p class="help-text">Değişken silmek için <code>del x</code> yazın; tümünü görmek için <code>who</code>.</p>
+    </section>
+
+    <section class="card" aria-label="Örnekler">
+      <h2>Örnekler</h2>
+      <ul id="examples"></ul>
+    </section>
+  </div>
+</main>
+
+<footer>
+  Hesaplamalar tamamen tarayıcınızda yapılır; veri gönderilmez.
+  Motor: <a href="https://github.com/faridasadov77/calculator" target="_blank" rel="noopener">faridasadov77/calculator</a> (CC0).
+</footer>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

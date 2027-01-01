@@ -26,7 +26,11 @@ Canlı sürüm: <https://faridasadov77.github.io/calculator/>
 - `tests/parity-corpus.json` — iki motorun da çalıştırdığı ifade külliyatı
 - `tests/parity-runner.mjs` — külliyatı JS motorunda çalıştıran koşucu
 - `tests/parity_check.py` — Python/JS karşılaştırması (aşağıya bkz.)
-- `package.json` — `npm test` / `npm run parity` kısayolları (bağımlılık yoktur)
+- `tests/site-assets.mjs` — yayın artefaktı denetimi: `index.html`'in başvurduğu
+  yerel varlıkları ve göreli `import` zincirini doğrular (Pages iş akışı aynı
+  betiği aşamalı `_site` klasöründe çalıştırır; testi: `tests/site-assets.test.mjs`)
+- `package.json` — `npm test` / `npm run parity` / `npm run site-assets`
+  kısayolları (bağımlılık yoktur)
 
 ## Yerelde çalıştırma
 
@@ -42,8 +46,12 @@ Sonra tarayıcıda <http://localhost:8000> adresini açın.
 ## Testler
 
 ```bash
-node --test web/tests/*.test.mjs     # ya da kökten: make web-test; ya da web/ içinde: npm test
+node --test web/tests/*.test.mjs   # ya da kökten: make web-test; ya da web/ içinde: npm test
+node web/tests/site-assets.mjs web # ya da kökten: make site-assets; web/ içinde: npm run site-assets
 ```
+
+Python tarafını da kapsayan tek komut: `make check-all` (Node 22+ ve
+`python -m pip install -e .` gerekir).
 
 ## Paralellik (parite) denetimi
 
@@ -66,10 +74,14 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
 
 1. Bu dalı `main` dalına birleştirin (veya değişiklikleri doğrudan `main`'e alın).
 2. Depo **Settings → Pages** bölümünde *Source* olarak **GitHub Actions** seçin.
-3. `.github/workflows/pages.yml`, `web/**` altında değişiklik olduğunda motor
-   testlerini çalıştırıp siteyi yayınlar; adresi Actions çıktısında görünür.
-   Yalnızca `index.html` ve `js/` aşamalı klasöre kopyalanır; `tests/`,
-   `README.md` ve `package.json` yayımlanmaz.
+3. `.github/workflows/pages.yml`, `web/**` altında değişiklik olduğunda CI ile
+   aynı kapıyı (motor testleri **ve** JS/Python parite denetimi) çalıştırıp
+   siteyi yayınlar; adresi Actions çıktısında görünür. Yalnızca `index.html`
+   ve `js/` ağacının tamamı aşamalı klasöre kopyalanır; `tests/`, `README.md`
+   ve `package.json` yayımlanmaz. Kopyalama elle tutulan bir liste değildir:
+   `node web/tests/site-assets.mjs _site` adımı, HTML'in başvurduğu her yerel
+   varlığın ve göreli `import` zincirinin artefaktta bulunduğunu doğrular
+   (`make site-assets` aynı denetimi `web/` üzerinde çalıştırır).
 
 ## Bilinen farklar (Python sürümüne göre)
 
@@ -78,7 +90,14 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
   sonuçlar taşma hatası verir (örn. `1e308*10`). Buna karşılık `171!` gibi
   sonuçlar BigInt ile tam (yuvarlanmamış) basamaklarla gösterilir ve `171! + 1`,
   `171! / 2`, `sqrt(171!)`, `gcd(171!, 2)` gibi karışımlar kesin/yaklaşık
-  değerler üretir. Tamsayı olmayan float ile karışımda ondalık rasyonel
+  değerler üretir. Formatlanmış bilimsel BigInt çıktısı **yeniden girilebilir**:
+  `171!` sonucu girdiye yazıldığında `Number()` ile float'a çevrilmez, tam
+  sayı olarak yeniden ayrıştırılır, böylece zincirleme aynı BigInt'i verir
+  (Python tarafında bu metin 50 basamaklı Decimal'e düşer, yani `171! % 7`
+  gibi ifadeler yuvarlanmış sonuç üretir — bkz. `KNOWN_DIVERGENCES`). Aynı yol
+  binary64 aralığını aşan tam hazır bilgileri de kesin okur (`1e309`,
+  `1e400`, `2.5e400`), 1 000 000 bit sonuç sınırına kadar; sınırı aşan hazır
+  bilgiler (`1e999999999`) taşma hatası verir. Tamsayı olmayan float ile karışımda ondalık rasyonel
   terfi uygulanır; float aralığı dışındaki kesirli kısım 1'den küçük kayıpla
   kesilir. `sqrt`/`cbrt`/`log2`/`ln` büyük BigInt'lerde en üst bitlere dayalı
   yaklaşık float üretir (15-16 anlamlı basamak).
@@ -92,7 +111,17 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
   Python Decimal indirgemesi değer üretebilir.
 - **Mühendislik önekleri** (`1k`, `2M`, `3.2n`, `1µ`, `1μ`) web sürümünde her zaman etkindir;
   Python'da `unit_prefixes=True` gerektirir. Bağlanmış bir değişken adı öneke
-  galip gelir.
+  galip gelir. Gruplama Python ile aynıdır: boyut kısaltmaları/önekler sayıya
+  sıkı bağlanır (`*u`, öncelik 10), bu yüzden `1/2MB` → `4.768e-07` ve
+  `√3MB` → `√(3MB)`; sıradan örtük çarpma (`1/2pi`) `*` önceliğinde kalır.
+- **Taban gösterimi:** 2'lik/16'lık düğmesi geçerli sonucu yeniden hesaplamadan
+  tazeler. 256 bitten uzun tam sayılarda (`10000!`) tam onaltılık/ikilik metin
+  yerine bit sayısını içeren kısa bir özet gösterilir; `formatIntegerBases`
+  API'si sınırsız kalır.
+- **`who`/`who_ls`:** Bilgi komutudur; sonuç gösterilir ama girdiye zincirlenmez
+  ve geçmişe yazılmaz (Python'da `_commit` çağrılmadığı için `ans`/geçmiş
+  değişmez, web arayüzü de bunu `session.lastInfo` ile ayırır). Boş liste
+  `(yok)` olarak görünür.
 - **Bozuk önekli sayılar:** `0x`, `0b2`, `0o8` gibi yazımlarda JS
   `invalid_number` verir; Python son harfi ad sayıp `unknown_name` üretebilir.
 - **Bit işlemleri:** Python, `_to_int` sınırıyla float aralığı dışındaki

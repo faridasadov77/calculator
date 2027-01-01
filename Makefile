@@ -1,4 +1,4 @@
-.PHONY: test lint typecheck format-check check wheel verify web-test web-parity mutation mutation-results mutation-gate mutation-advisory mutation-baseline
+.PHONY: test lint typecheck format-check check check-all wheel verify web-test web-parity site-assets mutation mutation-results mutation-gate mutation-advisory mutation-baseline
 
 # Interpreter used by the targets. Override on the command line if needed,
 # e.g. `make mutation PYTHON=.venv/bin/python`.
@@ -25,6 +25,17 @@ web-test:
 
 web-parity:
 	$(PYTHON) web/tests/parity_check.py
+
+# Every local check, Python and web. `check` stays Node-optional so the
+# Python-only verify path keeps working without Node, but that also means a
+# web regression can pass `make check` unnoticed. Contributors touching
+# `web/**` (or anything the port mirrors) should run this target instead.
+check-all: check web-test web-parity site-assets
+
+# The Pages workflow stages index.html plus the whole js/ tree; this verifies
+# that every local asset and relative import in web/ actually resolves.
+site-assets:
+	node web/tests/site-assets.mjs web
 
 # Packaging verification mirrors the contributor guide and clean-checkout CI.
 # Override WHEEL_DIR to keep build artifacts somewhere else.

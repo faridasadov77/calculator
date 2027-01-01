@@ -4,8 +4,12 @@ name: GitHub Pages
 # Gereken tek seferlik ayar: depo Settings → Pages → Source = "GitHub Actions".
 # Tüm eylemler SHA ile sabitlenmiştir (ci.yml ile aynı politika); testler
 # pull request'lerde de çalışır ancak yayınlama yalnızca main'den yapılır.
-# Yalnızca index.html ve js/ yayımlanır; tests/, README ve package.json
-# site artefaktına dahil değildir.
+# Yayın kapısı CI ile aynıdır: motor testleri *ve* JS/Python parite denetimi.
+# Yalnızca index.html ve js/ ağacı yayımlanır; tests/, README ve package.json
+# site artefaktına dahil değildir. Aşamalama elle tutulan bir dosya listesi
+# değildir: js/ ağacının tamamı kopyalanır ve ardından site-assets denetimi
+# her yerel varlığın (ve göreli import zincirinin) artefaktta bulunduğunu
+# doğrular.
 
 on:
   push:
@@ -37,6 +41,14 @@ jobs:
           node-version: "22"
       - name: Run web engine and app tests
         run: node --test web/tests/*.test.mjs
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install Python engine for the parity harness
+        run: python -m pip install -e .
+      - name: Run JS/Python parity check
+        run: python web/tests/parity_check.py
 
   deploy:
     needs: test
@@ -54,9 +66,11 @@ jobs:
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - name: Stage publishable site
         run: |
-          mkdir -p _site/js
+          mkdir -p _site
           cp web/index.html _site/index.html
-          cp web/js/app.js web/js/engine.js _site/js/
+          cp -R web/js _site/
+      - name: Verify staged assets and module graph
+        run: node web/tests/site-assets.mjs _site
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: _site

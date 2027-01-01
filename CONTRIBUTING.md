@@ -16,10 +16,16 @@ python -m pip install -e ".[dev]"
 make verify
 ```
 
-`make verify` runs the complete test/quality suite (`make check`) and builds a
-wheel into `dist/` (`make wheel`). Set `PYTHON=.venv/bin/python` when invoking
-`make` without activating the environment, or `WHEEL_DIR=...` to choose another
-wheel destination.
+`make verify` runs the complete Python test/quality suite (`make check`) and
+builds a wheel into `dist/` (`make wheel`). Set `PYTHON=.venv/bin/python` when
+invoking `make` without activating the environment, or `WHEEL_DIR=...` to
+choose another wheel destination.
+
+`make check` is deliberately Node-optional, so it does not cover the browser
+port. When you touch `web/**` — or anything the web port mirrors — run
+`make check-all` instead: it adds the web test suite, the parity harness, and
+the publishable-asset check to `make check`. It needs Node 22+ and the Python
+engine installed (`python -m pip install -e .`).
 
 On Windows PowerShell, create and activate the environment with native paths:
 
@@ -58,14 +64,21 @@ values and error codes:
 ```sh
 make web-test                                # node --test web/tests/*.test.mjs
 make web-parity PYTHON=.venv/bin/python      # python3 web/tests/parity_check.py
+make site-assets                             # node web/tests/site-assets.mjs web
+make check-all PYTHON=.venv/bin/python       # check + all three web checks
 ```
 
+`make site-assets` parses `web/index.html`, follows every local `src`/`href`
+and relative `import`, and fails when a referenced file is missing — the same
+check the Pages workflow runs against the staged `_site` artifact, so a new
+module cannot be silently left out of a deployment.
 When changing engine behavior that the web port mirrors, update the JS
 tests (and the parity corpus when an expression's expected equivalence
 changes) in the same pull request. Intentional JS/Python differences are
 listed in `KNOWN_DIVERGENCES` in `web/tests/parity_check.py` and in
 `web/README.md`; add new ones there rather than weakening the comparison.
-CI runs both checks in the **Web engine tests and parity** job.
+CI runs these checks in the **Web engine tests and parity** job, and the Pages
+workflow (`pages.yml`) repeats them before publishing to `main`.
 
 ## Making changes
 
@@ -83,7 +96,8 @@ CI runs both checks in the **Web engine tests and parity** job.
   or a substring lets a mutated detail, message or boundary slip through.
   Mutation testing found several such gaps; see `tests/test_mutation_gaps.py`.
 - Run `make verify` (or the explicit commands above, including the wheel build)
-  before requesting review.
+  before requesting review. Add `make check-all` when the change touches
+  `web/**`.
 
 ## Mutation testing
 

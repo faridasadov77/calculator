@@ -23,7 +23,9 @@ browser with no server and no network requests; session state (variables,
 history, angle unit) is kept in `localStorage`. See
 [`web/README.md`](web/README.md) for how to run it locally and for the
 engine's `node --test web/tests/*.test.mjs` tests plus the JS/Python parity check
-(`python3 web/tests/parity_check.py`).
+(`python3 web/tests/parity_check.py`). `make check` stays Node-optional, so use
+`make check-all` to run the Python suite together with the web tests, the
+parity harness, and the publishable-asset check.
 
 ## Installation and usage
 

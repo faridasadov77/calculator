@@ -322,7 +322,7 @@
         <tr><td><code data-expr="2sin(pi/2)">2sin(pi/2)</code></td><td><code>2 * sin(pi/2)</code></td><td><code>2</code></td></tr>
       </tbody>
     </table>
-    <p class="warn"><b>Dikkat:</b> örtük çarpma <code>*</code> ile aynı önceliğe sahiptir, bu yüzden <code data-expr="1 / 2pi">1 / 2pi</code> → <code>(1 / 2) * pi</code> ≈ <code>1.57</code> olur (beklediğiniz <code>1 / (2*pi)</code> ≈ <code>0.159</code> değil). Doğrusu: <code data-expr="1 / (2pi)">1 / (2pi)</code>.</p>
+    <p class="warn"><b>Dikkat:</b> örtük çarpma <code>*</code> ile aynı önceliğe sahiptir, bu yüzden <code data-expr="1 / 2pi">1 / 2pi</code> → <code>(1 / 2) * pi</code> ≈ <code>1.57</code> olur (beklediğiniz <code>1 / (2*pi)</code> ≈ <code>0.159</code> değil). Doğrusu: <code data-expr="1 / (2pi)">1 / (2pi)</code>. Tek istisna boyut kısaltmaları ve mühendislik önekleridir; onlar sayıya sıkı bağlanır (bkz. 4.4).</p>
     <ul>
       <li>İki sayı yan yana gelemez: <code data-expr="5 3">5 3</code> hatalıdır (işleç gerekir).</li>
       <li>Harfler tek isimdir: <code>pie</code> bir isimdir, <code>pi * e</code> değildir. <code>pi e</code> veya <code>pi * e</code> yazın.</li>
@@ -375,7 +375,8 @@
         <tr><td><code>m</code>, <code>u</code>/<code>µ</code>/<code>μ</code>, <code>n</code>, <code>p</code></td><td>10⁻³, 10⁻⁶, 10⁻⁹, 10⁻¹²</td><td><code data-expr="3.2n">3.2n</code> → <code>3.2e-09</code></td></tr>
       </tbody>
     </table>
-    <p class="muted">Önekler web sürümünde her zaman etkindir. Tanımlı bir değişken adı öneke galip gelir: <code data-expr="k = 5">k = 5</code> tanımladıysanız <code data-expr="2k">2k</code> → <code>10</code> olur. Bölme işleminde önekli sayıyı paranteze alın — <code>1 / 2pi</code> gibi, <code>a / 1MB</code> da <code>(a / 1) * MB</code> olarak yorumlanır. Örnekler: <code data-expr="(34MB - 1024KB) / (1MB)">(34MB - 1024KB) / (1MB)</code> → <code>33</code>; <code data-expr="4G / (3.2n)">4G / (3.2n)</code> → <code>1.25e+18</code>.</p>
+    <p class="muted">Önekler web sürümünde her zaman etkindir. Tanımlı bir değişken adı öneke galip gelir: <code data-expr="k = 5">k = 5</code> tanımladıysanız <code data-expr="2k">2k</code> → <code>10</code> olur.</p>
+    <p class="muted"><b>Gruplama (Python sürümüyle aynı):</b> boyut kısaltmaları ve önekler sayıya sıkı bağlanır; <code>1MB</code> bir bütün olarak <code>1 * MB</code>'dir ve sıradan <code>*</code>/<code>/</code> işlemlerinden önce gruplanır. Bu yüzden bölmede parantez gerekmez: <code data-expr="1 / 1MB">1 / 1MB</code> → <code>1 / (1MB)</code> = <code>9.5367431640625e-07</code>; <code data-expr="(34MB - 1024KB) / 1MB">(34MB - 1024KB) / 1MB</code> → <code>33</code>; <code data-expr="4G / 3.2n">4G / 3.2n</code> → <code>1.2499999999999997e+18</code>. Karekök de birimi birlikte alır: <code data-expr="√3MB">√3MB</code> → <code>√(3MB)</code> = <code>1773.6200269505302</code>. Bu sıkı bağlama <i>yalnızca</i> birim kısaltmaları için geçerlidir; sabitler, değişkenler ve parantezlerde örtük çarpma <code>*</code> önceliğinde kalır (<code data-expr="1 / 2pi">1 / 2pi</code>, bkz. 3.6).</p>
 
     <h3>5. Sabitler</h3>
     <table>
@@ -539,6 +540,7 @@
       </tbody>
     </table>
     <p class="muted">Olmayan bir adı silmek hata verir: <code data-expr="del y">del y</code> (y tanımsızsa) → <code>Bilinmeyen fonksiyon veya sabit: 'y'</code>. Değişkenler panelindeki adlara tıklayarak ifadeye ekleyebilirsiniz.</p>
+    <p class="muted"><code>who</code> bir bilgi komutudur: sonuç alanında yalnızca adlar görünür, komut girdiye zincirleme için yazılmaz ve geçmişe kaydedilmez. Tanımlı ad yoksa sonuç <code>(yok)</code> olur. <code>del</code> ise silinen değeri sayısal sonuç olarak döndürür ve zincirlenebilir.</p>
 
     <h4>7.4. Kalıcılık (localStorage)</h4>
     <ul>
@@ -563,11 +565,12 @@
     <table>
       <thead><tr><th>İfade</th><th>Sonuç</th><th>Taban satırı</th></tr></thead>
       <tbody>
-        <tr><td><code data-expr="255">255</code></td><td><code>255</code></td><td><code>255 = 0xFF = 0b11111111</code></td></tr>
-        <tr><td><code data-expr="10">10</code></td><td><code>10</code></td><td><code>10 = 0xA = 0b1010</code></td></tr>
+        <tr><td><code data-expr="255">255</code></td><td><code>255</code></td><td><code>255 = 0xff = 0b11111111</code></td></tr>
+        <tr><td><code data-expr="10">10</code></td><td><code>10</code></td><td><code>10 = 0xa = 0b1010</code></td></tr>
         <tr><td><code data-expr="2.5">2.5</code></td><td><code>2.5</code></td><td>Ondalık olduğu için gösterilmez</td></tr>
       </tbody>
     </table>
+    <p class="muted">Düğme, ekrandaki <i>geçerli</i> sonucu yeniden hesaplama yapmadan tazeler. 256 bitten uzun tam sayılarda (<code data-expr="10000!">10000!</code> gibi) onaltılık/ikilik metin sayfayı doldurmasın diye tam gösterim yerine bit sayısını içeren kısa bir özet yazılır.</p>
 
     <h3>9. Hatalar ve Anlamları</h3>
     <p>Hatalar kırmızı alanda Türkçe gösterilir. Hatalı ifade geçmişe eklenmez ve <code>ans</code> değişmez.</p>
@@ -597,7 +600,9 @@
     <ul>
       <li>İfade en fazla <b>100 000 karakter</b> olabilir; geçmiş en fazla 10 000 sonuç saklar (panelde son 100 görünür).</li>
       <li><code>factorial</code> en fazla <code>10000!</code> hesaplar; çok büyük üs sonuçları 1 000 000 bit ile sınırlıdır (<code data-expr="2**1000!">2**1000!</code> taşma verir).</li>
-      <li>Çok büyük/küçük sonuçlar taşma/alt taşma hatası verir (örn. <code data-expr="1e308 * 10">1e308 * 10</code>). Çok büyük <b>tam</b> sonuçlar BigInt ile yüksek duyarlılıkta hesaplanır ve bilimsel gösterimde yazılır (örn. <code data-expr="171!">171!</code>).</li>
+      <li>Çok büyük/küçük sonuçlar taşma/alt taşma hatası verir (örn. <code data-expr="1e308 * 10">1e308 * 10</code>). Çok büyük <b>tam</b> sonuçlar BigInt ile yüksek duyarlılıkta hesaplanır ve bilimsel gösterimde yazılır (örn. <code data-expr="171!">171!</code>). Bu gösterim <b>yeniden girilebilir</b>: sonuç girdiye yazıldığında tam sayı olduğu korunur, <code>171!</code> sonucunu Enter ile yeniden hesaplamak aynı BigInt'i verir; <code>ans</code> ve geçmiş de tam değeri saklar.</li>
+      <li>Taban (2'lik/16'lık) satırı 256 bitten uzun tam sayılarda kısaltılır; tam onaltılık/ikilik metin yalnızca daha küçük değerlerde gösterilir.</li>
+      <li>Binary64 aralığını aşan <b>tam</b> hazır bilgiler de kesin BigInt olarak okunur (<code data-expr="1e400">1e400</code> → <code>1e+400</code>); 1 000 000 bit sonuç sınırını aşan hazır bilgiler taşma hatası verir.</li>
       <li>Ondalık ayırıcı yalnızca <code>.</code>'dir; binlik ayırıcı desteklenmez.</li>
       <li>Karşılaştırmalı olarak Python/CLI sürümünde bulunan karmaşık sayılar, sembolik CAS/denklem çözme, birim dönüşümü, ondalık hassasiyet ayarı (<code>--precision</code>) ve çevrimdışı araçlar web sürümünde yoktur.</li>
       <li><b>Gizlilik:</b> sunucu yok, ağ isteği yok; ifadeler güvenli bir sözdizimiyle ayrıştırılır (kod çalıştırılmaz). Oturum yalnızca tarayıcınızın <code>localStorage</code> alanındadır; tarayıcı verilerinizi silerek tamamen kaldırabilirsiniz.</li>

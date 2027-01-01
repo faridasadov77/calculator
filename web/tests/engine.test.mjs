@@ -118,6 +118,11 @@ test("oturum: atama, ans, _n, who, del", () => {
   assert.equal(s.evaluate("ans+1"), 11);
   assert.equal(s.evaluate("_1"), 5);
   assert.equal(s.evaluate("who"), "x, ans");
+  assert.equal(s.lastInfo, true);
+  // who ans/geçmişi değiştirmez: bilgi sorgusu işaretlenir.
+  assert.equal(s.evaluate("1 + 1"), 2);
+  assert.equal(s.lastInfo, false);
+  assert.equal(s.evaluate("who"), "x, ans");
   s.evaluate("del x");
   assert.throws(() => s.evaluate("x"), (e) => e.code === "unknown_name");
   assert.throws(() => s.evaluate("pi = 3"), (e) => e.code === "reserved_name");
@@ -137,6 +142,33 @@ test("büyük tam sayılar BigInt ile taşınır", () => {
   const big = evaluateExpression("171!");
   assert.equal(typeof big, "bigint");
   assert.ok(big.toString().startsWith("1241018070217667823424840524103103992616605577501"));
+});
+
+test("bilimsel BigInt çıktısı yeniden girildiğinde tam değeri korur", () => {
+  const s = new Session();
+  const exact = s.evaluate("171!");
+  const text = formatResult(exact);
+  assert.match(text, /e\+309$/);
+  // Zincirleme: biçimlenmiş metin float'a çevrilmeden BigInt'e döner.
+  assert.equal(s.evaluate(text), exact);
+  assert.equal(formatResult(s.evaluate(text)), text);
+
+  // Negatif ve üs işleci sonuçları da aynı yoldan geçer.
+  const negative = new Session();
+  assert.equal(negative.evaluate(formatResult(negative.evaluate("-171!"))), -exact);
+  const power = new Session();
+  assert.equal(power.evaluate("10**20"), 1e20); // float aralığında sayı kalır
+  assert.equal(power.evaluate("1e+20"), 1e20);
+});
+
+test("aşırı büyük hazır bilgiler taşmadan reddedilir", () => {
+  // Boyut sınırı olmadan bu hazır bilgi dev bir BigInt ayırmaya çalışırdı.
+  assert.throws(
+    () => evaluateExpression("1e999999999"),
+    (e) => e instanceof CalcError && e.code === "overflow",
+  );
+  // binary64 aralığını aşan ama sınır içinde kalan tam hazır bilgiler kesindir.
+  assert.equal(evaluateExpression("1e309"), 10n ** 309n);
 });
 
 test("del silinen değeri döndürür (boolean değil)", () => {

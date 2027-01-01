@@ -130,6 +130,9 @@ let session = new Session();
 let historyItems = []; // [{expr, result}]
 let showBases = false;
 let lastResultText = "";
+// Son sayısal sonuç; taban anahtarı çevrildiğinde gösterim yeniden
+// hesaplama yapılmadan bu değerden üretilir.
+let lastValue = null;
 
 function persist() {
   let variables = [];
@@ -294,6 +297,7 @@ function renderHistory() {
     button.append(exprDiv, resDiv);
     button.addEventListener("click", () => {
       exprInput.value = item.expr;
+      clearResultState();
       exprInput.focus();
       exprInput.select();
     });
@@ -332,16 +336,54 @@ function renderAll() {
 // Hesaplama
 // ---------------------------------------------------------------------------
 
+// Taban gösterimi için bit sınırı: çok büyük tam sayılarda (örn. 10000!)
+// onaltılık/ikilik metin yüz binlerce karakter olur ve düzeni bozar. Sınırın
+// üzerindeki değerlerde tam metin yerine kısa bir özet gösterilir.
+const MAX_BASE_BITS = 256;
+
+function bitLengthOf(value) {
+  if (typeof value === "bigint") return (value < 0n ? -value : value).toString(2).length;
+  return BigInt(Math.abs(value)).toString(2).length;
+}
+
 function showBasesFor(value) {
-  if (!showBases) return "";
+  if (!showBases || value === null || value === undefined) return "";
   const integral =
     (typeof value === "number" && Number.isInteger(value)) || typeof value === "bigint";
   if (!integral) return "";
+  const bits = bitLengthOf(value);
+  if (bits > MAX_BASE_BITS) {
+    return `${bits} bit: taban gösterimi ${MAX_BASE_BITS} bit üzerinde kısaltıldı`;
+  }
   try {
     return formatIntegerBases(value);
   } catch {
     return "";
   }
+}
+
+/**
+ * Sonuç alanını sıfırlar: sonuç, hata, taban gösterimi ve kopyalanabilir
+ * son sonuç metnini temizler (ifade kutusunu dokunmaz). Örnek/geçmiş
+ * tıklaması gibi ifade değiştiren yollar tarafından kullanılır, böylece
+ * eski sonuç/hata yeni girdiye taşınmaz veya kopyalanamaz.
+ */
+function clearResultState() {
+  resultEl.textContent = "";
+  basesEl.textContent = "";
+  errorEl.textContent = "";
+  lastResultText = "";
+  lastValue = null;
+}
+
+/**
+ * Hesaplama alanını tamamen sıfırlar: ifade ile son sonuç alanını birlikte
+ * temizler. Her tam temizleme yolu (Esc, temizleme tuşu) burası kullanılır,
+ * böylece "temizlenen" bir sonuç kopyalanamaz.
+ */
+function clearState() {
+  exprInput.value = "";
+  clearResultState();
 }
 
 function calculate() {
@@ -362,6 +404,7 @@ function calculate() {
     errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz ifade";
     resultEl.textContent = "";
     lastResultText = "";
+    lastValue = null;
     return;
   }
   let text;
@@ -371,11 +414,25 @@ function calculate() {
     errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz ifade";
     resultEl.textContent = "";
     lastResultText = "";
+    lastValue = null;
+    return;
+  }
+  if (session.lastInfo) {
+    // who/who_ls gibi bilgi sorguları: sonuç gösterilir ama sayısal sonuç
+    // değildir. Girdiye zincirlenmez, geçmişe yazılmaz ve taban gösterimi
+    // üretilmez; boş liste "(yok)" olarak gösterilir.
+    const info = text.trim() ? text : "(yok)";
+    resultEl.textContent = info;
+    lastResultText = info;
+    basesEl.textContent = "";
+    lastValue = null;
+    renderVars();
     return;
   }
   const shown = session.lastAssignment ? `${session.lastAssignment} = ${text}` : text;
   resultEl.textContent = shown;
   lastResultText = text;
+  lastValue = value;
   basesEl.textContent = showBasesFor(value);
   historyItems.push({ expr: expr.trim(), result: shown });
   if (historyItems.length > 100) historyItems = historyItems.slice(-100);
@@ -446,11 +503,7 @@ function buildButtons() {
     button.addEventListener("click", () => {
       if (row.action === "equals") calculate();
       else if (row.action === "clear") {
-        exprInput.value = "";
-        resultEl.textContent = "";
-        basesEl.textContent = "";
-        errorEl.textContent = "";
-        lastResultText = "";
+        clearState();
         exprInput.focus();
       } else if (row.action === "backspace") {
         const start = exprInput.selectionStart ?? exprInput.value.length;
@@ -492,6 +545,7 @@ function buildExamples() {
     button.textContent = example;
     button.addEventListener("click", () => {
       exprInput.value = example;
+      clearResultState();
       exprInput.focus();
     });
     li.append(button);
@@ -508,10 +562,7 @@ exprInput.addEventListener("keydown", (event) => {
     event.preventDefault();
     calculate();
   } else if (event.key === "Escape") {
-    exprInput.value = "";
-    resultEl.textContent = "";
-    basesEl.textContent = "";
-    errorEl.textContent = "";
+    clearState();
     exprInput.focus();
   }
 });
@@ -526,6 +577,9 @@ basesToggle.addEventListener("click", () => {
   showBases = !showBases;
   persist();
   renderBasesToggle();
+  // Geçerli sonucun taban gösterimi hemen tazelenir; yeniden hesaplama
+  // gerekmez ve sonuç yoksa alan boş kalır.
+  basesEl.textContent = showBasesFor(lastValue);
 });
 
 $("copyBtn").addEventListener("click", async () => {

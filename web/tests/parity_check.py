@@ -14,7 +14,11 @@ compares the outcomes:
   leak a raw ``TypeError``/``RangeError``.
 
 Documented divergences live in ``KNOWN_DIVERGENCES`` below; anything else
-that differs is a failure. Run from the repository root:
+that differs is a failure. Two classes are recorded: JS-only error codes
+(mostly the number model: no Decimal fallback beyond binary64/BigInt) and
+JS-only *values*, where the port's exact BigInt integer arithmetic
+deliberately supersedes Python's rounded 50-digit Decimal results (for
+example ``171! % 7``). Run from the repository root:
 
     python3 web/tests/parity_check.py
 
@@ -38,10 +42,16 @@ CORPUS_PATH = Path(__file__).with_name("parity-corpus.json")
 RUNNER_PATH = Path(__file__).with_name("parity-runner.mjs")
 REL_TOL = Decimal("1e-12")
 
-# Expressions whose JS behaviour intentionally differs from Python. The JS
-# result must still be the documented CalcError code; the reason records
-# why the difference is accepted (most stem from the JS number model, which
-# has no Decimal fallback beyond binary64/BigInt).
+# Expressions whose JS behaviour intentionally differs from Python. Each entry
+# documents the expected JS outcome and why the difference is accepted. Two
+# shapes are supported:
+#
+#   * ``js_error``  — JS must raise this CalcError code (Python may return a
+#     value or a different error). Most stem from the JS number model, which
+#     has no Decimal fallback beyond binary64/BigInt.
+#   * ``js_value`` / ``js_kind`` — JS must return this exact value text (and
+#     optionally kind). Used where JS's exact BigInt integer arithmetic
+#     intentionally supersedes Python's 50-digit Decimal rounding.
 KNOWN_DIVERGENCES: dict[str, dict[str, str]] = {
     "0x": {
         "js_error": "invalid_number",
@@ -74,6 +84,21 @@ KNOWN_DIVERGENCES: dict[str, dict[str, str]] = {
         "reason": "Python reduces the angle in Decimal precision; the JS "
         "binary64 angle has lost all precision at this magnitude",
     },
+    "cos(171!)": {
+        "js_error": "trig_precision",
+        "reason": "Python reduces the angle in Decimal precision; the JS "
+        "binary64 angle has lost all precision at this magnitude",
+    },
+    "1e308 * 10": {
+        "js_error": "overflow",
+        "reason": "Python falls back to Decimal beyond binary64; the JS "
+        "float path reports overflow (see web/README.md)",
+    },
+    "1e-400": {
+        "js_error": "underflow",
+        "reason": "Python keeps the subnormal Decimal value; the JS float "
+        "path reports underflow for a value below binary64's range",
+    },
     "10**400": {
         "js_error": "overflow",
         "reason": "Python falls back to Decimal beyond binary64; the JS "
@@ -83,6 +108,24 @@ KNOWN_DIVERGENCES: dict[str, dict[str, str]] = {
         "js_error": "overflow",
         "reason": "Python falls back to Decimal beyond binary64; the JS "
         "result cannot be represented as a finite number",
+    },
+    "1e999999999": {
+        "js_error": "overflow",
+        "reason": "Python falls back to an unbounded Decimal; the JS literal "
+        "path reconstructs exact BigInts only up to the 1,000,000-bit result "
+        "cap and reports overflow beyond it",
+    },
+    "171! % 7": {
+        "js_value": "0",
+        "js_kind": "bigint",
+        "reason": "JS keeps exact BigInt integer arithmetic; Python's 50-digit "
+        "Decimal rounding makes 171! inexact, so its modulo is wrong",
+    },
+    "171! % 11": {
+        "js_value": "0",
+        "js_kind": "bigint",
+        "reason": "JS keeps exact BigInt integer arithmetic; Python's 50-digit "
+        "Decimal rounding makes 171! inexact, so its modulo is wrong",
     },
 }
 
@@ -161,14 +204,27 @@ def compare(case: dict, py_result: tuple[str, object], js_result: dict) -> str |
 
     if expr in KNOWN_DIVERGENCES and not case.get("setup"):
         divergence = KNOWN_DIVERGENCES[expr]
+        if "js_error" in divergence:
+            if (
+                js_result["status"] == "error"
+                and js_result.get("code") == divergence["js_error"]
+            ):
+                return None
+            return (
+                f"bilinen sapma ({divergence['reason']}): beklenen JS "
+                f"hatası {divergence['js_error']}, gelen {js_result}"
+            )
+        # Değer sapması: beklenen JS değeri (text + isteğe bağlı kind).
         if (
-            js_result["status"] == "error"
-            and js_result.get("code") == divergence["js_error"]
+            js_result["status"] == "value"
+            and js_result.get("text") == divergence["js_value"]
+            and js_result.get("kind") == divergence.get("js_kind")
         ):
             return None
         return (
             f"bilinen sapma ({divergence['reason']}): beklenen JS "
-            f"hatası {divergence['js_error']}, gelen {js_result}"
+            f"değeri {divergence['js_value']!r}/{divergence.get('js_kind')}, "
+            f"gelen {js_result}"
         )
 
     if py_status == "crash":

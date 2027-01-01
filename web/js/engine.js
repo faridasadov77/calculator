@@ -192,9 +192,41 @@ function parseNumberLiteral(text) {
   const cleaned = normalized.replace(/_/g, "");
   const value = Number(cleaned);
   if (Number.isNaN(value)) fail("invalid_number", { literal: text });
-  if (!Number.isFinite(value)) fail("overflow");
+  if (!Number.isFinite(value)) {
+    // Çok büyük tam sayı bilimsel gösterimi (ör. 171!'in çıktısı
+    // "1.24...e+309") Number() ile okunurken taşar; önce tam sayı bilimsel
+    // gösteriminden kesin BigInt'i yeniden inşa edip geri döner, değilse
+    // taşma hatası verir. Bu sayede büyük BigInt sonuçlar zincirleme
+    // geri yazılabilir.
+    const bigIntValue = parseBigIntScientific(cleaned);
+    if (bigIntValue !== null) return bigIntValue;
+    fail("overflow");
+  }
   if (value === 0 && /[1-9]/.test(cleaned.split(/[eE]/)[0])) fail("underflow");
   return value;
+}
+
+/**
+ * Tam sayı bilimsel gösterimden kesin BigInt yeniden inşa eder
+ * (ör. "1.241018...e+309" => 171!). Sonsuza giden (taşan) bir sayının
+ * Number() ile okunması anlamsız olduğundan yalnızca bu durumda kullanılır.
+ * Kırılgan sayı değilse (ondalık kısmı vardıysa) null döner.
+ */
+function parseBigIntScientific(cleaned) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/.exec(cleaned);
+  if (!match) return null;
+  const [, sign, intPart, fracPart = "", expText] = match;
+  const exponent = Number(expText);
+  const shift = exponent - fracPart.length;
+  if (shift < 0) return null; // Negatif kaydırma: değer tam sayı değil.
+  const digits = (intPart + fracPart).replace(/^0+/, "") || "0";
+  // Sonuç boyutu sınırı: "1e999999999" gibi bir hazır bilgi, dev bir BigInt
+  // ayırmaya çalışmadan taşma hatasına düşmelidir.
+  const estimatedBits = Math.ceil((digits.length + shift) * Math.log2(10));
+  if (!Number.isFinite(estimatedBits) || estimatedBits > MAX_BIGINT_RESULT_BITS) return null;
+  let magnitude = BigInt(digits);
+  if (shift > 0) magnitude *= 10n ** BigInt(shift);
+  return sign === "-" && magnitude !== 0n ? -magnitude : magnitude;
 }
 
 // ---------------------------------------------------------------------------
@@ -505,6 +537,17 @@ const OPERAND_START = new Set([
   TokenType.LPAREN, TokenType.UNARY_SQRT,
 ]);
 
+/** Boyut kısaltması, mühendislik öneki veya "deg" olan sabit token mi? */
+function isUnitConstant(token) {
+  if (token.type !== TokenType.CONSTANT) return false;
+  const name = String(token.value);
+  return (
+    hasOwn(SIZE_ABBREVIATIONS, name) ||
+    hasOwn(ENGINEERING_PREFIXES, name) ||
+    name === "deg"
+  );
+}
+
 export function insertImplicitMultiplication(tokens) {
   const result = [];
   for (const token of tokens) {
@@ -513,7 +556,10 @@ export function insertImplicitMultiplication(tokens) {
       prev && OPERAND_END.has(prev.type) && OPERAND_START.has(token.type) &&
       !(prev.type === TokenType.NUMBER && token.type === TokenType.NUMBER)
     ) {
-      result.push({ type: TokenType.OPERATOR, value: "*", position: token.position });
+      // Boyut kısaltmaları/önekler/"deg" için sıkı bağlı "*u" çarpımı
+      // kullanılır ("x/1MB" => x / (1 * MB)); diğerleri sıradan "*"dır.
+      const op = isUnitConstant(token) ? "*u" : "*";
+      result.push({ type: TokenType.OPERATOR, value: op, position: token.position });
     }
     result.push(token);
   }
@@ -614,6 +660,9 @@ const PRECEDENCE = nullDict({
   "|": 1, "^^": 2, "&": 3, "<<": 4, ">>": 4, "+": 5, "-": 5,
   "*": 6, "/": 6, "//": 6, "%": 6, "u-": 7, "u+": 7, "bnot": 7,
   "**": 8, sqrt: 9,
+  // Boyut kısaltmaları/mühendislik önekleri ile "deg" için örtük çarpma
+  // sıkıca bağlıdır ("1MB", "2k"): x/1MB ifadesi x / (1 * MB) olur.
+  "*u": 10,
 });
 
 function functionToken(name, arity) {
@@ -1689,7 +1738,7 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
       stack.push(applyFunction(name, args, { angleUnit, displayRoots }));
       continue;
     }
-    if (hasOwn(OPERATORS, token)) {
+    if (hasOwn(OPERATORS, token) || token === "*u") {
       if (stack.length < 2) fail("invalid_expression");
       const right = stack.pop();
       const a = numericOperand(stack.pop());
@@ -1698,7 +1747,10 @@ export function evalRpn(rpn, { angleUnit = "radians", displayRoots = true } = {}
       if ((token === "+" || token === "-") && right instanceof Percentage) {
         second = arithmeticNumeric(a, b, "*");
       }
-      stack.push(OPERATORS[token](a, second));
+      // "*u" yalnızca örtük birim çarpımı gruplaması içindir; değerlendirme
+      // sırasında sıradan çarpmadır (Python evaluator.py'deki gibi).
+      const op = token === "*u" ? "*" : token;
+      stack.push(OPERATORS[op](a, second));
       continue;
     }
     fail("invalid_expression");
@@ -1738,6 +1790,7 @@ export class Session {
     this.ans = null;
     this.history = [];
     this.lastAssignment = null;
+    this.lastInfo = false;
   }
 
   names() {
@@ -1765,6 +1818,7 @@ export class Session {
     this.ans = null;
     this.history = [];
     this.lastAssignment = null;
+    this.lastInfo = false;
   }
 
   delete(name) {
@@ -1790,14 +1844,20 @@ export class Session {
     const words = statement.split(/\s+/);
     if (words.length === 2 && normalizeWord(words[0]) === "del") {
       this.lastAssignment = null;
+      this.lastInfo = false;
       return this.delete(words[1]);
     }
     if (["who", "who_ls"].includes(normalizeWord(statement))) {
+      // who/who_ls bir bilgi sorgusudur: Python'da _commit çağrılmadığı için
+      // ans ve geçmiş değişmez. Arayüz bu sonucu zincirlemez veya geçmişe
+      // yazmaz; bunu lastInfo ile ayırt eder.
       this.lastAssignment = null;
+      this.lastInfo = true;
       const listed = [...this.variables.keys()].sort();
       if (this.ans !== null) listed.push("ans");
       return listed.join(", ");
     }
+    this.lastInfo = false;
 
     const equals = text.indexOf("=");
     const names = this.names();

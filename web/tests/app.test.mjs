@@ -162,6 +162,133 @@ test("negatif to_binary sonucu zincirlenerek yeniden hesaplanabilir", async () =
   assert.equal(dom.byId("result").textContent, "-5");
 });
 
+test("büyük BigInt sonucu zincirlenerek yeniden hesaplanabilir", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "171!");
+  const text = dom.byId("result").textContent;
+  assert.match(text, /e\+309$/);
+  assert.equal(dom.byId("expr").value, text);
+  pressEnterOnCurrentInput(dom);
+  assert.equal(dom.byId("result").textContent, text);
+});
+
+test("Esc temizledikten sonra Kopya eski sonucunu kopyalamaz", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "2 + 3");
+  assert.equal(dom.byId("result").textContent, "5");
+
+  // Sahte pano: yazılacak metin kaydedilir. `navigator` Node'da yalnızca
+  // okuma dahilindeki bir özellik olduğundan defineProperty kullanılır.
+  let copied = null;
+  const fakeNavigator = {
+    clipboard: { writeText: async (text) => { copied = text; } },
+  };
+  const originalDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    value: fakeNavigator,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    dom.byId("expr").dispatch("keydown", { key: "Escape", preventDefault() {} });
+    assert.equal(dom.byId("result").textContent, "");
+    assert.equal(dom.byId("error").textContent, "");
+    dom.byId("copyBtn").dispatch("click");
+    // Kopya işlemi async; bir mikrotask beklenir.
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(copied, null, "temiz durumda panoya hiçbir şey yazılmadı");
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(globalThis, "navigator", originalDescriptor);
+    } else {
+      delete globalThis.navigator;
+    }
+  }
+});
+
+test("hata durumunda örnek tıklama eski hatayı temizler", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "bilinmeyen(1)");
+  assert.match(dom.byId("error").textContent, /Bilinmeyen/);
+
+  const exampleButton = dom.byId("examples").children[0].children[0];
+  exampleButton.dispatch("click");
+  assert.equal(dom.byId("expr").value, "2(3+4)! + sqrt(16)");
+  assert.equal(dom.byId("error").textContent, "");
+  assert.equal(dom.byId("result").textContent, "");
+});
+
+test("hata durumunda geçmiş tıklama eski hatayı temizler", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "2 + 3");
+  assert.equal(dom.byId("result").textContent, "5");
+  pressEnter(dom, "bilinmeyen(1)");
+  assert.match(dom.byId("error").textContent, /Bilinmeyen/);
+
+  const historyButton = dom.byId("history").children[0].children[0];
+  historyButton.dispatch("click");
+  assert.equal(dom.byId("expr").value, "2 + 3");
+  assert.equal(dom.byId("error").textContent, "");
+  assert.equal(dom.byId("result").textContent, "");
+});
+
+test("taban anahtarı geçerli sonucu yeniden hesaplamadan tazeler", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "255");
+  assert.equal(dom.byId("result").textContent, "255");
+  assert.equal(dom.byId("bases").textContent, "");
+
+  dom.byId("basesToggle").dispatch("click");
+  assert.equal(dom.byId("bases").textContent, "255 = 0xff = 0b11111111");
+  assert.equal(dom.byId("result").textContent, "255"); // sonuç yeniden hesaplanmadı
+
+  dom.byId("basesToggle").dispatch("click");
+  assert.equal(dom.byId("bases").textContent, "");
+});
+
+test("çok büyük tam sayılarda taban gösterimi kısaltılır", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "10000!");
+  dom.byId("basesToggle").dispatch("click");
+  const bases = dom.byId("bases").textContent;
+  assert.equal(bases, "118459 bit: taban gösterimi 256 bit üzerinde kısaltıldı");
+  assert.ok(bases.length < 200, "DOM'a yüz binlerce karakter yazılmaz");
+});
+
+test("küçük tam sayılarda taban gösterimi kısaltılmaz", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "20!");
+  dom.byId("basesToggle").dispatch("click");
+  const bases = dom.byId("bases").textContent;
+  assert.match(bases, /^2432902008176640000 = 0x/);
+});
+
+test("boş oturumda who bilgi gösterir, zincirlemez ve geçmişe yazmaz", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "who");
+  assert.equal(dom.byId("result").textContent, "(yok)");
+  assert.equal(dom.byId("error").textContent, "");
+  assert.equal(dom.byId("history").children.length, 0);
+  // Bilgi sorgusu girdiye zincirlenmez, yazılan komut korunur.
+  assert.equal(dom.byId("expr").value, "who");
+  assert.equal(dom.byId("bases").textContent, "");
+});
+
+test("dolu oturumda who yalnızca adları listeler, ans ve geçmişi bozmaz", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "x = 5");
+  const historyBefore = dom.byId("history").children.length;
+  pressEnter(dom, "who");
+  assert.equal(dom.byId("result").textContent, "x, ans");
+  assert.equal(dom.byId("history").children.length, historyBefore);
+  assert.equal(dom.byId("expr").value, "who");
+
+  // who sonrası ans hâlâ 5; zincirleme için temiz bir ifade yazılabilir.
+  pressEnter(dom, "ans + 1");
+  assert.equal(dom.byId("result").textContent, "6");
+});
+
 test("bozuk saklama kayıtları oturumun geri kalanını silmez", async () => {
   const storage = new FakeStorage();
   storage.setItem(STORAGE_KEY, JSON.stringify({

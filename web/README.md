@@ -6,7 +6,10 @@ Canlı sürüm: <https://faridasadov77.github.io/calculator/>
 
 ## Dosyalar
 
-- `index.html` — tek sayfalık arayüz (satır içi CSS, harici bağımlılık yok)
+- `index.html` — tek sayfalık arayüz ve sayfa içi **Özellikler ve Kullanım Kılavuzu**
+  (satır içi CSS, harici bağımlılık yok; tüm işlemler, sabitler, fonksiyonlar,
+  değişkenler, ayarlar, hatalar ve sınırlar Türkçe olarak anlatılır; örnek
+  ifadelere tıklayınca ifade kutusuna eklenir)
 - `js/engine.js` — Python motorunun (`faridasadov_calculator`) JavaScript portu:
   tokenizer, örtük çarpma, sözdizimi doğrulama, shunting-yard/RPN değerlendirme,
   fonksiyonlar (trigonometri, istatistik, kombinatorik, bit işlemleri) ve oturum

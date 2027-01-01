@@ -1,0 +1,14 @@
+{
+  "name": "faridasadov-calculator-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tarayıcıda çalışan hesap makinesi (faridasadov_calculator web sürümü)",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "parity": "python3 tests/parity_check.py"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,251 @@
+// app.js arayüz testleri: sahte DOM + sahte localStorage ile gerçek modül
+// yüklenir; hesaplama, `del`, bozuk/taşan kalıcılık kaydı geri yükleme ve
+// kota aşımında yedek saklama yolları doğrulanır.
+// Çalıştırma: `node --test web/tests/app.test.mjs`
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { evaluateExpression } from "../js/engine.js";
+
+const STORAGE_KEY = "faridasadov-calculator-web-v1";
+
+class FakeElement {
+  constructor(tagName = "div") {
+    this.tagName = tagName.toUpperCase();
+    this.children = [];
+    this.style = {};
+    this.attributes = {};
+    this.listeners = {};
+    this._text = "";
+    this.value = "";
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+  }
+
+  set textContent(value) {
+    this._text = String(value);
+    this.children = [];
+  }
+
+  get textContent() {
+    if (this.children.length) {
+      return this.children.map((child) => child.textContent).join("");
+    }
+    return this._text;
+  }
+
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+
+  replaceChildren(...nodes) {
+    this.children = [...nodes];
+    this._text = "";
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+
+  addEventListener(type, handler) {
+    (this.listeners[type] ??= []).push(handler);
+  }
+
+  dispatch(type, event = {}) {
+    for (const handler of this.listeners[type] ?? []) handler(event);
+  }
+
+  focus() {}
+
+  select() {
+    this.selectionStart = 0;
+    this.selectionEnd = this.value.length;
+  }
+
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+}
+
+class FakeStorage {
+  constructor() {
+    this.map = new Map();
+    this.limit = Infinity;
+  }
+
+  getItem(key) {
+    return this.map.has(key) ? this.map.get(key) : null;
+  }
+
+  setItem(key, value) {
+    const text = String(value);
+    if (text.length > this.limit) {
+      const error = new Error("quota exceeded");
+      error.name = "QuotaExceededError";
+      throw error;
+    }
+    this.map.set(key, text);
+  }
+
+  removeItem(key) {
+    this.map.delete(key);
+  }
+}
+
+let scenarioCounter = 0;
+
+async function loadApp(storage) {
+  const registry = new Map();
+  const byId = (id) => {
+    if (!registry.has(id)) registry.set(id, new FakeElement(id === "expr" ? "input" : "div"));
+    return registry.get(id);
+  };
+  globalThis.document = {
+    getElementById: byId,
+    createElement: (tag) => new FakeElement(tag),
+  };
+  globalThis.localStorage = storage;
+  // Sorgu dizesi her senaryoda modülün yeniden çalışmasını sağlar.
+  await import(`../js/app.js?scenario=${++scenarioCounter}`);
+  return { byId };
+}
+
+function pressEnter(dom, expr) {
+  const input = dom.byId("expr");
+  input.value = expr;
+  input.selectionStart = expr.length;
+  input.selectionEnd = expr.length;
+  input.dispatch("keydown", { key: "Enter", preventDefault() {} });
+}
+
+function pressEnterOnCurrentInput(dom) {
+  dom.byId("expr").dispatch("keydown", { key: "Enter", preventDefault() {} });
+}
+
+test("hesaplama geçmişi ve değişkenleri günceller; del paneli tazeler", async () => {
+  const storage = new FakeStorage();
+  const dom = await loadApp(storage);
+
+  pressEnter(dom, "x = 5");
+  assert.equal(dom.byId("result").textContent, "x = 5");
+  assert.equal(dom.byId("error").textContent, "");
+  assert.equal(dom.byId("vars").children.length, 1);
+  assert.equal(dom.byId("vars").children[0].textContent, "x = 5");
+  assert.equal(dom.byId("history").children.length, 1);
+  assert.equal(dom.byId("expr").value, "5"); // sonuç zincirleme için girdide
+
+  pressEnter(dom, "del x");
+  assert.equal(dom.byId("result").textContent, "5");
+  assert.equal(dom.byId("error").textContent, "");
+  assert.equal(dom.byId("vars").children.length, 0);
+  assert.equal(dom.byId("varsEmpty").style.display, "");
+
+  const stored = JSON.parse(storage.getItem(STORAGE_KEY));
+  assert.deepEqual(stored.variables, []);
+  assert.deepEqual(stored.ans, { t: "n", v: 5 });
+
+  pressEnter(dom, "x");
+  assert.match(dom.byId("error").textContent, /Bilinmeyen/);
+  assert.equal(dom.byId("result").textContent, "");
+});
+
+test("negatif to_binary sonucu zincirlenerek yeniden hesaplanabilir", async () => {
+  const dom = await loadApp(new FakeStorage());
+  pressEnter(dom, "to_binary(-5)");
+  assert.equal(dom.byId("result").textContent, "-0b101");
+  assert.equal(dom.byId("expr").value, "-0b101");
+  pressEnterOnCurrentInput(dom);
+  assert.equal(dom.byId("result").textContent, "-5");
+});
+
+test("bozuk saklama kayıtları oturumun geri kalanını silmez", async () => {
+  const storage = new FakeStorage();
+  storage.setItem(STORAGE_KEY, JSON.stringify({
+    angleUnit: "degrees",
+    showBases: "yes",
+    variables: [
+      ["good", { t: "n", v: 7 }],
+      ["badbig", { t: "bi", v: "abc" }],
+      ["bad name?", { t: "n", v: 1 }],
+      ["pi", { t: "n", v: 3 }],
+      ["word", { t: "s", v: "0b101" }],
+      ["big", { t: "bi", v: evaluateExpression("171!").toString() }],
+    ],
+    ans: { t: "n", v: 10 },
+    historyValues: [
+      { t: "n", v: 1 },
+      { t: "bi", v: "nope" },
+      { t: "n", v: 3 },
+      { t: "s", v: "0b101" },
+    ],
+    historyItems: [
+      { expr: "1+1", result: "2" },
+      { expr: 123, result: "x" },
+      null,
+      { expr: "2+2", result: "4" },
+    ],
+  }));
+
+  const dom = await loadApp(storage);
+  const varTexts = dom.byId("vars").children.map((li) => li.textContent);
+  assert.equal(varTexts.length, 3);
+  assert.ok(varTexts.some((text) => text.startsWith("good = 7")), varTexts.join(" | "));
+  assert.ok(varTexts.some((text) => text.startsWith("word = 0b101")), varTexts.join(" | "));
+  assert.ok(varTexts.some((text) => text.startsWith("big = 1.241018070217667823424840524103103992616605577501")), varTexts.join(" | "));
+  assert.equal(dom.byId("history").children.length, 2);
+  assert.equal(dom.byId("basesToggle").attributes["aria-pressed"], "false");
+
+  pressEnter(dom, "good + 1");
+  assert.equal(dom.byId("result").textContent, "8");
+
+  pressEnter(dom, "word");
+  assert.match(dom.byId("error").textContent, /sonlu bir gerçek sayı/);
+});
+
+test("geri yüklemede geçmiş 10000 kayda sınırlanır", async () => {
+  const storage = new FakeStorage();
+  const historyValues = Array.from({ length: 20000 }, (_, i) => ({ t: "n", v: i }));
+  storage.setItem(STORAGE_KEY, JSON.stringify({
+    angleUnit: "radians",
+    variables: [],
+    ans: null,
+    historyValues,
+    historyItems: [],
+    showBases: false,
+  }));
+
+  const dom = await loadApp(storage);
+  pressEnter(dom, "_1");
+  assert.equal(dom.byId("result").textContent, "10000");
+});
+
+test("aynı büyük BigInt değeri saklamada doğru yinelenir", async () => {
+  const storage = new FakeStorage();
+  const dom = await loadApp(storage);
+  pressEnter(dom, "171!");
+  pressEnter(dom, "171!");
+  pressEnter(dom, "2 + 2");
+  const stored = JSON.parse(storage.getItem(STORAGE_KEY));
+  const bigEntries = stored.historyValues.filter((entry) => entry.t === "bi");
+  assert.equal(bigEntries.length, 2);
+  assert.equal(bigEntries[0].v, bigEntries[1].v);
+  assert.ok(bigEntries[0].v.startsWith("1241018070217667823424840524103103992616605577501"));
+  assert.deepEqual(stored.historyValues.at(-1), { t: "n", v: 4 });
+});
+
+test("kota aşımında saklama geçmişsiz yedekle yeniden denenir", async () => {
+  const storage = new FakeStorage();
+  storage.limit = 600;
+  const dom = await loadApp(storage);
+
+  for (let i = 1; i <= 30; i += 1) {
+    pressEnter(dom, `${i} + ${i}`);
+    assert.equal(dom.byId("error").textContent, "");
+  }
+  assert.equal(dom.byId("result").textContent, "60");
+
+  const stored = JSON.parse(storage.getItem(STORAGE_KEY));
+  assert.deepEqual(stored.historyValues, []);
+  assert.deepEqual(stored.historyItems, []);
+  assert.deepEqual(stored.ans, { t: "n", v: 60 });
+});

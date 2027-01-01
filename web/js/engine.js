@@ -394,7 +394,11 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
       i += 1;
       continue;
     }
-    if ((ch === "," || ch === ";") && functionCallParens.length && functionCallParens[functionCallParens.length - 1]) {
+    if ((ch === "," || ch === ";") && functionCallParens.length &&
+        (functionCallParens[functionCallParens.length - 1] || symbolic)) {
+      // CAS kipinde sınırlı çağrıların (n, 1, 4) gibi demetleri de
+      // parantez içinde ayıraç olarak okunur. Standart kipte davranış
+      // değişmez: virgül yalnızca fonksiyon çağrısında ayıraçtır.
       push(TokenType.ARGSEP, ch, i);
       i += 1;
       continue;
@@ -630,7 +634,7 @@ export function insertImplicitMultiplication(tokens) {
   return result;
 }
 
-export function validateTokens(tokens) {
+export function validateTokens(tokens, { allowTupleSeparators = false } = {}) {
   if (!tokens.length) fail("invalid_expression");
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -647,7 +651,8 @@ export function validateTokens(tokens) {
     if (token.type === TokenType.LPAREN) {
       openParens.push({ position: token.position, isCall: i > 0 && tokens[i - 1].type === TokenType.FUNCTION });
     } else if (token.type === TokenType.ARGSEP) {
-      if (!openParens.length || !openParens[openParens.length - 1].isCall) {
+      if (!openParens.length ||
+          (!openParens[openParens.length - 1].isCall && !allowTupleSeparators)) {
         fail("invalid_expression", { position: token.position });
       }
       const prev = i ? tokens[i - 1].type : null;

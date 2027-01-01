@@ -1,6 +1,6 @@
 # Web Sürümü (GitHub Pages)
 
-Bu klasör, Faridasadov Calculator'ın tarayıcıda çalışan statik web sürümünü içerir.
+Bu klasör, faridasadov77'in hesap makinesinin tarayıcıda çalışan statik web sürümünü içerir.
 Sunucu/backend yoktur; tüm hesaplamalar ziyaretçinin tarayıcısında yapılır.
 
 ## Dosyalar

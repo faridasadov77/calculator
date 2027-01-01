@@ -42,6 +42,7 @@ from .functions import (
 from .number import NumberStyle, coerce_style, validate_precision
 from .persistence import MAX_HISTORY_ENTRIES
 from .tokenizer import (
+    _RESERVED_VARIABLE_NAMES,
     Token,
     TokenType,
     _check_length,
@@ -691,7 +692,12 @@ def describe_number(value: float | Decimal | str) -> dict[str, Any]:
             return report
     else:
         report["type"] = "float"
-        integral = float(value).is_integer()
+        try:
+            integral = float(value).is_integer()
+        except OverflowError:
+            # Large ints (and other exact numeric types) overflow binary64;
+            # check integrality exactly instead of converting to float.
+            integral = value == int(value)
         report["is_integer"] = integral
         report["is_finite"] = value == value and value not in (
             float("inf"),
@@ -1008,6 +1014,9 @@ class CalculatorSession:
         else:
             default_budget = False
             operation_limit = max_operations
+        # Validate before string methods so non-string input fails with the
+        # documented TypeError rather than a raw AttributeError.
+        _check_length(expression)
         query_position = (
             expression.index("?") if expression.rstrip().endswith("?") else -1
         )
@@ -1115,7 +1124,7 @@ class CalculatorSession:
                 unit_prefixes=self._unit_prefixes,
             )
         name = _normalize_word(target)
-        if name in CONSTANTS or name in FUNCTIONS or name in {"ans", "who", "who_ls"}:
+        if name in _RESERVED_VARIABLE_NAMES:
             target_start = expression.find(target)
             raise CalculatorError("reserved_name", name=name, position=target_start)
         right_start = equals + 1

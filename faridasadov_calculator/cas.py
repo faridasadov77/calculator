@@ -271,6 +271,13 @@ _NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
 _RESERVED_CONSTANTS = frozenset(
     {"pi", "e", "tau", "i", "j", "oo", "inf", "infinity", "zoo", "nan", "true", "false"}
 )
+# One reserved-name set for every kind of SymbolicSession definition:
+# assignment, ``name(params) := body``, and ``symbols(...)``. Constants and
+# CAS functions cannot be shadowed, and ``ans``/``who``/``who_ls`` are
+# session built-ins rather than assignable names.
+_CAS_RESERVED_NAMES = (
+    _RESERVED_CONSTANTS | _CAS_FUNCTION_NAMES | frozenset({"ans", "who", "who_ls"})
+)
 
 
 def _sympy() -> Any:
@@ -2792,9 +2799,11 @@ def _equation_call_arguments(
     """
     if "=" not in source:
         return {}, source
-    # Placeholders are numbered from the number of names already in scope, so
-    # they cannot collide with a session variable or a user symbol.
-    index = len(_normalise_names(names)) + 1
+    # Placeholders must not collide with session variables, user symbols, or
+    # text already in the source — the same rule _replace_matrix_literals uses.
+    normalized_names = _normalise_names(names)
+    lowered_source = source.casefold()
+    index = 0
     replacements: dict[str, Any] = {}
     pieces: list[str] = []
     cursor = 0
@@ -2828,8 +2837,13 @@ def _equation_call_arguments(
                     position=open_index + 1 + start + position,
                 )
             placeholder = f"caseq_{index}"
+            while placeholder in normalized_names or placeholder in lowered_source:
+                index += 1
+                placeholder = f"caseq_{index}"
             index += 1
-            replacements[placeholder] = parse_cell(f"Eq({left}{separator} {right})")
+            equation = parse_cell(f"Eq({left}{separator} {right})")
+            replacements[placeholder] = equation
+            normalized_names[placeholder] = equation
             rewritten.append(f" {placeholder} ")
         pieces.append(source[cursor : open_index + 1])
         pieces.append(separator.join(rewritten))
@@ -3768,7 +3782,7 @@ class SymbolicSession:
         if not _valid_name(name_raw):
             raise CalculatorError("cas_invalid_name", name=name_raw)
         name = _normalize_word(name_raw)
-        if name in _RESERVED_CONSTANTS or name in _CAS_FUNCTION_NAMES or name == "ans":
+        if name in _CAS_RESERVED_NAMES:
             raise CalculatorError("cas_reserved_name", name=name)
         parameters: list[str] = []
         if parameters_raw.strip():
@@ -3777,11 +3791,7 @@ class SymbolicSession:
                 if not _valid_name(text):
                     raise CalculatorError("cas_invalid_name", name=text)
                 parameter = _normalize_word(text)
-                if (
-                    parameter in _RESERVED_CONSTANTS
-                    or parameter in _CAS_FUNCTION_NAMES
-                    or parameter == "ans"
-                ):
+                if parameter in _CAS_RESERVED_NAMES:
                     raise CalculatorError("cas_reserved_name", name=parameter)
                 if parameter in parameters:
                     raise CalculatorError("cas_invalid_function_definition")
@@ -3862,7 +3872,7 @@ class SymbolicSession:
         assumption_map = {key: dict(value) for key, value in self.assumptions.items()}
         created: dict[str, Any] = {}
         for name in names_list:
-            if name in _RESERVED_CONSTANTS or name in _CAS_FUNCTION_NAMES:
+            if name in _CAS_RESERVED_NAMES:
                 raise CalculatorError("cas_reserved_name", name=name)
             merged = dict(assumption_map.get(name, {}))
             merged.update(properties)
@@ -3929,7 +3939,7 @@ class SymbolicSession:
         ):
             return self.delete(words[1])
         if _normalize_word(statement) in {"who", "who_ls"}:
-            listed = sorted(self._variables)
+            listed = sorted(set(self._variables) - {"ans"})
             if self._ans is not None:
                 listed.append("ans")
             return ", ".join(listed)
@@ -3960,11 +3970,7 @@ class SymbolicSession:
                 )
             if equality is not None and _valid_name(equality[0]):
                 name = _normalize_word(equality[0])
-                if (
-                    name in _RESERVED_CONSTANTS
-                    or name in _CAS_FUNCTION_NAMES
-                    or name in {"who", "who_ls"}
-                ):
+                if name in _CAS_RESERVED_NAMES:
                     raise CalculatorError("cas_reserved_name", name=name)
                 value = parse_symbolic(
                     equality[1],
@@ -4027,11 +4033,7 @@ class SymbolicSession:
                 )
             if equality is not None and _valid_name(equality[0]):
                 name = _normalize_word(equality[0])
-                if (
-                    name in _RESERVED_CONSTANTS
-                    or name in _CAS_FUNCTION_NAMES
-                    or name in {"who", "who_ls"}
-                ):
+                if name in _CAS_RESERVED_NAMES:
                     raise CalculatorError("cas_reserved_name", name=name)
                 result = parse_symbolic(
                     equality[1],

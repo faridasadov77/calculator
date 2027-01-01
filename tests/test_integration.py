@@ -273,3 +273,39 @@ def test_cli_rejects_duplicate_expression_and_abbreviations() -> None:
     abbreviated = _run_cli("--expr", "2+2")
     assert abbreviated.returncode == 2
     assert "unrecognized arguments" in abbreviated.stderr
+
+
+def test_expression_args_skips_values_of_every_value_taking_option() -> None:
+    """Every parser option that takes a value keeps all of its value tokens.
+
+    Value tokens that look like ``-e`` must not be re-read as the expression
+    flag, while a real ``-e`` after them is still attached as ``-e=...``.
+    The option list is read from the parser, so a new value option is covered
+    without editing this test.
+    """
+    from faridasadov_calculator.cli import _build_parser
+
+    parser = _build_parser("tr")
+    value_actions = [
+        action
+        for action in parser._actions
+        if action.option_strings
+        and action.nargs != 0
+        and type(action).__name__ == "_StoreAction"
+        and "-e" not in action.option_strings
+    ]
+    assert value_actions, "parser should expose value-taking options"
+    for action in value_actions:
+        option = action.option_strings[0]
+        count = action.nargs if isinstance(action.nargs, int) else 1
+        values = ["-e"] * count
+        assert _expression_args([option, *values, "2+2"]) == [
+            option,
+            *values,
+            "2+2",
+        ], option
+        assert _expression_args([option, *values, "-e", "2+2"]) == [
+            option,
+            *values,
+            "-e=2+2",
+        ], option

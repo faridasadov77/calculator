@@ -452,12 +452,12 @@ def parse_datetime_text(text: str, *, now: datetime | None = None) -> datetime:
     local current time. Anything unrecognized raises ``calculator_input``.
 
     Relative phrases anchor by span: sub-day offsets (``in 3 hours``,
-    ``3 hours ago``, ``in a`` when it means an hour, ``now``) are measured
-    from ``now`` and keep its time of day — 14:30 plus three hours is 17:30.
-    Whole-day offsets and day names (``in 3 days``, ``3 days ago``,
-    ``tomorrow``, ``yesterday``, ``today``, ``next friday``, ``next
-    month``) name calendar days instead and snap to midnight, so ``3 days
-    ago`` at 14:30 is 00:00 three days before the date, not 14:30.
+    ``3 hours ago``, ``now``) are measured from ``now`` and keep its time of
+    day — 14:30 plus three hours is 17:30. Whole-day offsets and day names
+    (``in 3 days``, ``3 days ago``, ``in a``/``in an``/``in bir`` — which mean
+    one day, not one hour — ``tomorrow``, ``yesterday``, ``today``, ``next
+    friday``, ``next month``) name calendar days instead and snap to midnight,
+    so ``3 days ago`` at 14:30 is 00:00 three days before the date, not 14:30.
     """
     if not isinstance(text, str) or not text.strip():
         raise _invalid_date()

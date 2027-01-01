@@ -925,6 +925,27 @@ def _create_symbolic_preview_reader(
 from .repl import _run_batch, _run_batch_file  # noqa: E402
 
 
+def _value_option_token_counts(parser: argparse.ArgumentParser) -> dict[str, int]:
+    """Map every parser option that takes a value to how many tokens it consumes.
+
+    Derived from the parser's own actions so a newly added value-taking
+    option is covered automatically. ``-e``/``--expression`` is excluded
+    because it is handled separately by ``_expression_args``.
+    """
+    counts: dict[str, int] = {}
+    for action in parser._actions:
+        if not action.option_strings or action.nargs == 0:
+            continue
+        # Only plain store actions take a value token here; ``-e`` uses its
+        # own action class and is handled by ``_expression_args``.
+        if not isinstance(action, argparse._StoreAction):
+            continue
+        count = action.nargs if isinstance(action.nargs, int) else 1
+        for option in action.option_strings:
+            counts[option] = count
+    return counts
+
+
 def _expression_args(argv: Sequence[str]) -> list[str]:
     """Attach explicit expression values so argparse accepts leading minuses.
 
@@ -937,37 +958,24 @@ def _expression_args(argv: Sequence[str]) -> list[str]:
     The non-expression option set is derived from the parser's own option
     strings (every option except ``-e``) instead of a hand-maintained copy,
     so a newly added option can never be silently consumed as the ``-e``
-    value. The pairwise value options are the ones that take a value; their
-    value token is skipped over so it is never re-interpreted (for example
-    as a second ``-e`` flag) on the next loop iteration.
+    value. The value-taking options come from the parser too (see
+    ``_value_option_token_counts``); their value tokens are skipped over so
+    they are never re-interpreted (for example as a second ``-e`` flag).
     """
     normalized: list[str] = []
-    non_expr_options = {
-        option
-        for option in _build_parser("tr")._option_string_actions
-        if option != "-e"
-    } | {"--"}
-    value_options = {
-        "--number-style",
-        "--language",
-        "--precision",
-        "--max-operations",
-        "--angle-unit",
-        "--config",
-        "--session-file",
-        "--bit-width",
-        "--wrt",
-        "--order",
-    }
+    parser = _build_parser("tr")
+    non_expr_options = set(parser._option_string_actions) - {"-e"} | {"--"}
+    value_options = _value_option_token_counts(parser)
     i = 0
     while i < len(argv):
         arg = argv[i]
         if arg == "--":
             normalized.extend(argv[i:])
             break
-        if arg in value_options and i + 1 < len(argv):
-            normalized.extend(argv[i : i + 2])
-            i += 2
+        if arg in value_options and i + value_options[arg] < len(argv):
+            count = value_options[arg]
+            normalized.extend(argv[i : i + count + 1])
+            i += count + 1
         elif (
             arg in {"-e", "--expression"}
             and i + 1 < len(argv)

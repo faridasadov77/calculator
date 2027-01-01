@@ -587,6 +587,14 @@ assert convert_units(1, "in", "cm") == Decimal("2.54")
   binary multiples; `bit` and `B` are bits and bytes. Area units accept both
   `m2` and superscript forms such as `m²`.
 
+  The case of the prefix letter matters, so `kB` and `KB` differ by 2.4 %:
+
+  ```console
+  $ calculator --convert kB B -e 1     # Sonuç: 1000   (decimal kilobyte)
+  $ calculator --convert KB B -e 1     # Sonuç: 1024   (binary kibibyte, same as KiB)
+  $ calculator --convert KiB B -e 1    # Sonuç: 1024
+  ```
+
   Expressions can also compute with binary size abbreviations directly — no
   `--convert` needed — and, behind `--unit-prefixes`, with engineering
   prefixes (calcpy-style):

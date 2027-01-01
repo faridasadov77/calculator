@@ -18,6 +18,8 @@ const varsEl = $("vars");
 const examplesEl = $("examples");
 const angleToggle = $("angleToggle");
 const basesToggle = $("basesToggle");
+const guideEl = $("guide");
+const guideToggle = $("guideToggle");
 
 // ---------------------------------------------------------------------------
 // Oturum ve kalıcılık
@@ -538,6 +540,35 @@ $("copyBtn").addEventListener("click", async () => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Özellikler ve kullanım kılavuzu
+// ---------------------------------------------------------------------------
+
+function setGuideOpen(open) {
+  guideEl.hidden = !open;
+  guideToggle.textContent = open ? "Kılavuzu gizle" : "Kılavuz";
+  guideToggle.setAttribute("aria-expanded", String(open));
+}
+
+guideToggle.addEventListener("click", () => {
+  const open = guideEl.hidden;
+  setGuideOpen(open);
+  if (open && typeof guideEl.scrollIntoView === "function") {
+    guideEl.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+});
+
+// Kılavuzdaki örnek ifadelere (data-expr) tıklanınca ifade kutusuna eklenir.
+guideEl.addEventListener("click", (event) => {
+  const target = event.target && typeof event.target.closest === "function"
+    ? event.target.closest("[data-expr]")
+    : null;
+  if (!target) return;
+  const expr = target.getAttribute("data-expr");
+  if (expr) insertText(expr);
+});
+
+setGuideOpen(true);
 restore();
 buildButtons();
 buildExamples();

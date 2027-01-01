@@ -118,6 +118,30 @@
   .help-text { color: var(--muted); font-size: .88rem; line-height: 1.55; }
   footer { margin-top: 26px; color: var(--muted); font-size: .85rem; text-align: center; max-width: 760px; }
   footer a { color: var(--accent-2); }
+
+  /* Özellikler ve kullanım kılavuzu */
+  .guide { width: 100%; max-width: 1020px; margin: 18px auto 0; text-align: left; }
+  .guide-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .guide-head h2 { margin: 0; font-size: 1.2rem; color: var(--text); text-transform: none; letter-spacing: 0; }
+  .guide-body { margin-top: 12px; }
+  .guide-body h3 { font-size: 1rem; color: var(--accent); margin: 24px 0 8px; }
+  .guide-body h3:first-child { margin-top: 8px; }
+  .guide-body h4 { font-size: .92rem; color: var(--accent-2); margin: 16px 0 6px; }
+  .guide-body p { margin: 6px 0 10px; font-size: .92rem; line-height: 1.55; }
+  .guide-body ul, .guide-body ol { margin: 6px 0 12px; padding-left: 22px; font-size: .92rem; }
+  .guide-body li { margin: 4px 0; line-height: 1.5; }
+  .guide table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: .88rem; }
+  .guide th, .guide td { border: 1px solid var(--border); padding: 6px 9px; text-align: left; vertical-align: top; }
+  .guide th { background: var(--panel-2); color: var(--muted); font-weight: 600; }
+  .guide code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--panel-2); border: 1px solid var(--border);
+    border-radius: 5px; padding: 1px 5px; font-size: .85em;
+  }
+  .guide code[data-expr] { cursor: pointer; }
+  .guide code[data-expr]:hover { border-color: var(--accent); color: var(--accent); }
+  .guide .muted { color: var(--muted); }
+  .guide .warn { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -140,6 +164,7 @@
       <button type="button" class="chip" id="basesToggle" aria-pressed="false" title="Tam sayı sonuçlarında ikilik/onaltılık gösterimi">2'lik / 16'lık</button>
       <span class="spacer"></span>
       <button type="button" class="chip" id="copyBtn" title="Sonucu kopyala">Kopyala</button>
+      <button type="button" class="chip" id="guideToggle" aria-expanded="true" title="Özellikler ve kullanım kılavuzunu göster/gizle">Kılavuzu gizle</button>
     </div>
 
     <div class="funcs" id="funcs" aria-label="Fonksiyonlar"></div>
@@ -169,6 +194,417 @@
     </section>
   </div>
 </main>
+
+<section class="guide card" id="guide" aria-label="Özellikler ve kullanım kılavuzu">
+  <div class="guide-head">
+    <h2>Özellikler ve Kullanım Kılavuzu</h2>
+    <span class="muted" style="font-size:.85rem">Açık kutucuklu örnek ifadelere tıklayınca İfade kutusuna eklenir.</span>
+  </div>
+  <div class="guide-body">
+
+    <h3>1. Hızlı Başlangıç</h3>
+    <ol>
+      <li><b>İfade</b> kutusuna bir işlem yazın, örneğin <code data-expr="2 + 3 * 4">2 + 3 * 4</code>.</li>
+      <li><kbd>Enter</kbd> tuşuna basın (veya tuş takımındaki <b>=</b> düğmesine tıklayın). Sonuç yeşil renkte görünür.</li>
+      <li>Sonuç otomatik olarak İfade kutusuna yazılır; üstüne <code>* 4</code> ekleyip tekrar <kbd>Enter</kbd>a basarak zincirleme hesap yapabilirsiniz.</li>
+      <li><code data-expr="r = 7">r = 7</code> gibi değişken tanımlayıp <code data-expr="pi*r^2">pi*r^2</code> gibi ifadelerde kullanın.</li>
+    </ol>
+    <p class="muted">Sunucu yoktur: hesaplamalar tamamen tarayıcınızda yapılır, veri gönderilmez. Değişkenler, geçmiş ve ayarlar tarayıcınızın <code>localStorage</code> alanında saklanır; sayfayı yenileseniz bile kaldığınız yerden devam edersiniz.</p>
+
+    <h3>2. Arayüz ve Klavye</h3>
+    <table>
+      <thead><tr><th>Öğe</th><th>Ne işe yarar?</th><th>Nasıl kullanılır?</th></tr></thead>
+      <tbody>
+        <tr><td><b>İfade kutusu</b></td><td>Hesaplanacak ifadeyi yazdığınız alan</td><td>Klavyeyle yazın veya tuş takımı / fonksiyon düğmeleriyle ekleyin.</td></tr>
+        <tr><td><b>Sonuç</b></td><td>Hesap sonucu</td><td><code>Enter</code> sonrası yeşil renkte görünür; atamada <code>x = 5</code> biçiminde gösterilir.</td></tr>
+        <tr><td><b>Taban satırı</b> (mavi, küçük)</td><td>Tam sayı sonucunun 16'lık / 2'lik karşılığı</td><td><code>2'lik / 16'lık</code> düğmesi açıkken görünür. Örn. <code>255 = 0xFF = 0b11111111</code>.</td></tr>
+        <tr><td><b>Hata</b> (kırmızı)</td><td>Hatalı ifadede Türkçe hata mesajı</td><td>Bkz. bölüm 9.</td></tr>
+        <tr><td><b>RAD / DEG</b></td><td>Açı birimini değiştirir</td><td>Tıklayınca radyan ↔ derece arasında geçer; seçim saklanır. Bkz. bölüm 8.</td></tr>
+        <tr><td><b>2'lik / 16'lık</b></td><td>Tam sayı sonuçlarında taban gösterimini açar/kapatır</td><td>Tıklayınca açılır/kapanır; seçim saklanır.</td></tr>
+        <tr><td><b>Kopyala</b></td><td>Sonucu panoya kopyalar</td><td>Hesaplama sonrası tıklayın; düğmede <code>Kopyalandı ✓</code> yazar.</td></tr>
+        <tr><td><b>Kılavuz</b></td><td>Bu bölümü gösterir/gizler</td><td>Tıklayınca kılavuz açılır/kapanır ve sayfa kaydırılır.</td></tr>
+        <tr><td><b>Fonksiyon düğmeleri</b></td><td>Fonksiyonları tek tıkla ekler</td><td>Örn. <code>sin(</code> düğmesi ifadeye <code>sin(</code> yazar. Tam liste bölüm 6.8.</td></tr>
+        <tr><td><b>Tuş takımı</b></td><td>Rakam ve işlem tuşları</td><td>Fare/dokunmatikle tıklayarak yazın. <code>C</code> temizler, <code>⌫</code> siler, <code>=</code> hesaplar.</td></tr>
+        <tr><td><b>Geçmiş</b> paneli</td><td>Son 100 hesaplama</td><td>Bir kayda tıklayınca ifadesi İfade kutusuna geri yüklenir.</td></tr>
+        <tr><td><b>Değişkenler</b> paneli</td><td>Tanımlı değişkenler</td><td>Bir değişkene tıklayınca adı ifadeye eklenir; sayısı başlıkte <code>(n)</code> olarak görünür.</td></tr>
+        <tr><td><b>Örnekler</b> paneli</td><td>Hazır örnek ifadeler</td><td>Tıklayınca örnek İfade kutusuna yazılır; <kbd>Enter</kbd> ile hesaplayın.</td></tr>
+      </tbody>
+    </table>
+    <p><b>Klavye kısayolları:</b> <kbd>Enter</kbd> hesaplar, <kbd>Esc</kbd> İfade kutusunu ve sonucu temizler.</p>
+
+    <h3>3. Temel İşlemler</h3>
+    <p>Standart matematik önceliği geçerlidir: <code>**</code> (üs) &gt; <code>*</code> <code>/</code> <code>//</code> <code>%</code> &gt; <code>+</code> <code>-</code>. Parantez önceliği değiştirir; boşluklar önemsizdir.</p>
+    <table>
+      <thead><tr><th>İşlem</th><th>Örnek</th><th>Sonuç</th><th>Açıklama</th></tr></thead>
+      <tbody>
+        <tr><td>Toplama <code>+</code></td><td><code data-expr="2 + 3">2 + 3</code></td><td><code>5</code></td><td></td></tr>
+        <tr><td>Çıkarma <code>-</code></td><td><code data-expr="10 - 4">10 - 4</code></td><td><code>6</code></td><td></td></tr>
+        <tr><td>Çarpma <code>*</code></td><td><code data-expr="3 * 4">3 * 4</code></td><td><code>12</code></td><td><code>×</code>, <code>·</code>, <code>⋅</code>, <code>∙</code>, <code>•</code> işaretleri de çalışır: <code data-expr="3×4">3×4</code> → <code>12</code></td></tr>
+        <tr><td>Bölme <code>/</code></td><td><code data-expr="10 / 4">10 / 4</code></td><td><code>2.5</code></td><td><code>÷</code> işareti de çalışır: <code data-expr="10÷4">10÷4</code> → <code>2.5</code></td></tr>
+        <tr><td>Tam bölme <code>//</code></td><td><code data-expr="5.1 // 2.9">5.1 // 2.9</code></td><td><code>1</code></td><td>Bölümün tam kısmı (aşağı yuvarlanır): <code data-expr="-5.1 // 2.9">-5.1 // 2.9</code> → <code>-2</code></td></tr>
+        <tr><td>Mod (kalan) <code>%</code></td><td><code data-expr="10 % 3">10 % 3</code></td><td><code>1</code></td><td>Bölenin işaretini alır: <code data-expr="5 % -3">5 % -3</code> → <code>-1</code></td></tr>
+        <tr><td>Üs <code>**</code> veya <code>^</code></td><td><code data-expr="2 ** 3">2 ** 3</code></td><td><code>8</code></td><td>Sağdan ilişkilidir: <code data-expr="2 ** 3 ** 2">2 ** 3 ** 2</code> → <code>512</code></td></tr>
+        <tr><td>Tekli eksi/plus</td><td><code data-expr="-2 ** 2">-2 ** 2</code></td><td><code>-4</code></td><td>Tekli eksi üsten daha gevşek bağlanır: <code>-(2**2)</code>. Parantezle değiştirin: <code data-expr="(-2) ** 2">(-2) ** 2</code> → <code>4</code></td></tr>
+      </tbody>
+    </table>
+
+    <h4>3.1. Faktöriyel <code>!</code></h4>
+    <p>Sondan gelen <code>!</code> sayının faktöriyelini alır. Yalnızca negatif olmayan tam sayılarda çalışır; en fazla <code>10000!</code> hesaplanabilir.</p>
+    <table>
+      <thead><tr><th>Örnek</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="5!">5!</code></td><td><code>120</code></td></tr>
+        <tr><td><code data-expr="5! - 1">5! - 1</code></td><td><code>119</code></td></tr>
+        <tr><td><code data-expr="(3 + 2)!">(3 + 2)!</code></td><td><code>120</code></td></tr>
+        <tr><td><code data-expr="0!">0!</code></td><td><code>1</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Büyük faktöriyeller BigInt ile hesaplanır ve bilimsel gösterimde anlamlı basamakları korunarak yazılır: <code data-expr="171!">171!</code> → <code>1.241018...e+309</code> (310 basamaklı tam sayıdır).</p>
+
+    <h4>3.2. Karekök: <code>sqrt()</code> ve <code>√</code></h4>
+    <p><code>√</code> işareti <code>sqrt(</code> ile aynıdır ve üs işleminden daha sıkı bağlanır: <code data-expr="√2 ** 3">√2 ** 3</code> → <code>2.828...</code>. Negatif sayının karekökü hata verir.</p>
+    <table>
+      <thead><tr><th>Örnek</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="sqrt(25)">sqrt(25)</code></td><td><code>5</code></td></tr>
+        <tr><td><code data-expr="√81 + √4">√81 + √4</code></td><td><code>11</code></td></tr>
+        <tr><td><code data-expr="√(9 + 7)">√(9 + 7)</code></td><td><code>4</code></td></tr>
+      </tbody>
+    </table>
+
+    <h4>3.3. Yüzde <code>%</code> — iki farklı anlamı vardır</h4>
+    <p>Sağında sayı/operand varsa <code>%</code> <b>mod (kalan)</b>dur; yoksa <b>yüzde</b> (sayı ÷ 100) anlamındadır. <code>+</code> / <code>-</code> sağındaki yüzde, sol sayıyı o yüzde kadar artırır/azaltır.</p>
+    <table>
+      <thead><tr><th>Kullanım</th><th>Örnek</th><th>Sonuç</th><th>Anlamı</th></tr></thead>
+      <tbody>
+        <tr><td>Tek başına</td><td><code data-expr="10%">10%</code></td><td><code>0.1</code></td><td>Sayı ÷ 100</td></tr>
+        <tr><td><code>+</code> sağında</td><td><code data-expr="200 + 10%">200 + 10%</code></td><td><code>220</code></td><td>%10 artır</td></tr>
+        <tr><td><code>-</code> sağında</td><td><code data-expr="200 - 10%">200 - 10%</code></td><td><code>180</code></td><td>%10 azalt</td></tr>
+        <tr><td>Çarpma içinde</td><td><code data-expr="200 * 10%">200 * 10%</code></td><td><code>20</code></td><td><code>200 * 0.1</code></td></tr>
+        <tr><td>Parantezli sağ operand</td><td><code data-expr="200 + (-10%)">200 + (-10%)</code></td><td><code>180</code></td><td>Aynı kural, parantezle de çalışır</td></tr>
+        <tr><td>İki operand arasında</td><td><code data-expr="10 % 3">10 % 3</code></td><td><code>1</code></td><td>Mod (kalan)</td></tr>
+      </tbody>
+    </table>
+    <p class="warn">İpucu: yüzde hesabına <code>+</code>/<code>-</code> ile devam etmek için parantez kullanın: <code data-expr="(200 + 10%) + 5">(200 + 10%) + 5</code> → <code>225</code>. Değişkene atanan değer düz sayıdır: <code data-expr="x = 10%">x = 10%</code> sonrası <code>x</code> → <code>0.1</code>.</p>
+
+    <h4>3.4. Derece işareti <code>°</code></h4>
+    <p>Sayıdan sonra gelen <code>°</code> dereceyi radyana çevirir; RAD modunda bile dereceyle çalışmanızı sağlar.</p>
+    <table>
+      <thead><tr><th>Örnek</th><th>Sonuç</th><th>Açıklama</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="180°">180°</code></td><td><code>3.141592653589793</code></td><td>π'ye eşit</td></tr>
+        <tr><td><code data-expr="90°">90°</code></td><td><code>1.5707963267948966</code></td><td>π/2</td></tr>
+        <tr><td><code data-expr="sin(90°)">sin(90°)</code></td><td><code>1</code></td><td>RAD modunda dereceyle sinüs</td></tr>
+        <tr><td><code data-expr="sin(30°) + cos(60°)">sin(30°) + cos(60°)</code></td><td><code>1</code></td><td></td></tr>
+      </tbody>
+    </table>
+
+    <h4>3.5. Üst simgeler (süperskript)</h4>
+    <table>
+      <thead><tr><th>Yazım</th><th>Anlamı</th><th>Örnek</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code>x²</code></td><td><code>x ** 2</code></td><td><code data-expr="3²">3²</code></td><td><code>9</code></td></tr>
+        <tr><td><code>x³</code></td><td><code>x ** 3</code></td><td><code data-expr="2³">2³</code></td><td><code>8</code></td></tr>
+        <tr><td><code>10⁻²</code></td><td><code>10 ** -2</code></td><td><code data-expr="10⁻²">10⁻²</code></td><td><code>0.01</code></td></tr>
+        <tr><td><code>2³ + 10⁻²</code></td><td>—</td><td><code data-expr="2³ + 10⁻²">2³ + 10⁻²</code></td><td><code>8.01</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Fonksiyon düğmelerindeki <code>x²</code> ifadeye <code>²</code> ekler, <code>xʸ</code> ise <code>**</code> ekler.</p>
+
+    <h4>3.6. Örtük (gizli) çarpma</h4>
+    <p>Çarpma işaretini yazmadan da çarpabilirsiniz:</p>
+    <table>
+      <thead><tr><th>Örnek</th><th>Anlamı</th><th>Sonuç</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="2(3 + 4)">2(3 + 4)</code></td><td><code>2 * (3 + 4)</code></td><td><code>14</code></td></tr>
+        <tr><td><code data-expr="(1 + 2)(3 + 4)">(1 + 2)(3 + 4)</code></td><td><code>(1+2) * (3+4)</code></td><td><code>21</code></td></tr>
+        <tr><td><code data-expr="2pi">2pi</code></td><td><code>2 * pi</code></td><td><code>6.283...</code></td></tr>
+        <tr><td><code data-expr="2sin(pi/2)">2sin(pi/2)</code></td><td><code>2 * sin(pi/2)</code></td><td><code>2</code></td></tr>
+      </tbody>
+    </table>
+    <p class="warn"><b>Dikkat:</b> örtük çarpma <code>*</code> ile aynı önceliğe sahiptir, bu yüzden <code data-expr="1 / 2pi">1 / 2pi</code> → <code>(1 / 2) * pi</code> ≈ <code>1.57</code> olur (beklediğiniz <code>1 / (2*pi)</code> ≈ <code>0.159</code> değil). Doğrusu: <code data-expr="1 / (2pi)">1 / (2pi)</code>.</p>
+    <ul>
+      <li>İki sayı yan yana gelemez: <code data-expr="5 3">5 3</code> hatalıdır (işleç gerekir).</li>
+      <li>Harfler tek isimdir: <code>pie</code> bir isimdir, <code>pi * e</code> değildir. <code>pi e</code> veya <code>pi * e</code> yazın.</li>
+      <li>Bilimsel gösterim önceliklidir: <code data-expr="2e3">2e3</code> → <code>2000</code>, <code data-expr="2e-3">2e-3</code> → <code>0.002</code>. Ama <code data-expr="2e">2e</code> → <code>2 * e</code> ≈ <code>5.436</code>.</li>
+      <li>Tanımlı bir değişken adı önceliklidir: <code data-expr="x2y = 17">x2y = 17</code> tanımladıysanız <code>x2y</code> → <code>17</code> olur (çarpma değil).</li>
+    </ul>
+
+    <h3>4. Sayı Biçimleri</h3>
+    <h4>4.1. Ondalık ve bilimsel gösterim</h4>
+    <table>
+      <thead><tr><th>Biçim</th><th>Örnek</th><th>Değer</th></tr></thead>
+      <tbody>
+        <tr><td>Ondalık nokta</td><td><code data-expr="2.5 + 1">2.5 + 1</code></td><td><code>3.5</code></td></tr>
+        <tr><td>Bilimsel gösterim</td><td><code data-expr="2.5e-3">2.5e-3</code></td><td><code>0.0025</code></td></tr>
+        <tr><td>Bilimsel gösterim</td><td><code data-expr="1e3">1e3</code></td><td><code>1000</code></td></tr>
+        <tr><td>Alt çizgi (okunabilirlik)</td><td><code data-expr="1_000.2_5">1_000.2_5</code></td><td><code>1000.25</code></td></tr>
+        <tr><td>Alt çizgi + üs</td><td><code data-expr="1e1_0">1e1_0</code></td><td><code>10000000000</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Ondalık ayırıcı yalnızca noktadır (<code>.</code>). Virgül fonksiyon argümanlarını ayırır; <code data-expr="1,5">1,5</code> hata verir, <code data-expr="1.5">1.5</code> yazın. Binlik ayırıcı desteklenmez: <code data-expr="1.000">1.000</code> → <code>1</code> sayılır.</p>
+
+    <h4>4.2. Farklı tabanlarda sayılar</h4>
+    <table>
+      <thead><tr><th>Biçim</th><th>Örnek</th><th>Değer</th></tr></thead>
+      <tbody>
+        <tr><td>İkilik <code>0b</code></td><td><code data-expr="0b1_010 &lt;&lt; 2">0b1_010 &lt;&lt; 2</code></td><td><code>40</code></td></tr>
+        <tr><td>Onaltılık <code>0x</code></td><td><code data-expr="0xFF">0xFF</code></td><td><code>255</code></td></tr>
+        <tr><td>Sekizlik <code>0o</code></td><td><code data-expr="0o77">0o77</code></td><td><code>63</code></td></tr>
+        <tr><td>Alt çizgili ikilik</td><td><code data-expr="0b1111_0000">0b1111_0000</code></td><td><code>240</code></td></tr>
+        <tr><td>Alt çizgili onaltılık</td><td><code data-expr="0xFF_FF">0xFF_FF</code></td><td><code>65535</code></td></tr>
+      </tbody>
+    </table>
+
+    <h4>4.3. Unicode rakamlar ve işaretler</h4>
+    <table>
+      <thead><tr><th>Örnek</th><th>Sonuç</th><th>Açıklama</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="١٢ + ３">١٢ + ３</code></td><td><code>15</code></td><td>Arapça-İslam ve tam genişlik rakamlar</td></tr>
+        <tr><td><code data-expr="−6 ÷ 2 + 4 × 2">−6 ÷ 2 + 4 × 2</code></td><td><code>5</code></td><td>Unicode eksi, bölme ve çarpma işaretleri</td></tr>
+        <tr><td><code data-expr="2⋅3 + 4∙5 + 1•6">2⋅3 + 4∙5 + 1•6</code></td><td><code>32</code></td><td>Unicode çarpma noktaları</td></tr>
+      </tbody>
+    </table>
+
+    <h4>4.4. Boyut kısaltmaları ve mühendislik önekleri</h4>
+    <table>
+      <thead><tr><th>Kısaltma</th><th>Değer</th><th>Örnek</th></tr></thead>
+      <tbody>
+        <tr><td><code>KB</code>, <code>MB</code>, <code>GB</code>, <code>TB</code></td><td>2¹⁰, 2²⁰, 2³⁰, 2⁴⁰ (ikili)</td><td><code data-expr="4MB - 32KB">4MB - 32KB</code> → <code>4161536</code></td></tr>
+        <tr><td><code>k</code>, <code>M</code>, <code>G</code></td><td>10³, 10⁶, 10⁹</td><td><code data-expr="2k">2k</code> → <code>2000</code>, <code data-expr="1.5M">1.5M</code> → <code>1500000</code></td></tr>
+        <tr><td><code>m</code>, <code>u</code>/<code>µ</code>/<code>μ</code>, <code>n</code>, <code>p</code></td><td>10⁻³, 10⁻⁶, 10⁻⁹, 10⁻¹²</td><td><code data-expr="3.2n">3.2n</code> → <code>3.2e-09</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Önekler web sürümünde her zaman etkindir. Tanımlı bir değişken adı öneke galip gelir: <code data-expr="k = 5">k = 5</code> tanımladıysanız <code data-expr="2k">2k</code> → <code>10</code> olur. Bölme işleminde önekli sayıyı paranteze alın — <code>1 / 2pi</code> gibi, <code>a / 1MB</code> da <code>(a / 1) * MB</code> olarak yorumlanır. Örnekler: <code data-expr="(34MB - 1024KB) / (1MB)">(34MB - 1024KB) / (1MB)</code> → <code>33</code>; <code data-expr="4G / (3.2n)">4G / (3.2n)</code> → <code>1.25e+18</code>.</p>
+
+    <h3>5. Sabitler</h3>
+    <table>
+      <thead><tr><th>Sabit</th><th>Değer</th><th>Örnek</th></tr></thead>
+      <tbody>
+        <tr><td><code>pi</code></td><td>π ≈ <code>3.141592653589793</code></td><td><code data-expr="sin(pi / 2)">sin(pi / 2)</code> → <code>1</code></td></tr>
+        <tr><td><code>e</code></td><td>e ≈ <code>2.718281828459045</code></td><td><code data-expr="exp(1)">exp(1)</code> → <code>2.718...</code></td></tr>
+        <tr><td><code>tau</code></td><td>τ = 2π ≈ <code>6.283185307179586</code></td><td><code data-expr="tau / 2">tau / 2</code> → <code>3.141...</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Sabitler büyük/küçük harf duyarsızdır (<code>PI</code>, <code>Pi</code>, <code>pi</code> aynıdır). Üzerlerine atama yapılamaz: <code>pi = 3</code> hata verir.</p>
+
+    <h3>6. Fonksiyonlar (tam liste)</h3>
+    <p>Fonksiyonlar parantezle çağrılır: <code data-expr="sqrt(25)">sqrt(25)</code>. Parantezsiz <code>sqrt 25</code> hatalıdır (<code>√25</code> hariç). Argümanlar virgülle (<code>,</code>) veya noktalı virgülle (<code>;</code>) ayrılır. İsimler büyük/küçük harf duyarsızdır.</p>
+
+    <h4>6.1. Trigonometri</h4>
+    <p>Varsayılan açı birimi radyandır; RAD/DEG düğmesiyle değiştirilebilir (bölüm 8). Kesin kökler yakalanır: <code data-expr="sin(pi)">sin(pi)</code> → <code>0</code>, <code data-expr="cos(pi/2)">cos(pi/2)</code> → <code>0</code>; <code data-expr="tan(pi/2)">tan(pi/2)</code> hata verir.</p>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>sin(x)</code></td><td><code data-expr="sin(pi/2)">sin(pi/2)</code></td><td><code>1</code></td><td></td></tr>
+        <tr><td><code>cos(x)</code></td><td><code data-expr="cos(0)">cos(0)</code></td><td><code>1</code></td><td></td></tr>
+        <tr><td><code>tan(x)</code></td><td><code data-expr="tan(0)">tan(0)</code></td><td><code>0</code></td><td><code>tan(pi/2)</code> tanımsız</td></tr>
+        <tr><td><code>asin(x)</code></td><td><code data-expr="asin(1)">asin(1)</code></td><td><code>1.5707...</code> (π/2)</td><td>Girdi <code>[-1, 1]</code> aralığında olmalı</td></tr>
+        <tr><td><code>acos(x)</code></td><td><code data-expr="acos(0)">acos(0)</code></td><td><code>1.5707...</code></td><td>Girdi <code>[-1, 1]</code> aralığında olmalı</td></tr>
+        <tr><td><code>atan(x)</code></td><td><code data-expr="atan(1)">atan(1)</code></td><td><code>0.7853...</code> (π/4)</td><td></td></tr>
+        <tr><td><code>atan2(y, x)</code></td><td><code data-expr="atan2(1, 1)">atan2(1, 1)</code></td><td><code>0.7853...</code></td><td>İki argüman: önce <code>y</code>, sonra <code>x</code></td></tr>
+      </tbody>
+    </table>
+
+    <h4>6.2. Logaritma ve üstel</h4>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>log(x)</code></td><td><code data-expr="log(100)">log(100)</code></td><td><code>2</code></td><td>10 tabanlı</td></tr>
+        <tr><td><code>log(x, taban)</code></td><td><code data-expr="log(8, 2)">log(8, 2)</code></td><td><code>3</code></td><td>İki argümanlı: taban ikinci</td></tr>
+        <tr><td><code>log2(x)</code></td><td><code data-expr="log2(8)">log2(8)</code></td><td><code>3</code></td><td>2 tabanlı</td></tr>
+        <tr><td><code>ln(x)</code></td><td><code data-expr="ln(e)">ln(e)</code></td><td><code>1</code></td><td>Doğal logaritma</td></tr>
+        <tr><td><code>exp(x)</code></td><td><code data-expr="exp(1)">exp(1)</code></td><td><code>2.718...</code></td><td>eˣ</td></tr>
+        <tr><td><code>sqrt(x)</code></td><td><code data-expr="sqrt(25)">sqrt(25)</code></td><td><code>5</code></td><td>Negatifte hata</td></tr>
+        <tr><td><code>cbrt(x)</code></td><td><code data-expr="cbrt(-8)">cbrt(-8)</code></td><td><code>-2</code></td><td>Gerçek küp kök (negatifte de çalışır)</td></tr>
+      </tbody>
+    </table>
+    <p class="muted"><code data-expr="log(0)">log(0)</code>, <code data-expr="log(-5)">log(-5)</code>, <code data-expr="ln(0)">ln(0)</code> hata verir. <code>log</code> tabanı <code>1</code> olamaz: <code data-expr="log(10, 1)">log(10, 1)</code> hata verir.</p>
+
+    <h4>6.3. Yuvarlama ve mutlak değer</h4>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>abs(x)</code></td><td><code data-expr="abs(-7)">abs(-7)</code></td><td><code>7</code></td><td>Mutlak değer</td></tr>
+        <tr><td><code>floor(x)</code></td><td><code data-expr="floor(2.9)">floor(2.9)</code></td><td><code>2</code></td><td>Aşağı yuvarla</td></tr>
+        <tr><td><code>ceil(x)</code></td><td><code data-expr="ceil(2.1)">ceil(2.1)</code></td><td><code>3</code></td><td>Yukarı yuvarla</td></tr>
+        <tr><td><code>round(x)</code></td><td><code data-expr="round(2.5)">round(2.5)</code></td><td><code>2</code></td><td>Çifte yuvarlama (yarıda çift sayıya): <code data-expr="round(3.5)">round(3.5)</code> → <code>4</code></td></tr>
+        <tr><td><code>trunc(x)</code></td><td><code data-expr="trunc(-2.9)">trunc(-2.9)</code></td><td><code>-2</code></td><td>Sıfıra doğru kes</td></tr>
+        <tr><td><code>chop(x)</code></td><td><code data-expr="chop(0.00000000001)">chop(0.00000000001)</code></td><td><code>0</code></td><td>Çok küçük artıkları sıfırla (varsayılan eşik 10⁻¹⁰)</td></tr>
+        <tr><td><code>chop(x, eps)</code></td><td><code data-expr="chop(0.001, 0.01)">chop(0.001, 0.01)</code></td><td><code>0</code></td><td>Eşiği siz belirleyin</td></tr>
+      </tbody>
+    </table>
+
+    <h4>6.4. İstatistik</h4>
+    <p>Hepsi en az 2 argüman alır; <code>stdev</code>/<code>variance</code> örneklem (n−1'e bölünür).</p>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>mean(...)</code></td><td><code data-expr="mean(2, 4, 9)">mean(2, 4, 9)</code></td><td><code>5</code></td><td>Aritmetik ortalama</td></tr>
+        <tr><td><code>median(...)</code></td><td><code data-expr="median(1, 2, 3, 4)">median(1, 2, 3, 4)</code></td><td><code>2.5</code></td><td>Ortanca; çift sayıda ortadaki ikisinin ortalaması</td></tr>
+        <tr><td><code>stdev(...)</code></td><td><code data-expr="stdev(2, 4, 9)">stdev(2, 4, 9)</code></td><td><code>3.6055...</code></td><td>Örneklem standart sapması</td></tr>
+        <tr><td><code>variance(...)</code></td><td><code data-expr="variance(2, 4, 9)">variance(2, 4, 9)</code></td><td><code>13</code></td><td>Örneklem varyansı</td></tr>
+      </tbody>
+    </table>
+
+    <h4>6.5. Kombinatorik</h4>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>ncr(n, r)</code> / <code>choose(n, r)</code></td><td><code data-expr="ncr(5, 2)">ncr(5, 2)</code></td><td><code>10</code></td><td>Kombinasyon</td></tr>
+        <tr><td><code>npr(n, r)</code></td><td><code data-expr="npr(4, 2)">npr(4, 2)</code></td><td><code>12</code></td><td>Permütasyon (sıralı seçim)</td></tr>
+        <tr><td><code>factorial(n)</code></td><td><code data-expr="factorial(5)">factorial(5)</code></td><td><code>120</code></td><td><code>5!</code> ile aynı</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Tam olarak 2 argüman alır; ikisi de negatif olmayan tam sayı olmalı. <code>r &gt; n</code> ise sonuç <code>0</code>'dır: <code data-expr="ncr(3, 5)">ncr(3, 5)</code> → <code>0</code>. <code>n</code> en fazla <code>10000</code> olabilir. Örnek: <code data-expr="ncr(49, 6)">ncr(49, 6)</code> → <code>13983816</code>.</p>
+
+    <h4>6.6. Toplu (çok argümanlı) fonksiyonlar</h4>
+    <table>
+      <thead><tr><th>Fonksiyon</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>min(...)</code></td><td><code data-expr="min(5, 2, -1)">min(5, 2, -1)</code></td><td><code>-1</code></td><td>En az 2 argüman</td></tr>
+        <tr><td><code>max(...)</code></td><td><code data-expr="max(5, 2, -1)">max(5, 2, -1)</code></td><td><code>5</code></td><td>En az 2 argüman</td></tr>
+        <tr><td><code>hypot(...)</code></td><td><code data-expr="hypot(3, 4)">hypot(3, 4)</code></td><td><code>5</code></td><td>Hipotenüs; 2+ argüman</td></tr>
+        <tr><td><code>sum(...)</code></td><td><code data-expr="sum(1, 2, 3)">sum(1, 2, 3)</code></td><td><code>6</code></td><td>1+ argüman</td></tr>
+        <tr><td><code>product(...)</code></td><td><code data-expr="product(2, 3, 4)">product(2, 3, 4)</code></td><td><code>24</code></td><td>1+ argüman</td></tr>
+        <tr><td><code>gcd(...)</code></td><td><code data-expr="gcd(12, 18)">gcd(12, 18)</code></td><td><code>6</code></td><td>En büyük ortak bölen; 2+ tam sayı</td></tr>
+        <tr><td><code>lcm(...)</code></td><td><code data-expr="lcm(4, 6)">lcm(4, 6)</code></td><td><code>12</code></td><td>En küçük ortak kat; 2+ tam sayı</td></tr>
+      </tbody>
+    </table>
+
+    <h4>6.7. Bit işlemleri ve taban dönüşümleri</h4>
+    <p>Bit fonksiyonları <b>tam sayı</b> ister; ondalık verirseniz <code>Tam sayı bekleniyordu</code> hatası alırsınız. Kaydırma miktarı 0–1023 arası olmalıdır.</p>
+    <table>
+      <thead><tr><th>Fonksiyon / İşleç</th><th>Örnek</th><th>Sonuç</th><th>Not</th></tr></thead>
+      <tbody>
+        <tr><td><code>&amp;</code> (ve)</td><td><code data-expr="5 &amp; 3">5 &amp; 3</code></td><td><code>1</code></td><td></td></tr>
+        <tr><td><code>|</code> (veya)</td><td><code data-expr="5 | 3">5 | 3</code></td><td><code>7</code></td><td></td></tr>
+        <tr><td><code>^^</code> veya <code>xor(a, b)</code></td><td><code data-expr="5 ^^ 3">5 ^^ 3</code></td><td><code>6</code></td><td>XOR</td></tr>
+        <tr><td><code>~</code> (değil)</td><td><code data-expr="~5">~5</code></td><td><code>-6</code></td><td>Bitwise NOT</td></tr>
+        <tr><td><code>&lt;&lt;</code> (sola kaydır)</td><td><code data-expr="1 &lt;&lt; 4">1 &lt;&lt; 4</code></td><td><code>16</code></td><td></td></tr>
+        <tr><td><code>&gt;&gt;</code> (sağa kaydır)</td><td><code data-expr="16 &gt;&gt; 2">16 &gt;&gt; 2</code></td><td><code>4</code></td><td></td></tr>
+        <tr><td><code>popcount(x)</code></td><td><code data-expr="popcount(7)">popcount(7)</code></td><td><code>3</code></td><td>1 bitlerinin sayısı</td></tr>
+        <tr><td><code>ctz(x)</code> / <code>trailing_zeros(x)</code></td><td><code data-expr="ctz(12)">ctz(12)</code></td><td><code>2</code></td><td>Sondan gelen 0 bit sayısı</td></tr>
+        <tr><td><code>to_binary(x)</code></td><td><code data-expr="to_binary(5)">to_binary(5)</code></td><td><code>0b101</code></td><td>Metin döner</td></tr>
+        <tr><td><code>to_hex(x)</code></td><td><code data-expr="to_hex(255)">to_hex(255)</code></td><td><code>0xff</code></td><td>Metin döner</td></tr>
+        <tr><td><code>to_octal(x)</code></td><td><code data-expr="to_octal(8)">to_octal(8)</code></td><td><code>0o10</code></td><td>Metin döner</td></tr>
+        <tr><td><code>bin2int(x)</code></td><td><code data-expr="bin2int(101)">bin2int(101)</code></td><td><code>5</code></td><td>Ondalık yazılmış 0/1 basamaklarını ikilik sayı olarak yorumlar</td></tr>
+        <tr><td><code>bytes_to_hex(x)</code></td><td><code data-expr="bytes_to_hex(255)">bytes_to_hex(255)</code></td><td><code>ff</code></td><td>Baytları hex metne çevirir</td></tr>
+        <tr><td><code>to_signed(x, genişlik)</code></td><td><code data-expr="to_signed(128, 8)">to_signed(128, 8)</code></td><td><code>-128</code></td><td>İşaretli sayıya çevirir (genişlik 1–1024)</td></tr>
+        <tr><td><code>twos_complement(x, genişlik)</code></td><td><code data-expr="twos_complement(1, 8)">twos_complement(1, 8)</code></td><td><code>255</code></td><td>Verilen bit genişliğinde iki tümleyen: <code>(-x) &amp; (2^genişlik - 1)</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted"><code>to_binary</code>/<code>to_hex</code>/<code>to_octal</code>/<code>bytes_to_hex</code> <b>metin</b> döndürür; metni doğrudan sayıyla işleme katamazsınız: <code data-expr="to_binary(5) + 1">to_binary(5) + 1</code> hata verir. Sayı olarak kullanmak için ikilik/onaltılık yazımı doğrudan girin: <code data-expr="0b101 + 1">0b101 + 1</code> → <code>6</code>. <code>bin2int</code> ise ondalık yazılmış 0/1 basamaklarını ikilik sayı olarak okur: <code data-expr="bin2int(1010)">bin2int(1010)</code> → <code>10</code>.</p>
+
+    <h4>6.8. Arayüzdeki düğmeler</h4>
+    <p><b>Fonksiyon düğmeleri (sıra):</b> <code>sin(</code>, <code>cos(</code>, <code>tan(</code>, <code>asin(</code>, <code>acos(</code>, <code>atan(</code>, <code>atan2(</code>, <code>√(</code>, <code>sqrt(</code>, <code>x²</code>, <code>xʸ</code>, <code>°</code>, <code>ln(</code>, <code>log(</code>, <code>log2(</code>, <code>eˣ</code> (=<code>exp(</code>), <code>abs(</code>, <code>floor(</code>, <code>ceil(</code>, <code>round(</code>, <code>min(</code>, <code>max(</code>, <code>gcd(</code>, <code>lcm(</code>, <code>mean(</code>, <code>median(</code>, <code>ncr(</code>, <code>npr(</code>, <code>hypot(</code>, <code>sum(</code>, <code>mod</code> (=<code>%</code>).</p>
+    <p><b>Tuş takımı:</b> <code>C</code> (temizle), <code>⌫</code> (sil), <code>(</code>, <code>)</code>, <code>÷</code> (<code>/</code>), <code>7 8 9</code>, <code>%</code>, <code>!</code>, <code>4 5 6</code>, <code>×</code> (<code>*</code>), <code>π</code> (<code>pi</code>), <code>1 2 3</code>, <code>−</code> (<code>-</code>), <code>e</code>, <code>0</code>, <code>.</code>, <code>,</code> (argüman ayırıcı), <code>+</code>, <code>=</code> (hesapla).</p>
+
+    <h3>7. Değişkenler ve Oturum</h3>
+    <h4>7.1. Değişken atama</h4>
+    <table>
+      <thead><tr><th>Yazım</th><th>Sonuç</th><th>Açıklama</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="x = 5">x = 5</code></td><td><code>x = 5</code></td><td><code>x</code> değişkenine 5 atanır</td></tr>
+        <tr><td><code data-expr="r = 7">r = 7</code></td><td><code>r = 7</code></td><td>Sonra <code data-expr="pi*r^2">pi*r^2</code> kullanın</td></tr>
+        <tr><td><code data-expr="rate = 0.2">rate = 0.2</code></td><td><code>rate = 0.2</code></td><td>Sonra <code data-expr="100 * rate">100 * rate</code> → <code>20</code></td></tr>
+        <tr><td><code data-expr="x2y = 17">x2y = 17</code></td><td><code>x2y = 17</code></td><td>Harf + rakam karışık ad serbesttir</td></tr>
+      </tbody>
+    </table>
+    <ul>
+      <li>Ad harfle başlar; sonra harf ve rakam gelebilir (<code>x2y</code> geçerli, <code>2x</code> geçersiz).</li>
+      <li>Büyük/küçük harf duyarsızdır: <code data-expr="X = 5">X = 5</code> sonrası <code data-expr="x">x</code> → <code>5</code>.</li>
+      <li>Ayırılmış adlara atama yapılamaz: <code>pi</code>, <code>e</code>, <code>tau</code>, fonksiyon adları, <code>ans</code>, <code>who</code> → hata verir.</li>
+      <li>Atama başarısız olursa eski değer korunur: <code data-expr="x = 1/0">x = 1/0</code> hatasında <code>x</code> değişmez.</li>
+    </ul>
+
+    <h4>7.2. <code>ans</code>, <code>_</code> ve <code>_n</code> — önceki sonuçlar</h4>
+    <table>
+      <thead><tr><th>Ad</th><th>Anlamı</th><th>Örnek</th></tr></thead>
+      <tbody>
+        <tr><td><code>ans</code></td><td>Bir önceki başarılı sonucun değeri</td><td><code data-expr="ans + 1">ans + 1</code></td></tr>
+        <tr><td><code>_</code></td><td>Son sonucun değeri (<code>ans</code> ile aynı)</td><td><code data-expr="_ + 1">_ + 1</code></td></tr>
+        <tr><td><code>_1</code>, <code>_2</code>, ...</td><td>1., 2., ... sonuçlar</td><td><code data-expr="_1">_1</code> ilk sonuçtur</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Atama da <code>ans</code>'e yazılır: <code data-expr="x = 5">x = 5</code> sonrası <code data-expr="ans">ans</code> → <code>5</code>. Hatalı ifade <code>ans</code>'i değiştirmez.</p>
+
+    <h4>7.3. <code>who</code> ve <code>del</code></h4>
+    <table>
+      <thead><tr><th>Komut</th><th>Ne yapar?</th><th>Örnek</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="who">who</code></td><td>Tanımlı değişkenleri listeler</td><td><code>who</code> → <code>r, x, ans</code></td></tr>
+        <tr><td><code data-expr="del x">del x</code></td><td><code>x</code> değişkenini siler</td><td>Silinen değeri sonuç olarak gösterir</td></tr>
+        <tr><td><code data-expr="del ans">del ans</code></td><td>Yalnızca <code>ans</code>'i temizler</td><td></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Olmayan bir adı silmek hata verir: <code data-expr="del y">del y</code> (y tanımsızsa) → <code>Bilinmeyen fonksiyon veya sabit: 'y'</code>. Değişkenler panelindeki adlara tıklayarak ifadeye ekleyebilirsiniz.</p>
+
+    <h4>7.4. Kalıcılık (localStorage)</h4>
+    <ul>
+      <li>Değişkenler, <code>ans</code>, geçmiş (panelde son 100 kayıt), açı birimi ve taban gösterimi seçimi otomatik saklanır.</li>
+      <li>Sayfayı yenileseniz bile kaldığınız yerden devam edersiniz; tarayıcı verilerini temizlerseniz oturum sıfırlanır.</li>
+      <li>Saklama kotası dolarsa geçmiş budanarak yeniden denenir; değişkenleriniz korunur.</li>
+    </ul>
+
+    <h3>8. Açı Birimi ve Taban Gösterimi</h3>
+    <h4>8.1. RAD / DEG</h4>
+    <table>
+      <thead><tr><th>Mod</th><th>Anlamı</th><th>Örnek</th></tr></thead>
+      <tbody>
+        <tr><td><code>RAD</code> (varsayılan)</td><td>Radyan</td><td><code data-expr="sin(pi/2)">sin(pi/2)</code> → <code>1</code>; <code data-expr="sin(30)">sin(30)</code> → <code>-0.988...</code></td></tr>
+        <tr><td><code>DEG</code></td><td>Derece</td><td><code data-expr="sin(30)">sin(30)</code> → <code>0.5</code>; <code data-expr="asin(1)">asin(1)</code> → <code>90</code></td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Değiştirmek için <code>RAD</code>/<code>DEG</code> düğmesine tıklayın; seçim saklanır. Etkilenen fonksiyonlar: <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>atan2</code>. Mod hatalarını önlemenin en güvenli yolu <code>°</code> işaretini kullanmaktır: RAD modunda <code data-expr="sin(90°)">sin(90°)</code> → <code>1</code>.</p>
+
+    <h4>8.2. 2'lik / 16'lık</h4>
+    <p><code>2'lik / 16'lık</code> düğmesi açıkken tam sayı sonuçlarının altında mavi renkte taban karşılıkları görünür:</p>
+    <table>
+      <thead><tr><th>İfade</th><th>Sonuç</th><th>Taban satırı</th></tr></thead>
+      <tbody>
+        <tr><td><code data-expr="255">255</code></td><td><code>255</code></td><td><code>255 = 0xFF = 0b11111111</code></td></tr>
+        <tr><td><code data-expr="10">10</code></td><td><code>10</code></td><td><code>10 = 0xA = 0b1010</code></td></tr>
+        <tr><td><code data-expr="2.5">2.5</code></td><td><code>2.5</code></td><td>Ondalık olduğu için gösterilmez</td></tr>
+      </tbody>
+    </table>
+
+    <h3>9. Hatalar ve Anlamları</h3>
+    <p>Hatalar kırmızı alanda Türkçe gösterilir. Hatalı ifade geçmişe eklenmez ve <code>ans</code> değişmez.</p>
+    <table>
+      <thead><tr><th>Hata mesajı</th><th>Neden olur?</th><th>Çözüm</th></tr></thead>
+      <tbody>
+        <tr><td><code>Sıfıra bölme veya mod alma tanımsızdır</code></td><td><code data-expr="1/0">1/0</code>, <code data-expr="5 % 0">5 % 0</code></td><td>Böleni sıfır yapmayın</td></tr>
+        <tr><td><code>Karekök negatif sayı için tanımsızdır</code></td><td><code data-expr="sqrt(-4)">sqrt(-4)</code></td><td>Negatif girdiyi düzeltin</td></tr>
+        <tr><td><code>Logaritma sıfır veya negatif için tanımsızdır</code></td><td><code data-expr="log(0)">log(0)</code>, <code data-expr="log(-5)">log(-5)</code></td><td>Pozitif girdi verin</td></tr>
+        <tr><td><code>Tanjant π/2'nin tek katlarında tanımsızdır</code></td><td><code data-expr="tan(pi/2)">tan(pi/2)</code>, <code data-expr="tan(90°)">tan(90°)</code></td><td>Açı tanım kümesinde olmalı</td></tr>
+        <tr><td><code>Fonksiyonun tanım kümesi dışında</code></td><td><code data-expr="asin(2)">asin(2)</code>, <code data-expr="log(10, 1)">log(10, 1)</code></td><td>Argüman aralığını düzeltin</td></tr>
+        <tr><td><code>Tam sayı bekleniyordu</code></td><td><code data-expr="5.5 &amp; 3">5.5 &amp; 3</code>, <code data-expr="to_binary(5) + 1">to_binary(5) + 1</code></td><td>Bit fonksiyonlarına tam sayı verin; metin yerine <code>0b101</code> gibi sayısal yazım kullanın</td></tr>
+        <tr><td><code>Bilinmeyen fonksiyon veya sabit: '...'</code></td><td><code data-expr="foo(2)">foo(2)</code>, <code data-expr="y + 1">y + 1</code> (y tanımsız)</td><td>Adı düzeltin veya önce atama yapın</td></tr>
+        <tr><td><code>Geçersiz karakter: '...'</code></td><td><code data-expr="2 + ?">2 + ?</code></td><td>Geçersiz karakteri kaldırın</td></tr>
+        <tr><td><code>'sin' fonksiyonundan sonra '(' gerekir</code></td><td><code data-expr="sin 30">sin 30</code></td><td><code data-expr="sin(30)">sin(30)</code> yazın</td></tr>
+        <tr><td><code>Eşleşmeyen parantez</code></td><td><code data-expr="(2 + 3">(2 + 3</code></td><td>Parantezleri dengeleyin</td></tr>
+        <tr><td><code>İki operand arasında işleç gerekir</code></td><td><code data-expr="5 3">5 3</code></td><td><code data-expr="5 * 3">5 * 3</code> yazın</td></tr>
+        <tr><td><code>Eksik operand</code></td><td><code data-expr="2 +">2 +</code></td><td>İfadenin tamamını yazın</td></tr>
+        <tr><td><code>Sayı veya sonuç çok büyük (taşma)</code></td><td><code data-expr="1e308 * 10">1e308 * 10</code>, <code data-expr="2**1000!">2**1000!</code></td><td>Daha küçük sayılar deneyin</td></tr>
+        <tr><td><code>Trigonometri girdisi çok büyük; açı duyarlılığı kayboldu</code></td><td><code data-expr="sin(1e20)">sin(1e20)</code></td><td>Daha makul açılar kullanın</td></tr>
+        <tr><td><code>... fonksiyonu ... argüman alır (verilen: ...)</code></td><td><code data-expr="min(5)">min(5)</code></td><td>Argüman sayısını düzeltin (bölüm 6)</td></tr>
+        <tr><td><code>'...' adı ayırtılmış (kullanılamaz)</code></td><td><code data-expr="pi = 3">pi = 3</code></td><td>Başka ad seçin</td></tr>
+      </tbody>
+    </table>
+
+    <h3>10. Sınırlar ve Gizlilik</h3>
+    <ul>
+      <li>İfade en fazla <b>100 000 karakter</b> olabilir; geçmiş en fazla 10 000 sonuç saklar (panelde son 100 görünür).</li>
+      <li><code>factorial</code> en fazla <code>10000!</code> hesaplar; çok büyük üs sonuçları 1 000 000 bit ile sınırlıdır (<code data-expr="2**1000!">2**1000!</code> taşma verir).</li>
+      <li>Çok büyük/küçük sonuçlar taşma/alt taşma hatası verir (örn. <code data-expr="1e308 * 10">1e308 * 10</code>). Çok büyük <b>tam</b> sonuçlar BigInt ile yüksek duyarlılıkta hesaplanır ve bilimsel gösterimde yazılır (örn. <code data-expr="171!">171!</code>).</li>
+      <li>Ondalık ayırıcı yalnızca <code>.</code>'dir; binlik ayırıcı desteklenmez.</li>
+      <li>Karşılaştırmalı olarak Python/CLI sürümünde bulunan karmaşık sayılar, sembolik CAS/denklem çözme, birim dönüşümü, ondalık hassasiyet ayarı (<code>--precision</code>) ve çevrimdışı araçlar web sürümünde yoktur.</li>
+      <li><b>Gizlilik:</b> sunucu yok, ağ isteği yok; ifadeler güvenli bir sözdizimiyle ayrıştırılır (kod çalıştırılmaz). Oturum yalnızca tarayıcınızın <code>localStorage</code> alanındadır; tarayıcı verilerinizi silerek tamamen kaldırabilirsiniz.</li>
+    </ul>
+
+  </div>
+</section>
 
 <footer>
   Hesaplamalar tamamen tarayıcınızda yapılır; veri gönderilmez.

@@ -46,6 +46,10 @@ class FakeElement {
     this.attributes[name] = String(value);
   }
 
+  getAttribute(name) {
+    return name in this.attributes ? this.attributes[name] : null;
+  }
+
   addEventListener(type, handler) {
     (this.listeners[type] ??= []).push(handler);
   }
@@ -231,6 +235,26 @@ test("aynı büyük BigInt değeri saklamada doğru yinelenir", async () => {
   assert.equal(bigEntries[0].v, bigEntries[1].v);
   assert.ok(bigEntries[0].v.startsWith("1241018070217667823424840524103103992616605577501"));
   assert.deepEqual(stored.historyValues.at(-1), { t: "n", v: 4 });
+});
+
+test("kılavuz gizlenebilir/gösterilebilir ve örnek ifadeler eklenebilir", async () => {
+  const dom = await loadApp(new FakeStorage());
+  const guide = dom.byId("guide");
+  const toggle = dom.byId("guideToggle");
+
+  assert.equal(toggle.textContent, "Kılavuzu gizle");
+  toggle.dispatch("click");
+  assert.equal(guide.hidden, true);
+  assert.equal(toggle.textContent, "Kılavuz");
+  toggle.dispatch("click");
+  assert.equal(guide.hidden, false);
+  assert.equal(toggle.textContent, "Kılavuzu gizle");
+
+  const example = new FakeElement("code");
+  example.setAttribute("data-expr", "sqrt(25)");
+  example.closest = (selector) => (selector === "[data-expr]" ? example : null);
+  guide.dispatch("click", { target: example });
+  assert.equal(dom.byId("expr").value, "sqrt(25)");
 });
 
 test("kota aşımında saklama geçmişsiz yedekle yeniden denenir", async () => {

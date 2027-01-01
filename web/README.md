@@ -14,12 +14,40 @@ Canlı sürüm: <https://faridasadov77.github.io/calculator/>
   tokenizer, örtük çarpma, sözdizimi doğrulama, shunting-yard/RPN değerlendirme,
   fonksiyonlar (trigonometri, istatistik, kombinatorik, bit işlemleri) ve oturum
   (atama, `ans`, `_n`, `who`, `del`)
-- `js/app.js` — arayüz mantığı (tuş takımı, geçmiş, değişkenler, localStorage).
+- `js/decimal.js` — keyfi duyarlıklı ondalık aritmetik (`Decimal`, BigInt
+  katsayı + ondalık üs): toplama/çıkarma/çarpma/bölme/üs/karekök, `pi`/`e`
+  sabitleri, `ln`/`log`/`exp`, trigonometri ve ters trigonometri, yuvarlama
+  kipleri. `--precision` kipinin (2–1000 basamak) motorudur.
+- `js/complex.js` — karmaşık sayı modu: `Complex{re,im}` (binary64), dört işlem,
+  üs, `sqrt`/`exp`/`ln`/`sin`/`cos`/`tan`/`asin`/`acos`/`atan`/`abs`; desteklenmeyen
+  işleçlerde `complex_unsupported`.
+- `js/units.js` — birim tanımları ve `convertUnits` (rasyonel ölçek + ofset,
+  sıcaklık mutlak okuma değerleri, varsayılan 50 basamak). Arayüzdeki
+  `1 km to mi` / `1 m → ft` ifadeleri bunu kullanır.
+- `js/cas.js` — sembolik CAS çekirdeği: BigInt rasyonel + çok değişkenli
+  polinom temeli üzerinde `expand`, `factor`, `simplify`, `cancel`, `apart`,
+  `trigsimp`, `diff`, `integrate`, `solve`/`nsolve`, `limit`, `series`, `subs`,
+  `analyze`; Pratt ayrıştırıcı, `f(a,b) := gövde` fonksiyon tanımları,
+  `n = ifade` atamaları, `lhs = rhs` otomatik çözümü ve sondaki `?` raporu.
+  SymPy yoktur; yalnızca yukarıdaki işlemler desteklenir.
+- `js/tools.js` — çevrimdışı araçlar (`calculator-tools` karşılıkları): kredi,
+  bileşik/basit faiz, KDV, indirim, bahşiş, VKİ, kalori, yaş, gün farkı, saat
+  arası süre, tarihe ekleme, daire, üçgen, yakıt, alt ağ (CIDR), parola ve
+  rastgele tam sayı. Her araç `TOOL_SPECS` şemasıyla tanımlanır; arayüz formu
+  bu şemadan üretilir.
+- `js/app.js` — arayüz mantığı (tuş takımı, geçmiş, değişkenler, kip çipleri,
+  hassasiyet kutusu, araç paneli, localStorage).
   Saklanan oturum geri yüklenirken doğrulanır: koleksiyonlar 10 000 öğeyle,
   kayıtlar geçerli ad/değer biçimiyle sınırlanır; tek bozuk kayıt oturumun
   geri kalanını silmez. Saklama sırasında kota aşılırsa geçmiş budanarak
   yeniden denenir.
 - `tests/engine.test.mjs` — motor testleri (Node test koşucusu)
+- `tests/features.test.mjs` — yeni kiplerin testleri: ondalık hassasiyet,
+  karmaşık sayılar, birim dönüşümü, CAS ve çevrimdışı araçlar (Python/CLI ile
+  aynı değer ve hata kodları)
+- `tests/modes.test.mjs` — kip çipleri, hassasiyet kutusu ve araç panelinin
+  arayüz bağlantısı (sahte DOM ile: çip → oturum, form → araç → tablo,
+  kip geçişinde değişkenlerin taşınması, localStorage)
 - `tests/app.test.mjs` — sahte DOM/localStorage ile arayüz testleri
   (hesaplama zinciri, `del` sonrası panel/canlı sonuç, bozuk kayıt geri
   yükleme, geçmiş sınırı, kota yedeği)
@@ -42,6 +70,32 @@ python3 -m http.server --directory web 8000
 ```
 
 Sonra tarayıcıda <http://localhost:8000> adresini açın.
+
+## Kipler ve yeni özellikler
+
+Arayüzdeki üç kip çipi **birbirini dışlar** (Python CLI'daki
+`--complex` / `--precision` / `--cas` kurallarıyla aynı); birini açmak
+diğerlerini kapatır, aynı çipe tekrar tıklamak standart kipe döner.
+
+| Kip | Ne yapar | Örnek |
+| --- | --- | --- |
+| **Karmaşık** | `i` birimi, karmaşık aritmetik ve fonksiyonlar (yalnız radyan) | `(1+2i)^2` → `-3+4i`, `sqrt(-4)` → `0+2i` |
+| **Ondalık** | İfadeler 2–1000 basamaklı ondalık aritmetikle hesaplanır (varsayılan 50) | `1/3` → `0.333…` (50 basamak), `0.1+0.2` → `0.3` |
+| **CAS** | Semboller, denklemler, türev/integral/limit/seri, `f(a,b) := …`, `?` raporu | `x^2-5*x+6 = 0` → `[2, 3]`, `diff(sin(x)*x, x)` |
+
+Birim dönüşümü her kipte çalışır: `değer birim to birim` (`to`, `→`, `->`):
+`1 km to mi`, `32 F to C`, `1 kWh to J`, `2+3 km to m`.
+
+Kip değişimi hesap geçmişini silmez: değişkenler, `ans` ve geçmiş, hedef
+kipin temsil edebildiği ölçüde taşınır (sayılar CAS'ta sembolik metne,
+CAS'taki sayısal metinler ondalık kipte `Decimal`'e çevrilir; `x + 1` gibi
+sembolik metinler sayısal kiplerde düşer). `del` ile silinen adlar bir daha
+geri gelmez.
+
+**Çevrimdışı araçlar** paneli (sayfanın altında) Python `calculator-tools`
+komutlarının tarayıcıdaki karşılıklarıdır; ağ isteği yapmaz. Sonuçlar kuruşa
+yuvarlanmış para birimi dahil 50 basamaklı ondalık aritmetikle üretilir,
+parola/rastgele sayılar `crypto.getRandomValues` ile gelir.
 
 ## Testler
 
@@ -134,6 +188,54 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
 - **Virgül:** Fonksiyon çağrısı dışında `1,5` biçimi hata verir (Python AUTO
   biçimiyle aynı yönde); ondalık ayırıcı olarak `.` kullanın. Fonksiyon
   argümanları hem `,` hem `;` ile ayrılabilir.
-- **Hassasiyet ayarı:** Python'daki `precision` (2–1000 Decimal basamak)
-  seçeneği web sürümünde yoktur.
-- CAS/sembolik modüller (`cas.py`, denklem çözümü) web sürümüne dahil değildir.
+- **Ondalık hassasiyet (`Ondalık` + basamak kutusu):** Python'daki
+  `precision` (2–1000 basamak) artık web sürümünde de var ve BigInt tabanlı
+  `decimal.js` ile hesaplanır. Çıktı biçimi Python'un `_format_decimal`
+  çıktısından farklıdır: sondaki sıfırlar kırpılır ve bilimsel gösterim kısa
+  yazılır (`sin(pi/6)` 30 basamakta JS `0.5`, Python
+  `0.500000000000000000000000000000`; `sqrt(2)^2` JS `2`, Python
+  `2.0000000000000000000`). Bu nedenle ondalık kip Python ile *parite
+  külliyatında* karşılaştırılmaz; değerler `tests/features.test.mjs` içinde
+  Python'dan alınmış örneklerle sabitlenmiştir. Ayrıca ondalık kipte derece
+  modu açıktır (Python CLI `--precision` ile dereceyi birlikte reddeder).
+- **Karmaşık sayılar (`Karmaşık`):** Python `complex` ile aynı değerler
+  (binary64) üretilir ve `{re}{+/-}{im}i` biçiminde yazılır (`0+1i`,
+  `-3+4i`). Yalnızca radyan; `log(8, 2)` gibi tabanlı logaritma ve derece
+  modu desteklenmez (`complex_unsupported`).
+- **Sembolik CAS (`CAS`):** `cas.py` (SymPy) yerine kendi yazdığımız
+  sembolik çekirdek kullanılır. Desteklenenler: rasyonel polinomlarda
+  açma/çarpanlara ayırma/sadeleştirme/kısmi kesirler, karesal-kübik
+  rasyonel kökler, temel trigonometrik özdeşlikler (`sin^2+cos^2 → 1`),
+  polinom ve temel aşkın türevler, polinom + `1/(ax+b)`, `1/(x^2+a^2)`,
+  `c/(ax+b)^m`, kısmi kesirli rasyonel integraller, `a^(bx+c) = d` üstel
+  denklemleri, sonlu/sonsuz limitler (rasyonel Laurent baş terimi ve
+  pay/payda Taylor serisiyle), Taylor serileri ve `?` analiz raporu.
+  Desteklenmeyenler: genel sembolik integrasyon (ör. `x*exp(x)`), çok
+  değişkenli denklem sistemleri, `tan(pi/2)` gibi kutup limitleri
+  (`cas_operation_error`/`division_zero`), özel fonksiyonlar ve matrisler.
+  Tek bağımsız değişkenli `diff(expr)` / `integrate(expr)` / `apart(expr)`
+  değişkeni kendisi çıkarır (Python'da `diff(expr)` hata verir).
+- **Birim dönüşümü:** sonuç 50 basamaklı bir `Decimal`'dir ve `x = 5 km to mi`
+  gibi atamalarda saklanır. Standart kipte böyle bir değişken sonraki bir
+  ifadede binary64'e indirgenir (`x * 2` → `6.2137119223733395`); ondalık
+  kipte tam basamaklar korunur (`6.2137119223733396962`). `convertUnits` Python `units.py` ile aynı rasyonel
+  ölçek/ofset tanımlarını kullanır ve varsayılan 50 basamaklı sonuç
+  Python'un `_format_decimal` çıktısıyla bire bir aynıdır (sıcaklık
+  mutlak okuma değerleridir). Arayüzde `1 km to mi` biçimi desteklenir;
+  Python'da bu yalnızca `--convert` bayrağıyla mümkündür.
+- **Çevrimdışı araçlar:** `tools_cli.py` alt komutlarının karşılıkları
+  `tools.js` içindedir; sayısal sonuçlar (kuruş/0.001/0.0001
+  yuvarlamaları dahil) Python ile aynıdır. Farklar: çıktı etiketleri
+  Türkçedir, `str(Decimal)` yerine sondaki sıfırlar kırpılmış düz gösterim
+  kullanılır (`circle` alanı Python `…4380`, JS `…438`), tarih girdileri
+  `YYYY-MM-DD`, `GG.AA.YYYY`, `GG/AA/YYYY` ve `17 Mayıs 2024` biçimleriyle
+  sınırlıdır (Python'un doğal dil tarih ayrıştırıcısı yoktur) ve araç
+  hataları `calculator_input` koduyla `{parameter, expected}` ayrıntısı
+  taşır. Parola ve rastgele sayı üretimi tarayıcının `crypto` API'sini
+  kullanır; Python'daki `secrets` ile aynı dağılım özelliklerine sahiptir
+  ancak değerler doğal olarak farklıdır.
+- **Parite kapsamı:** `tests/parity-corpus.json` varsayılan (standart) kipte
+  çalışır; yeni kipler (ondalık, karmaşık, CAS, birim, araçlar) bu
+  külliyatta yoktur, çünkü Python tarafındaki karşılıkları ya farklı bir
+  API'dir ya da SymPy gerektirir. Bu kiplerin Python karşılığı değerleri
+  `tests/features.test.mjs` içinde sabitlenmiştir.

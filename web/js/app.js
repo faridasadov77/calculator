@@ -4,7 +4,10 @@
  */
 import {
   Session, formatResult, formatIntegerBases, FUNCTIONS, CONSTANTS, CalcError,
+  validatePrecisionOption,
 } from "./engine.js";
+import { TOOL_SPECS, runTool } from "./tools.js";
+import { Decimal } from "./decimal.js";
 
 const STORAGE_KEY = "faridasadov-calculator-web-v1";
 
@@ -20,6 +23,15 @@ const angleToggle = $("angleToggle");
 const basesToggle = $("basesToggle");
 const guideEl = $("guide");
 const guideToggle = $("guideToggle");
+const complexToggle = $("complexToggle");
+const decimalToggle = $("decimalToggle");
+const casToggle = $("casToggle");
+const precisionField = $("precisionField");
+const precisionInput = $("precisionInput");
+const toolChips = $("toolChips");
+const toolForm = $("toolForm");
+const toolResult = $("toolResult");
+const toolHint = $("toolHint");
 
 // ---------------------------------------------------------------------------
 // Oturum ve kalıcılık
@@ -133,6 +145,15 @@ let lastResultText = "";
 // Son sayısal sonuç; taban anahtarı çevrildiğinde gösterim yeniden
 // hesaplama yapılmadan bu değerden üretilir.
 let lastValue = null;
+// Kip: "standard" | "complex" | "decimal" | "cas" — üçü birbirini dışlar
+// (Python CLI'daki --complex / --precision / --cas kurallarıyla aynı).
+let mode = "standard";
+let precision = 50;
+let activeToolId = TOOL_SPECS[0].id;
+// Kip değişimlerinde kaybolmaması için değişkenlerin taşınabilir kopyası:
+// bir kip uyumsuz bir değeri (ör. CAS'taki sembolik metni ondalık kipte)
+// düşürse bile sonraki kip geçişinde yeniden kullanılabilir.
+const variableArchive = new Map();
 
 function persist() {
   let variables = [];
@@ -179,6 +200,8 @@ function persist() {
     }
     const data = {
       angleUnit: session.angleUnit,
+      mode,
+      precision,
       variables,
       ans,
       historyValues: reversedHistory.reverse(),
@@ -220,8 +243,15 @@ function restore() {
     if (typeof raw !== "string" || raw.length > MAX_STORED_RAW_CHARS) return;
     const data = JSON.parse(raw);
     if (!data || typeof data !== "object" || Array.isArray(data)) return;
+    mode = ["complex", "decimal", "cas"].includes(data.mode) ? data.mode : "standard";
+    precision = Number.isInteger(data.precision) && data.precision >= 2 && data.precision <= 1000
+      ? data.precision
+      : 50;
     const restored = new Session({
       angleUnit: data.angleUnit === "degrees" ? "degrees" : "radians",
+      precision: mode === "decimal" ? precision : null,
+      complex: mode === "complex",
+      cas: mode === "cas",
     });
     if (Array.isArray(data.variables)) {
       for (const entry of data.variables.slice(0, MAX_STORED_ITEMS)) {
@@ -260,10 +290,119 @@ function restore() {
     }
     showBases = data.showBases === true;
   } catch {
+    mode = "standard";
+    precision = 50;
     session = new Session();
     historyItems = [];
     showBases = false;
   }
+}
+
+/**
+ * Bir değeri hedef kipe taşınabilir biçime çevirir; taşınamıyorsa `null`
+ * döner (çağıran kaydı atlar). Kip değişimi kullanıcının açık eylemidir:
+ * uyumlu değerler korunur, uyumsuz olanlar (ör. CAS'taki sembolik metinler
+ * ondalık kipte) sessizce düşer.
+ */
+function convertForMode(value, targetMode) {
+  if (value === null || value === undefined) return null;
+  if (targetMode === "decimal") {
+    if (typeof value === "bigint") return Decimal.fromBigInt(value);
+    if (typeof value === "number") return Number.isFinite(value) ? Decimal.fromNumber(value) : null;
+    if (typeof value === "object" && value.kind === "decimal") return value;
+    if (typeof value === "string") {
+      // CAS kipinden gelen sayısal metinler ("7", "2.5") geri çözülür;
+      // sembolik metinler ("x + 1") çözülemez ve düşer.
+      try {
+        return Decimal.fromString(value);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (targetMode === "complex") {
+    if (typeof value === "number") return Number.isFinite(value) ? value : null;
+    if (typeof value === "bigint") {
+      const numeric = Number(value);
+      return Number.isFinite(numeric) ? numeric : null;
+    }
+    if (typeof value === "object" && typeof value.re === "number") return value;
+    if (typeof value === "string" && value.trim()) {
+      const numeric = Number(value);
+      return Number.isFinite(numeric) ? numeric : null;
+    }
+    return null;
+  }
+  if (targetMode === "cas") {
+    // CAS oturumu değerleri sembolik metin olarak saklar: sayılar en kısa
+    // yazımlarıyla metne çevrilir (7 → "7", 2.5 → "2.5").
+    if (typeof value === "string") return value;
+    if (typeof value === "number") return Number.isFinite(value) ? String(value) : null;
+    if (typeof value === "bigint") return value.toString();
+    if (typeof value === "object" && value.kind === "decimal") return value.toCalcText();
+    return null;
+  }
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint" || typeof value === "string") return value;
+  return null;
+}
+
+/**
+ * Etkin kipe göre yeni bir motor oturumu kurar; kiple uyumlu değişkenler,
+ * `ans` ve geçmiş korunur (kip değişimi uyumlu hesap geçmişini silmez).
+ */
+function isPortableValue(value) {
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "bigint" || typeof value === "string") return true;
+  if (value && typeof value === "object") {
+    return value.kind === "decimal" || typeof value.re === "number";
+  }
+  return false;
+}
+
+/** Oturum değişkenlerini arşive tazeler; `del` ile silinen adlar düşer. */
+function archiveVariables(beforeNames) {
+  for (const [name, value] of session.variables) {
+    if (isPortableValue(value)) variableArchive.set(name, value);
+  }
+  for (const name of [...variableArchive.keys()]) {
+    if (!session.variables.has(name) && beforeNames.has(name)) variableArchive.delete(name);
+  }
+}
+
+function rebuildSession() {
+  const previous = session;
+  const next = new Session({
+    angleUnit: previous.angleUnit,
+    precision: mode === "decimal" ? precision : null,
+    complex: mode === "complex",
+    cas: mode === "cas",
+  });
+  const source = variableArchive.size ? variableArchive : previous.variables;
+  for (const [name, value] of source) {
+    const converted = convertForMode(value, mode);
+    if (converted !== null) next.variables.set(name, converted);
+  }
+  const answer = convertForMode(previous.ans, mode);
+  next.ans = answer === null ? null : answer;
+  next.history = previous.history
+    .map((value) => convertForMode(value, mode))
+    .filter((value) => value !== null);
+  next.casFunctions = mode === "cas" ? (previous.casFunctions ?? new Map()) : new Map();
+  next.lastAssignment = previous.lastAssignment;
+  next.lastInfo = false;
+  session = next;
+}
+
+/** Kip çipi: aynı kipe tekrar tıklamak standart kipe döner. */
+function setMode(next) {
+  mode = mode === next ? "standard" : next;
+  rebuildSession();
+  persist();
+  renderModes();
+  clearResultState();
+  exprInput.focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -325,9 +464,20 @@ function renderVars() {
   }
 }
 
+function renderModes() {
+  const chips = { complex: complexToggle, decimal: decimalToggle, cas: casToggle };
+  for (const [key, button] of Object.entries(chips)) {
+    button.setAttribute("aria-pressed", String(mode === key));
+  }
+  precisionField.hidden = mode !== "decimal";
+  const text = String(precision);
+  if (precisionInput.value !== text) precisionInput.value = text;
+}
+
 function renderAll() {
   renderAngleToggle();
   renderBasesToggle();
+  renderModes();
   renderHistory();
   renderVars();
 }
@@ -388,6 +538,7 @@ function clearState() {
 
 function calculate() {
   const expr = exprInput.value;
+  const namesBefore = new Set(session.variables.keys());
   errorEl.textContent = "";
   basesEl.textContent = "";
   if (!expr.trim()) {
@@ -434,6 +585,7 @@ function calculate() {
   lastResultText = text;
   lastValue = value;
   basesEl.textContent = showBasesFor(value);
+  archiveVariables(namesBefore);
   historyItems.push({ expr: expr.trim(), result: shown });
   if (historyItems.length > 100) historyItems = historyItems.slice(-100);
   persist();
@@ -554,6 +706,151 @@ function buildExamples() {
 }
 
 // ---------------------------------------------------------------------------
+// Çevrimdışı araçlar
+// ---------------------------------------------------------------------------
+
+function buildToolChips() {
+  toolChips.replaceChildren();
+  for (const spec of TOOL_SPECS) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = spec.label;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(spec.id === activeToolId));
+    button.addEventListener("click", () => {
+      activeToolId = spec.id;
+      for (const child of toolChips.children) child.setAttribute("aria-selected", "false");
+      button.setAttribute("aria-selected", "true");
+      toolHint.textContent = spec.hint;
+      renderToolForm();
+      toolResult.replaceChildren();
+    });
+    toolChips.append(button);
+  }
+  const active = TOOL_SPECS.find((spec) => spec.id === activeToolId) ?? TOOL_SPECS[0];
+  toolHint.textContent = active.hint;
+}
+
+// Aktif aracın alan girdileri: form yeniden kurulduğunda sıfırlanır.
+const toolInputs = new Map();
+
+function renderToolForm() {
+  const spec = TOOL_SPECS.find((item) => item.id === activeToolId) ?? TOOL_SPECS[0];
+  toolForm.replaceChildren();
+  toolInputs.clear();
+  for (const field of spec.fields) {
+    const label = document.createElement("label");
+    const id = `tool-${spec.id}-${field.key}`;
+    if (field.type === "checkbox") {
+      label.className = "check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.id = id;
+      input.checked = Boolean(field.default);
+      toolInputs.set(field.key, input);
+      const caption = document.createElement("span");
+      caption.textContent = field.label;
+      label.append(input, caption);
+      toolForm.append(label);
+      continue;
+    }
+    const caption = document.createElement("span");
+    caption.textContent = field.label;
+    label.append(caption);
+    if (field.type === "select") {
+      const select = document.createElement("select");
+      select.id = id;
+      toolInputs.set(field.key, select);
+      for (const [value, text] of field.options) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        option.selected = value === field.default;
+        select.append(option);
+      }
+      label.append(select);
+    } else {
+      const input = document.createElement("input");
+      input.id = id;
+      input.type = field.type === "int" || field.type === "number" ? "number" : field.type;
+      input.value = String(field.default ?? "");
+      input.step = field.type === "int" ? "1" : "any";
+      toolInputs.set(field.key, input);
+      label.append(input);
+    }
+    toolForm.append(label);
+  }
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.textContent = "Hesapla";
+  toolForm.append(submit);
+}
+
+function collectToolValues(spec) {
+  const values = {};
+  for (const field of spec.fields) {
+    const element = toolInputs.get(field.key) ?? $(`tool-${spec.id}-${field.key}`);
+    if (!element) continue;
+    values[field.key] = field.type === "checkbox" ? Boolean(element.checked) : element.value;
+  }
+  return values;
+}
+
+function runActiveTool(event) {
+  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  const spec = TOOL_SPECS.find((item) => item.id === activeToolId) ?? TOOL_SPECS[0];
+  toolResult.replaceChildren();
+  let result;
+  try {
+    result = runTool(spec.id, collectToolValues(spec));
+  } catch (err) {
+    const note = document.createElement("p");
+    note.className = "tool-error";
+    note.textContent = err instanceof CalcError ? err.message : "Hesap yapılamadı";
+    toolResult.append(note);
+    return;
+  }
+  const list = document.createElement("dl");
+  list.className = "rows";
+  for (const [label, value] of result.rows) {
+    const wrapper = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const detail = document.createElement("dd");
+    detail.textContent = value;
+    wrapper.append(term, detail);
+    list.append(wrapper);
+  }
+  toolResult.append(list);
+  if (!result.table) return;
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap";
+  const table = document.createElement("table");
+  const head = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const column of result.table.columns) {
+    const cell = document.createElement("th");
+    cell.textContent = column;
+    headRow.append(cell);
+  }
+  head.append(headRow);
+  table.append(head);
+  const body = document.createElement("tbody");
+  for (const row of result.table.rows) {
+    const tableRow = document.createElement("tr");
+    for (const value of row) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      tableRow.append(cell);
+    }
+    body.append(tableRow);
+  }
+  table.append(body);
+  wrap.append(table);
+  toolResult.append(wrap);
+}
+
+// ---------------------------------------------------------------------------
 // Olaylar ve başlatma
 // ---------------------------------------------------------------------------
 
@@ -572,6 +869,25 @@ angleToggle.addEventListener("click", () => {
   persist();
   renderAngleToggle();
 });
+
+complexToggle.addEventListener("click", () => setMode("complex"));
+decimalToggle.addEventListener("click", () => setMode("decimal"));
+casToggle.addEventListener("click", () => setMode("cas"));
+
+precisionInput.addEventListener("change", () => {
+  try {
+    precision = validatePrecisionOption(Number(precisionInput.value));
+    precisionInput.value = String(precision);
+    errorEl.textContent = "";
+    if (mode === "decimal") rebuildSession();
+    persist();
+  } catch (err) {
+    precisionInput.value = String(precision);
+    errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz basamak sayısı";
+  }
+});
+
+toolForm.addEventListener("submit", runActiveTool);
 
 basesToggle.addEventListener("click", () => {
   showBases = !showBases;
@@ -626,5 +942,7 @@ setGuideOpen(true);
 restore();
 buildButtons();
 buildExamples();
+buildToolChips();
+renderToolForm();
 renderAll();
 exprInput.focus();

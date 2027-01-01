@@ -40,10 +40,20 @@ test("HTML ve modül başvuruları ayrıştırılır", () => {
 });
 
 test("yayın ağacındaki tüm yerel varlıklar bulunur", () => {
-  assert.deepEqual(jsModules("web"), ["js/app.js", "js/engine.js"]);
+  // Yeni kipler (karmaşık, ondalık, CAS, birim, araçlar) ayrı modüllerdir;
+  // hepsi index.html'den göreli import zinciriyle erişilebilir olmalı.
+  assert.deepEqual(jsModules("web"), [
+    "js/app.js",
+    "js/cas.js",
+    "js/complex.js",
+    "js/decimal.js",
+    "js/engine.js",
+    "js/tools.js",
+    "js/units.js",
+  ]);
   const { missing, checked } = checkSiteAssets("web");
   assert.deepEqual(missing, []);
-  assert.ok(checked >= 3, "index.html ve iki modül denetlenir");
+  assert.ok(checked >= 8, "index.html ve yedi modül denetlenir");
 });
 
 test("eksik modül veya varlık eksik olarak bildirilir", () => {

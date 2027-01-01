@@ -110,6 +110,31 @@ def test_numeric_del_and_who() -> None:
     assert session.evaluate("who") == ""
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        1,
+        1.5,
+        Decimal("1.5"),
+        [1],
+        {"a": 1},
+        {1},
+        object(),
+        1 + 2j,
+        float("inf"),
+        float("nan"),
+    ],
+)
+def test_session_evaluate_rejects_non_string_input(invalid: object) -> None:
+    """Non-string input fails with TypeError, not a raw AttributeError."""
+    with pytest.raises(TypeError, match="expression must be a string"):
+        CalculatorSession().evaluate(invalid)  # type: ignore[call-overload]
+    with pytest.raises(CalculatorError) as error:
+        SymbolicSession().evaluate(invalid)  # type: ignore[arg-type]
+    assert error.value.code == "cas_backend_error"
+
+
 def test_cas_history_references() -> None:
     session = SymbolicSession()
     session.evaluate("x^2")
@@ -714,6 +739,18 @@ def test_describe_number_variants(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "factorint" not in describe_number(12.0)
 
 
+def test_describe_number_large_int_does_not_overflow_float() -> None:
+    """Integral values beyond binary64 range are described exactly."""
+    value = 10**400
+    report = describe_number(value)
+    assert report["is_integer"] is True
+    assert report["is_finite"] is True
+    assert report["sign"] == 1
+    assert report["bit_length"] == value.bit_length()
+    assert report["hex"] == format(value, "x")
+    assert "factorint" not in report
+
+
 def test_format_integer_bases_variants() -> None:
     from decimal import Decimal as _Decimal
 
@@ -793,8 +830,10 @@ def test_datetime_parser_edge_cases() -> None:
     assert parse_datetime_text("bir ay", now=now) == datetime(2026, 2, 15)
     assert parse_datetime_text("gelecek ay", now=now) == datetime(2026, 2, 15)
     assert parse_datetime_text("geçen ay", now=now) == datetime(2025, 12, 15)
-    # "a" as a unit amount, forward and backward.
+    # "a"/"an"/"bir" as a unit amount always means one day, not one hour.
     assert parse_datetime_text("in a", now=now) == datetime(2026, 1, 16)
+    assert parse_datetime_text("in an", now=now) == datetime(2026, 1, 16)
+    assert parse_datetime_text("in bir", now=now) == datetime(2026, 1, 16)
     assert parse_datetime_text("a ago", now=now) == datetime(2026, 1, 14)
     # Weekday arithmetic, including the same-weekday +7/-7 edges.
     assert parse_datetime_text("next friday", now=now) == datetime(2026, 1, 16)

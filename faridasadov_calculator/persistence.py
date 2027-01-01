@@ -16,6 +16,7 @@ import math
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -25,6 +26,7 @@ from typing import Any, Mapping
 from .errors import CalculatorError
 from .functions import DISPLAY_FUNCTIONS, MAX_PERMUTATION_DEGREE, AngleUnit
 from .number import NumberStyle, coerce_style, validate_precision
+from .tokenizer import _is_valid_variable_name
 
 SESSION_FORMAT = 1
 MAX_SESSION_FILE_SIZE = 5 * 1024 * 1024
@@ -968,11 +970,21 @@ def _validated_session_settings(
     return settings
 
 
-def _validated_mapping(data: Any, *, expected: str) -> dict[str, Any]:
+def _is_valid_assumption_name(name: Any) -> bool:
+    """Assumption keys may use CAS symbol names (including underscores)."""
+    return isinstance(name, str) and _SESSION_NAME_RE.fullmatch(name) is not None
+
+
+def _validated_mapping(
+    data: Any,
+    *,
+    expected: str,
+    name_validator: Callable[[Any], bool] = _is_valid_variable_name,
+) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise _invalid_session(expected)
-    if any(not isinstance(name, str) or not name for name in data):
-        raise _invalid_session("non-empty string variable names")
+    if any(not name_validator(name) for name in data):
+        raise _invalid_session("valid non-reserved variable names")
     return data
 
 
@@ -1043,17 +1055,15 @@ def load_session_data(
         raw_history = _validated_history(data.get("history", []))
         if symbolic:
             raw_assumptions = _validated_mapping(
-                data.get("assumptions", {}), expected="an assumptions object"
+                data.get("assumptions", {}),
+                expected="an assumptions object",
+                name_validator=_is_valid_assumption_name,
             )
             assumptions: dict[str, dict[str, bool]] = {}
             for name, values in raw_assumptions.items():
-                if (
-                    _SESSION_NAME_RE.fullmatch(name) is None
-                    or not isinstance(values, dict)
-                    or any(
-                        key not in _SYMBOLIC_ASSUMPTIONS or type(flag) is not bool
-                        for key, flag in values.items()
-                    )
+                if not isinstance(values, dict) or any(
+                    key not in _SYMBOLIC_ASSUMPTIONS or type(flag) is not bool
+                    for key, flag in values.items()
                 ):
                     raise _invalid_session("valid boolean symbol assumptions")
                 assumptions[name] = dict(values)

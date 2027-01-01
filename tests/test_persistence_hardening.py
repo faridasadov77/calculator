@@ -321,6 +321,32 @@ def test_session_settings_shapes_and_symbol_assumptions_are_validated(
         _validated_mapping([], expected="a mapping")
     with pytest.raises(CalculatorError):
         _validated_mapping({"": 1}, expected="a mapping")
+    # Crafted session files cannot inject reserved or ungrammatical names.
+    for bad_name in ("ans", "_", "_1", "pi", "sin", "x_y", "1x", "x y"):
+        with pytest.raises(CalculatorError):
+            _validated_mapping({bad_name: 1}, expected="a variables object")
+        malformed_variables = dict(numeric_data)
+        malformed_variables["variables"] = {bad_name: {"float_num": "3.0"}}
+        with pytest.raises(CalculatorError):
+            persistence.load_session_data(CalculatorSession(), malformed_variables)
+    # Ordinary identifiers such as x2y remain loadable; only invalid or
+    # reserved keys are rejected, and ans is never overwritten by a variable.
+    valid_variables = dict(numeric_data)
+    valid_variables["variables"] = {"x2y": {"float_num": "3.0"}}
+    restored = CalculatorSession()
+    persistence.load_session_data(restored, valid_variables)
+    assert restored.variables == {"x2y": 3.0}
+    assert restored.ans == 7.0
+    assert restored.evaluate("x2y") == 3.0
+    crafted = dict(numeric_data)
+    crafted["variables"] = {
+        "ans": {"float_num": "1.5"},
+        "_": {"float_num": "9.0"},
+        "x2y": {"float_num": "3.0"},
+        "pi": {"float_num": "99.0"},
+    }
+    with pytest.raises(CalculatorError):
+        persistence.load_session_data(CalculatorSession(), crafted)
     with pytest.raises(CalculatorError):
         _validated_history({})
     with pytest.raises(CalculatorError):

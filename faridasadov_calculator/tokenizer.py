@@ -4,7 +4,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
-from typing import Mapping
+from typing import Any, Mapping
 
 from .errors import AmbiguousNumberError, CalculatorError
 from .functions import CONSTANTS, FUNCTIONS
@@ -166,6 +166,23 @@ def _normalize_word(raw: str) -> str:
         .replace("i\u0307", "i")
         .casefold()
     )
+
+
+# Every constant, function, and session built-in name that an assignment must
+# not shadow. Shared by the evaluator's assignment rule and the session-file
+# loader so crafted files cannot introduce names the grammar rejects.
+_RESERVED_VARIABLE_NAMES = (
+    frozenset(CONSTANTS) | frozenset(FUNCTIONS) | frozenset({"ans", "who", "who_ls"})
+)
+
+
+def _is_valid_variable_name(name: Any) -> bool:
+    """Whether ``name`` is a legal, non-reserved session variable identifier."""
+    if not isinstance(name, str) or not name or not name[0].isalpha():
+        return False
+    if _identifier_end(name, 1) != len(name):
+        return False
+    return _normalize_word(name) not in _RESERVED_VARIABLE_NAMES
 
 
 def _relocate(

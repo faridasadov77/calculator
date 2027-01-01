@@ -1956,3 +1956,63 @@ def test_json_mode_encodes_backend_failures(arguments: list[str], code: str) -> 
     assert record["ok"] is False
     assert record["error"]["code"] == code
     assert "Traceback" not in stderr.getvalue()
+
+
+def test_equation_placeholders_avoid_user_names_and_source_text() -> None:
+    """Solver ``=`` placeholders must not shadow names in scope or in source."""
+    for expression in (
+        "solve(x - 1 = 0) + caseq_1",
+        "caseq_1 + solve(x - 1 = 0)",
+        "solve(x - 1 = 0, y - 2 = 0) + caseq_3",
+        "solve(caseq_1 - 1 = 0)",
+    ):
+        replacements, rewritten = cas_module._equation_call_arguments(
+            expression,
+            NumberStyle.DECIMAL_POINT,
+            names=None,
+            parse_cell=lambda text: text,
+        )
+        assert replacements
+        assert all(name not in expression.casefold() for name in replacements), (
+            rewritten
+        )
+    replacements, rewritten = cas_module._equation_call_arguments(
+        "solve(x - 1 = 0) + caseq_1",
+        NumberStyle.DECIMAL_POINT,
+        names={"caseq_0": 5, "caseq_1": 7},
+        parse_cell=lambda text: text,
+    )
+    assert all(name not in {"caseq_0", "caseq_1"} for name in replacements)
+    assert "caseq_1" in rewritten
+    assert parse_symbolic("solve(caseq_1 - 1 = 0)") == [1]
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "ans = 5",
+        "ans = 5?",
+        "who = 5",
+        "who_ls = 5",
+        "symbols(ans)",
+        "symbols(who)",
+        "symbols(who_ls)",
+        "f(ans) := ans + 1",
+        "f(who) := 1",
+        "f(who_ls) := 1",
+    ],
+)
+def test_cas_reserved_names_are_consistent_across_definitions(expression: str) -> None:
+    """Assignment, ``:=`` definitions, and ``symbols()`` share one reserved set."""
+    session = SymbolicSession()
+    with pytest.raises(CalculatorError) as error:
+        session.evaluate(expression)
+    assert error.value.code == "cas_reserved_name"
+    assert session.evaluate("who") == ""
+
+
+def test_cas_who_never_duplicates_ans() -> None:
+    session = SymbolicSession()
+    session.evaluate("1 + 1")
+    session._variables["ans"] = sympy.Integer(2)
+    assert session.evaluate("who") == "ans"

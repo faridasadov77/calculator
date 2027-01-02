@@ -73,6 +73,15 @@ Sonra tarayıcıda <http://localhost:8000> adresini açın.
 
 ## Kipler ve yeni özellikler
 
+### Canlı önizleme
+
+İfade kutusuna yazdıkça geçerli ifadenin sonucu `Önizleme: …` satırında,
+`Enter`a basmadan görünür (Python CLI'daki canlı önizlemenin karşılığı).
+Önizleme gerçek oturumu değiştirmez: değişkenler, `ans`, geçmiş ve
+localStorage yalnızca `Enter` ile güncellenir. Eksik/geçersiz ifadelerde,
+`?` sorgularında ve denklem çözümlerinde önizleme gösterilmez; atamalarda
+(`x = 5`) değer gösterilir ama `x` tanımlanmaz.
+
 Arayüzdeki üç kip çipi **birbirini dışlar** (Python CLI'daki
 `--complex` / `--precision` / `--cas` kurallarıyla aynı); birini açmak
 diğerlerini kapatır, aynı çipe tekrar tıklamak standart kipe döner.

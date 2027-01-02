@@ -4,7 +4,7 @@
  */
 import {
   Session, formatResult, formatIntegerBases, FUNCTIONS, CONSTANTS, CalcError,
-  validatePrecisionOption, validateNumberStyle,
+  MAX_EXPRESSION_LENGTH, validatePrecisionOption, validateNumberStyle,
 } from "./engine.js";
 import { TOOL_SPECS, runTool } from "./tools.js";
 import { Decimal } from "./decimal.js";
@@ -13,6 +13,7 @@ const STORAGE_KEY = "faridasadov-calculator-web-v1";
 
 const $ = (id) => document.getElementById(id);
 const exprInput = $("expr");
+const previewEl = $("preview");
 const resultEl = $("result");
 const basesEl = $("bases");
 const errorEl = $("error");
@@ -592,6 +593,9 @@ function clearResultState() {
   errorEl.textContent = "";
   lastResultText = "";
   lastValue = null;
+  // İfade kutusu dışarıdan değiştiyse (örnek/geçmiş tıklaması, kip değişimi)
+  // önizleme yeni girdiye göre yeniden hesaplanır.
+  updatePreview();
 }
 
 /**
@@ -605,6 +609,92 @@ function clearState() {
   clearResultState();
 }
 
+// ---------------------------------------------------------------------------
+// Canlı önizleme (Enter'a basmadan, oturumu değiştirmeden)
+// ---------------------------------------------------------------------------
+
+/**
+ * Gerçek oturumun sığ kopyası: aynı kip/ayarlarla yeni bir `Session`, içine
+ * değişkenler, `ans`, geçmiş ve CAS fonksiyon/düğüm/varsayım haritalarının
+ * kopyaları konur. Önizleme değerlendirmesi bu kopyada çalışır; atama,
+ * `ans`/geçmiş kaydı ve fonksiyon tanımı kopyada kalır, gerçek oturum
+ * (değişkenler, `ans`, geçmiş, localStorage) hiç değişmez. Python CLI'daki
+ * `_NumericPreviewSession`/`_SymbolicPreviewSession` karşılığıdır.
+ */
+function makePreviewSession() {
+  const preview = new Session({
+    angleUnit: session.angleUnit,
+    precision: session.precision,
+    complex: session.complex,
+    cas: session.cas,
+    numberStyle: session.numberStyle,
+  });
+  preview.variables = new Map(session.variables);
+  preview.ans = session.ans;
+  preview.history = session.history.slice();
+  if (session.casFunctions) preview.casFunctions = new Map(session.casFunctions);
+  if (session.casNodes) preview.casNodes = new Map(session.casNodes);
+  if (session.casAssumptions) preview.casAssumptions = new Map(session.casAssumptions);
+  return preview;
+}
+
+/**
+ * İfade otomatik denklem çözümüne mi gider? Python CLI'daki
+ * `_preview_solves_equation` ile aynı kural: ilk `=`'in sol tarafı düz bir
+ * tanımlayıcı değilse (veya boş/`_` ile başlıyorsa) denklemdir. Denklemler
+ * önizlenmez: çözücü her tuşta çalıştırılmaz ve toolbar/result satırı
+ * çözülmüş metni göstermek için değildir. `f(x) := …` tanımları da bu
+ * kurala düşer (sol taraf `f(x) :` düz ad değildir) ve atlanır.
+ */
+function previewSolvesEquation(expression) {
+  const equals = expression.indexOf("=");
+  if (equals < 0) return false;
+  const target = expression.slice(0, equals).trim();
+  if (!target || target.startsWith("_")) return false;
+  return !/^[A-Za-zÀ-ɏµμΜ][A-Za-zÀ-ɏµμΜ0-9̇]*$/u.test(target);
+}
+
+/**
+ * Geçerli ifadenin önizleme metnini döner; önizlenecek bir şey yoksa `null`.
+ * Boş, eksik/geçersiz, `?` sorgusu, denklem, `who`/`del` ifadeleri ve rapor
+ * nesneleri önizlenmez (Python CLI'daki `_preview_result` kuralları).
+ * Değerlendirme kopya oturumda yapılır, gerçek oturum değişmez.
+ */
+function previewTextFor(expression) {
+  if (!expression.trim()) return null;
+  if (expression.length > MAX_EXPRESSION_LENGTH) return null;
+  if (expression.trimEnd().endsWith("?")) return null;
+  if (previewSolvesEquation(expression)) return null;
+  const trimmed = expression.trim();
+  const bare = trimmed.endsWith("?") ? trimmed.slice(0, -1).trim() : trimmed;
+  if (/^(who|who_ls)$/i.test(bare)) return null;
+  if (/^del\s+\S+$/i.test(trimmed)) return null;
+  let value;
+  try {
+    const previewSession = makePreviewSession();
+    value = previewSession.evaluate(expression);
+    if (previewSession.lastInfo) return null;
+  } catch {
+    // Yazarken eksik/geçersiz ön ekler normaldir; önizleme gösterilmez.
+    return null;
+  }
+  if (value !== null && typeof value === "object" && value.__calcReport === true) {
+    return null;
+  }
+  try {
+    return formatResult(value);
+  } catch {
+    return null;
+  }
+}
+
+/** İfade kutusundaki metnin canlı önizlemesini satıra yazar (yoksa temizler). */
+function updatePreview() {
+  if (!previewEl) return;
+  const text = previewTextFor(exprInput.value);
+  previewEl.textContent = text === null ? "" : `Önizleme: ${text}`;
+}
+
 function calculate() {
   const expr = exprInput.value;
   const namesBefore = new Set(session.variables.keys());
@@ -613,6 +703,7 @@ function calculate() {
   if (!expr.trim()) {
     resultEl.textContent = "";
     lastResultText = "";
+    updatePreview();
     return;
   }
   let value;
@@ -625,6 +716,7 @@ function calculate() {
     resultEl.textContent = "";
     lastResultText = "";
     lastValue = null;
+    updatePreview();
     return;
   }
   let text;
@@ -635,6 +727,7 @@ function calculate() {
     resultEl.textContent = "";
     lastResultText = "";
     lastValue = null;
+    updatePreview();
     return;
   }
   if (session.lastInfo) {
@@ -648,6 +741,7 @@ function calculate() {
     lastValue = null;
     renderVars();
     persist();
+    updatePreview();
     return;
   }
   const shown = session.lastAssignment ? `${session.lastAssignment} = ${text}` : text;
@@ -664,6 +758,7 @@ function calculate() {
   // Zincirleme hesap için sonuç girdiye konur (ans da oturumda saklıdır).
   exprInput.value = text;
   placeCaret(text.length);
+  updatePreview();
   focusForTyping();
 }
 
@@ -672,6 +767,7 @@ function insertText(text) {
   const [start, end] = currentSelection();
   exprInput.value = exprInput.value.slice(0, start) + text + exprInput.value.slice(end);
   placeCaret(start + text.length);
+  updatePreview();
   focusForTyping();
 }
 
@@ -737,6 +833,7 @@ function buildButtons() {
           exprInput.value = exprInput.value.slice(0, start) + exprInput.value.slice(end);
           placeCaret(start);
         }
+        updatePreview();
         focusForTyping();
       } else if (row.insert) {
         insertText(row.insert);
@@ -941,10 +1038,15 @@ for (const type of ["focus", "click", "keyup", "input"]) {
   exprInput.addEventListener(type, syncCaretFromInput);
 }
 
+// Canlı önizleme: yazıldıkça (Enter'a basmadan) geçerli ifadenin sonucu
+// satırda görünür; oturum değişmez (bkz. makePreviewSession).
+exprInput.addEventListener("input", updatePreview);
+
 angleToggle.addEventListener("click", () => {
   session.angleUnit = session.angleUnit === "degrees" ? "radians" : "degrees";
   persist();
   renderAngleToggle();
+  updatePreview();
 });
 
 complexToggle.addEventListener("click", () => setMode("complex"));
@@ -958,6 +1060,7 @@ precisionInput.addEventListener("change", () => {
     errorEl.textContent = "";
     if (mode === "decimal") rebuildSession();
     persist();
+    updatePreview();
   } catch (err) {
     precisionInput.value = String(precision);
     errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz basamak sayısı";
@@ -971,6 +1074,7 @@ styleSelect.addEventListener("change", () => {
     errorEl.textContent = "";
     rebuildSession();
     persist();
+    updatePreview();
   } catch (err) {
     styleSelect.value = numberStyle;
     errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz sayı biçimi";
@@ -1044,4 +1148,5 @@ buildExamples();
 buildToolChips();
 renderToolForm();
 renderAll();
+updatePreview();
 focusForTyping();

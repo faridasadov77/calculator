@@ -131,6 +131,14 @@ function pressEnterOnCurrentInput(dom) {
   dom.byId("expr").dispatch("keydown", { key: "Enter", preventDefault() {} });
 }
 
+function typeInput(dom, expr) {
+  const input = dom.byId("expr");
+  input.value = expr;
+  input.selectionStart = expr.length;
+  input.selectionEnd = expr.length;
+  input.dispatch("input");
+}
+
 test("hesaplama geçmişi ve değişkenleri günceller; del paneli tazeler", async () => {
   const storage = new FakeStorage();
   const dom = await loadApp(storage);
@@ -453,4 +461,55 @@ test("kota aşımında saklama geçmişsiz yedekle yeniden denenir", async () =>
   assert.deepEqual(stored.historyValues, []);
   assert.deepEqual(stored.historyItems, []);
   assert.deepEqual(stored.ans, { t: "n", v: 60 });
+});
+
+test("canlı önizleme: yazarken sonucu gösterir, oturumu değiştirmez", async () => {
+  const storage = new FakeStorage();
+  const dom = await loadApp(storage);
+
+  pressEnter(dom, "x = 5");
+  const before = storage.getItem(STORAGE_KEY);
+  const historyBefore = dom.byId("history").children.length;
+
+  typeInput(dom, "2 + 3 * 4");
+  assert.equal(dom.byId("preview").textContent, "Önizleme: 14");
+  assert.equal(dom.byId("result").textContent, "x = 5");
+  assert.equal(dom.byId("history").children.length, historyBefore);
+  assert.equal(storage.getItem(STORAGE_KEY), before);
+
+  // Atama önizlemesi değişkeni commitlemez.
+  typeInput(dom, "y = x * 2");
+  assert.equal(dom.byId("preview").textContent, "Önizleme: 10");
+  assert.equal(dom.byId("vars").children.length, 1);
+  assert.equal(storage.getItem(STORAGE_KEY), before);
+
+  // `ans` ve geçmiş önizlemede okunur ama değişmez.
+  pressEnter(dom, "2 + 2");
+  typeInput(dom, "ans * 10");
+  assert.equal(dom.byId("preview").textContent, "Önizleme: 40");
+  assert.equal(JSON.parse(storage.getItem(STORAGE_KEY)).ans.v, 4);
+});
+
+test("canlı önizleme: eksik, geçersiz, sorgu ve denklemlerde gösterilmez", async () => {
+  const storage = new FakeStorage();
+  const dom = await loadApp(storage);
+
+  for (const expr of ["", "   ", "2 +", "sqrt(", "1 / 0", "x + 1 = 0", "2+3?", "who", "del x"]) {
+    typeInput(dom, expr);
+    assert.equal(dom.byId("preview").textContent, "", `önizleme olmamalı: ${expr}`);
+  }
+});
+
+test("canlı önizleme: kip değişimi ve basamak ayarını izler", async () => {
+  const storage = new FakeStorage();
+  const dom = await loadApp(storage);
+
+  typeInput(dom, "1 / 3");
+  assert.match(dom.byId("preview").textContent, /^Önizleme: 0\.3333/);
+
+  dom.byId("decimalToggle").dispatch("click");
+  const precision = dom.byId("precisionInput");
+  precision.value = "40";
+  precision.dispatch("change");
+  assert.equal(dom.byId("preview").textContent, `Önizleme: 0.${"3".repeat(40)}`);
 });

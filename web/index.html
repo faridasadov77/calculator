@@ -61,6 +61,14 @@
     outline: none;
   }
   #expr:focus { border-color: var(--accent-2); box-shadow: 0 0 0 3px rgba(56,189,248,.18); }
+  #preview {
+    color: var(--muted);
+    font-size: .95rem;
+    font-variant-numeric: tabular-nums;
+    word-break: break-all;
+    margin-top: 6px;
+  }
+  #preview:empty { display: none; }
   #result {
     min-height: 2.2em;
     margin-top: 10px;
@@ -203,6 +211,7 @@
     <label class="field-label" for="expr">İfade</label>
     <input id="expr" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
            placeholder="örn. 2(3+4)! veya x = sqrt(2) + 10%" aria-label="Hesaplanacak ifade">
+    <div id="preview" aria-hidden="true"></div>
     <div id="result" role="status" aria-live="polite"></div>
     <div id="bases" aria-hidden="true"></div>
     <div id="error" role="alert"></div>
@@ -245,7 +254,7 @@
     <div class="funcs" id="funcs" aria-label="Fonksiyonlar"></div>
 
     <div class="keypad" id="keypad" aria-label="Tuş takımı"></div>
-    <p class="help-text">İpucu: <kbd>Enter</kbd> hesaplar, <kbd>Esc</kbd> temizler. <code>x = 5</code> gibi atama yapabilir, sonra
+    <p class="help-text">İpucu: Yazarken geçerli ifadenin sonucu <b>Önizleme</b> satırında görünür; <kbd>Enter</kbd> hesaplar, <kbd>Esc</kbd> temizler. <code>x = 5</code> gibi atama yapabilir, sonra
       <code>x*2</code>, <code>ans</code> veya <code>_1</code> kullanabilirsiniz.</p>
   </section>
 
@@ -287,7 +296,7 @@
 
     <h3>1. Hızlı Başlangıç</h3>
     <ol>
-      <li><b>İfade</b> kutusuna bir işlem yazın, örneğin <code data-expr="2 + 3 * 4">2 + 3 * 4</code>.</li>
+      <li><b>İfade</b> kutusuna bir işlem yazın, örneğin <code data-expr="2 + 3 * 4">2 + 3 * 4</code>. Geçerli bir ifade yazdıkça sonucu <b>Önizleme</b> satırında <kbd>Enter</kbd>a basmadan görürsünüz; önizleme değişkenleri, <code>ans</code> ve geçmişi değiştirmez.</li>
       <li><kbd>Enter</kbd> tuşuna basın (veya tuş takımındaki <b>=</b> düğmesine tıklayın). Sonuç yeşil renkte görünür.</li>
       <li>Sonuç otomatik olarak İfade kutusuna yazılır; üstüne <code>* 4</code> ekleyip tekrar <kbd>Enter</kbd>a basarak zincirleme hesap yapabilirsiniz.</li>
       <li><code data-expr="r = 7">r = 7</code> gibi değişken tanımlayıp <code data-expr="pi*r^2">pi*r^2</code> gibi ifadelerde kullanın.</li>
@@ -299,6 +308,7 @@
       <thead><tr><th>Öğe</th><th>Ne işe yarar?</th><th>Nasıl kullanılır?</th></tr></thead>
       <tbody>
         <tr><td><b>İfade kutusu</b></td><td>Hesaplanacak ifadeyi yazdığınız alan</td><td>Klavyeyle yazın veya tuş takımı / fonksiyon düğmeleriyle ekleyin.</td></tr>
+        <tr><td><b>Önizleme</b> (gri, küçük)</td><td>Yazdığınız ifadenin canlı sonucu</td><td>Geçerli ifade yazdıkça <code>Enter</code>a basmadan görünür (<code>Önizleme: 14</code>); eksik/geçersiz ifadede, denklemlerde ve <code>?</code> sorgularında görünmez. Oturumu değiştirmez: atama ve <code>ans</code>/geçmiş kaydı yalnızca <code>Enter</code> ile olur.</td></tr>
         <tr><td><b>Sonuç</b></td><td>Hesap sonucu</td><td><code>Enter</code> sonrası yeşil renkte görünür; atamada <code>x = 5</code> biçiminde gösterilir.</td></tr>
         <tr><td><b>Taban satırı</b> (mavi, küçük)</td><td>Tam sayı sonucunun 16'lık / 2'lik karşılığı</td><td><code>2'lik / 16'lık</code> düğmesi açıkken görünür. Örn. <code>255 = 0xFF = 0b11111111</code>.</td></tr>
         <tr><td><b>Hata</b> (kırmızı)</td><td>Hatalı ifadede Türkçe hata mesajı</td><td>Bkz. bölüm 9.</td></tr>

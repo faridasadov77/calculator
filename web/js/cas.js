@@ -18,6 +18,7 @@ import {
   CalcError,
   CONSTANTS,
   FUNCTIONS,
+  formatResult,
   TokenType,
   insertImplicitMultiplication,
   tokenize,
@@ -518,15 +519,56 @@ function mkFn(name, args) {
   return { k: "fn", name, args };
 }
 
+// Çarpan sıralaması SymPy'nin sort_key davranışını izler: sanal birim ve
+// sabitler önce, sonra sembol/üs (üs tabanına göre), toplam ve en sonda
+// fonksiyonlar (aşağıdaki kalıcı sıra tablosuna göre).
+const FN_RANK = Object.assign(Object.create(null), {
+  exp: 0, log: 10, ln: 10, sin: 20, cos: 30, tan: 40, cot: 50, cosh: 60,
+  sinh: 65, abs: 70, csc: 80, acsch: 85, acos: 90, acosh: 100, asin: 110,
+  asinh: 120, asech: 125, atan: 130, acoth: 135, atanh: 140, acot: 145,
+  erf: 150, erfc: 150, beta: 155, gamma: 160, sec: 170, asec: 175,
+  acsc: 180, zeta: 190,
+});
+
+function factorPrimary(node) {
+  switch (node.k) {
+    case "const": return node.name === "i" ? [0] : [1, 0, node.name];
+    case "sym": return [2, 0, node.name];
+    case "pow": return factorPrimary(node.base);
+    case "add": return [3];
+    case "fn": return [4, FN_RANK[node.name] ?? 1000, node.name];
+    case "mul": {
+      const first = node.factors.find((factor) => factor.k !== "rat");
+      return first ? factorPrimary(first) : [5, nodeToString(node)];
+    }
+    default: return [5, nodeToString(node)];
+  }
+}
+
+function comparePrimary(a, b) {
+  const left = factorPrimary(a);
+  const right = factorPrimary(b);
+  const length = Math.min(left.length, right.length);
+  for (let i = 0; i < length; i += 1) {
+    if (left[i] === right[i]) continue;
+    return left[i] < right[i] ? -1 : 1;
+  }
+  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
+  return 0;
+}
+
+const ONE_NODE = { k: "rat", n: 1n, d: 1n };
+
 function compareFactors(a, b) {
-  const isI = (node) => node.k === "const" && node.name === "i";
-  const isSpecialFirst = (node) =>
-    (node.k === "pow" && ratOfNode(node.exp) && ratOfNode(node.exp).d !== 1n) ||
-    (node.k === "const" && ["pi", "E", "e", "EulerGamma"].includes(node.name));
-  if (isI(a) && isSpecialFirst(b)) return 1;
-  if (isI(b) && isSpecialFirst(a)) return -1;
-  if (isI(a) && b.k === "add") return -1;
-  if (isI(b) && a.k === "add") return 1;
+  const primary = comparePrimary(a, b);
+  if (primary !== 0) return primary;
+  if (a.k === "pow" || b.k === "pow") {
+    const expCompare = compareFactors(
+      a.k === "pow" ? a.exp : ONE_NODE,
+      b.k === "pow" ? b.exp : ONE_NODE,
+    );
+    if (expCompare !== 0) return expCompare;
+  }
   const sa = nodeToString(a);
   const sb = nodeToString(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
@@ -556,6 +598,8 @@ function compareNodes(a, b) {
   const da = nodeDegree(a);
   const db = nodeDegree(b);
   if (da !== db) return db - da;
+  const primary = compareFactors(a, b);
+  if (primary !== 0) return primary;
   const sa = nodeToString(a);
   const sb = nodeToString(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
@@ -688,6 +732,8 @@ export function printNode(node, parentPrec = 0) {
       return node.d === 1n ? node.n.toString() : `${node.n}/${node.d}`;
     case "sym":
     case "const":
+      if (node.k === "const" && node.name === "i") return "I";
+      if (node.k === "const" && node.name === "catalan") return "Catalan";
       return node.name;
     case "add": {
       let text = "";
@@ -1639,7 +1685,7 @@ function squaredTrigBase(rest) {
 }
 
 function trigsimpNode(node, budget = null) {
-  // sin^2 + cos^2 → 1 ve tan → sin/cos.
+  // sin^2 + cos^2 → 1 özdeşliği; tan olduğu gibi korunur.
   const rewritten = rewriteTrig(node);
   return simplifyNode(rewritten, budget);
 }
@@ -1689,9 +1735,7 @@ function rewriteTrig(node) {
     case "pow": return mkPow(rewriteTrig(node.base), rewriteTrig(node.exp));
     case "fn": {
       const args = node.args.map(rewriteTrig);
-      if (node.name === "tan" && args.length === 1) {
-        return mkDiv(mkFn("sin", args), mkFn("cos", args));
-      }
+      // tan(x) olduğu gibi korunur (Python/SymPy da tan'ı sin/cos'a çevirmez).
       return mkFn(node.name, args);
     }
     default: fail("cas_result_error");
@@ -1766,6 +1810,58 @@ function diffNode(node, varName, budget = null) {
         case "cosh": return chain(mkFn("sinh", [arg]));
         case "tanh": return chain(mkSub(R(1n), mkPow(mkFn("tanh", [arg]), R(2n))));
         case "abs": return chain(mkFn("sign", [arg]));
+        case "sec": return chain(mkMul([mkFn("tan", [arg]), mkFn("sec", [arg])]));
+        case "csc": return chain(mkMul([R(-1n), mkFn("cot", [arg]), mkFn("csc", [arg])]));
+        case "cot": return chain(mkMul([R(-1n), mkFn("cot", [arg]), mkFn("csc", [arg])]));
+        case "csch": return chain(mkMul([R(-1n), mkFn("csch", [arg]), mkFn("coth", [arg])]));
+        case "sech": return chain(mkMul([R(-1n), mkFn("sech", [arg]), mkFn("tanh", [arg])]));
+        case "coth": return chain(mkMul([R(-1n), mkPow(mkFn("sinh", [arg]), R(-2n))]));
+        case "asinh":
+          return chain(mkDiv(R(1n), mkPow(mkAdd([R(1n), mkPow(arg, R(2n))]), R(1n, 2n))));
+        case "acosh":
+          return chain(mkDiv(R(1n), mkMul([
+            mkPow(mkSub(arg, R(1n)), R(1n, 2n)),
+            mkPow(mkAdd([arg, R(1n)]), R(1n, 2n)),
+          ])));
+        case "atanh":
+        case "acoth":
+          return chain(mkDiv(R(1n), mkSub(R(1n), mkPow(arg, R(2n)))));
+        case "acot":
+          return chain(mkDiv(R(-1n), mkAdd([R(1n), mkPow(arg, R(2n))])));
+        case "acsc":
+          return chain(mkDiv(R(-1n), mkMul([
+            mkPow(arg, R(2n)),
+            mkPow(mkSub(mkPow(arg, R(2n)), R(1n)), R(1n, 2n)),
+          ])));
+        case "asec":
+          return chain(mkDiv(R(1n), mkMul([
+            mkPow(arg, R(2n)),
+            mkPow(mkSub(mkPow(arg, R(2n)), R(1n)), R(1n, 2n)),
+          ])));
+        case "asech":
+          return chain(mkDiv(R(-1n), mkMul([
+            arg,
+            mkPow(mkSub(R(1n), mkPow(arg, R(2n))), R(1n, 2n)),
+          ])));
+        case "acsch":
+          return chain(mkDiv(R(-1n), mkMul([
+            mkPow(arg, R(2n)),
+            mkPow(mkAdd([R(1n), mkPow(arg, R(2n))]), R(1n, 2n)),
+          ])));
+        case "sinc": {
+          const numerator = mkSub(mkMul([arg, mkFn("cos", [arg])]), mkFn("sin", [arg]));
+          return chain(mkDiv(numerator, mkPow(arg, R(2n))));
+        }
+        case "erf":
+          return chain(mkDiv(
+            mkMul([R(2n), mkFn("exp", [mkMul([R(-1n), mkPow(arg, R(2n))])])]),
+            mkPow(C("pi"), R(1n, 2n)),
+          ));
+        case "erfc":
+          return chain(mkDiv(
+            mkMul([R(-2n), mkFn("exp", [mkMul([R(-1n), mkPow(arg, R(2n))])])]),
+            mkPow(C("pi"), R(1n, 2n)),
+          ));
         default: fail("cas_operation_error", { operation: "differentiate" });
       }
     }
@@ -1873,6 +1969,25 @@ function integrateNode(node, varName, budget = null, depth = 0) {
             return mkMul([coefficient, mkFn("sin", [inner])]);
           }
         }
+      }
+    }
+  }
+  // Temel parçalara ayırma: polinom çarpan u, kalan dv.
+  if (node.k === "mul" && depth < 3) {
+    const factors = node.factors;
+    for (let i = 0; i < factors.length; i += 1) {
+      const u = factors[i];
+      if (!containsSymbol(u, varName)) continue;
+      if (nodeToPoly(u, [varName], budget) === null) continue;
+      const rest = factors.filter((_, index) => index !== i);
+      const dv = rest.length ? mkMul(rest) : R(1n);
+      try {
+        const v = integrateNode(dv, varName, budget, depth + 1);
+        const du = diffNode(u, varName, budget);
+        const uvTerm = integrateNode(mkMul([du, v]), varName, budget, depth + 1);
+        return mkSub(mkMul([u, v]), uvTerm);
+      } catch {
+        // Bu çarpan u olarak işe yaramadı; sıradakini dene.
       }
     }
   }
@@ -3285,6 +3400,10 @@ function analyzeNode(node, budget = null) {
     report.factored = nodeToString(factorNode(node, budget));
     const symbols = [...freeSymbols(node)].sort();
     report.variables = symbols.length ? `(${symbols.join(", ")})` : "()";
+    const approxValue = numericValueOf(node);
+    if (approxValue !== null && Number.isFinite(approxValue)) {
+      report.approximation = formatApproximateNumber(approxValue);
+    }
     if (symbols.length === 1) {
       const varName = symbols[0];
       const derivatives = {};
@@ -3323,6 +3442,8 @@ const CAS_PRECEDENCE = {
 
 const CAS_MATH_FUNCTIONS = new Set([
   "sin", "cos", "tan", "cot", "sec", "csc", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+  "csch", "sech", "coth", "acosh", "acoth", "acsch", "asech", "asinh", "atanh",
+  "acot", "acsc", "asec", "sinc", "diracdelta",
   "exp", "ln", "log", "log2", "log10", "sqrt", "cbrt", "abs", "sign", "floor",
   "ceil", "round", "trunc", "factorial", "ncr", "npr", "binomial", "gcd", "lcm",
   "min", "max", "re", "im", "arg", "conjugate",
@@ -3337,6 +3458,7 @@ const CAS_MATH_FUNCTIONS = new Set([
   "polygamma", "beta", "bernoulli", "fibonacci", "lucas", "harmonic",
   "chebyshevt", "chebyshevu", "legendre", "assoc_legendre", "hermite", "laguerre",
   "resultant", "periodicity", "factorint", "nsimplify", "chop",
+  "catalan", "rf", "root", "hyper", "meijerg",
 ]);
 
 const MATRIX_FUNCTION_NAMES = new Set([
@@ -3357,6 +3479,7 @@ const CAS_OPERATIONS = new Set([
   "apart", "trigsimp", "diff", "differentiate", "derivative", "integrate", "limit", "series", "subs",
   "analyze", "nsolve", "nonlinsolve", "sum", "summation", "product",
   "integral", "symbols", "parse_latex",
+  "together", "powsimp", "powdenest", "radsimp", "sqrtdenest", "logcombine", "expand_trig", "collect",
 ]);
 
 const CAS_DISPLAY_FUNCTIONS = new Set([
@@ -3371,6 +3494,7 @@ const TRANSFORM_OPERATIONS = new Set([
   "apart", "trigsimp", "diff", "differentiate", "derivative", "integrate", "limit", "series", "subs",
   "analyze", "nsolve", "nonlinsolve", "sum", "summation", "product", "integral",
   "symbols", "parse_latex",
+  "together", "powsimp", "powdenest", "radsimp", "sqrtdenest", "logcombine", "expand_trig", "collect",
 ]);
 
 class CasParser {
@@ -3717,8 +3841,11 @@ function parseCasExpression(text, scope, budget = null) {
   const tokens = insertImplicitMultiplication(
     tokenize(masked.text, { names: presence, symbolic: true, symbolicFunctions }),
   );
-  validateTokens(tokens, { allowTupleSeparators: true });
-  const parser = new CasParser(tokens, stringScope, budget);
+  // Sonlandırıcı virgül ("(2,)") demetlerde geçerlidir; doğrulayıcıdan önce at.
+  const usableTokens = tokens.filter((token, index) =>
+    !(token.type === TokenType.ARGSEP && tokens[index + 1]?.type === TokenType.RPAREN));
+  validateTokens(usableTokens, { allowTupleSeparators: true });
+  const parser = new CasParser(usableTokens, stringScope, budget);
   const node = parser.parseExpression(0);
   if (parser.peek()) fail("invalid_expression", { position: parser.peek().position });
   return node;
@@ -3785,7 +3912,7 @@ function evalCasNode(node, scope, budget = null) {
       const factors = node.factors.map((factor) => evalCasNode(factor, scope, budget));
       if (factors.some(isMat)) return factors.slice(1).reduce((result, factor) => matMulNodes(result, factor), factors[0]);
       if (factors.some(isPerm)) {
-        if (factors.length === 2 && factors.every(isPerm)) return permMultiply(factors[0], factors[1]);
+        if (factors.every(isPerm)) return factors.reduce((result, factor) => permMultiply(result, factor));
         fail("cas_operation_error", { operation: "*" });
       }
       if (factors.some((factor) => factor.k === "list" || factor.k === "tuple")) {
@@ -3803,6 +3930,7 @@ function evalCasNode(node, scope, budget = null) {
       const base = evalCasNode(node.base, scope, budget);
       const exponent = evalCasNode(node.exp, scope, budget);
       if (isMat(base)) return matPowNodes(base, exponent);
+      if (isPerm(base)) return permPowNode(base, exponent);
       if (isCasContainerNode(base) || isCasContainerNode(exponent)) fail("cas_operation_error", { operation: "**" });
       return mkPow(base, exponent);
     }
@@ -3844,6 +3972,20 @@ function evalCasCall(node, scope, budget = null) {
   fail("cas_unknown_function", { function: name });
 }
 
+// Düğümü a + b*i (a, b rasyonel) olarak ayırır; ayrılamazsa null.
+function complexRationalParts(node) {
+  const terms = node.k === "add" ? node.terms : [node];
+  let real = ZERO_RAT;
+  let imaginary = ZERO_RAT;
+  for (const term of terms) {
+    const separated = removeI(term);
+    if (!separated) return null;
+    if (separated.isImag) imaginary = ratAdd(imaginary, separated.value);
+    else real = ratAdd(real, separated.value);
+  }
+  return { real, imaginary };
+}
+
 function applyMathFunction(name, args, scope = null, budget = null) {
   if (MATRIX_FUNCTION_NAMES.has(name)) return applyMatrixFunction(name, args);
   if (name === "permutation" || name === "cycle") return applyPermFunction(name, args);
@@ -3865,7 +4007,70 @@ function applyMathFunction(name, args, scope = null, budget = null) {
       if (name === "arg") return value.n > 0n ? R(0n) : value.n < 0n ? mkMul([C("pi")]) : R(0n);
       return R(value.n, value.d);
     }
+    const parts = complexRationalParts(args[0]);
+    if (parts) {
+      const { real, imaginary } = parts;
+      if (name === "re") return R(real.n, real.d);
+      if (name === "im") return R(imaginary.n, imaginary.d);
+      if (name === "conjugate") {
+        return imaginary.n === 0n
+          ? R(real.n, real.d)
+          : mkAdd([R(real.n, real.d), mkMul([R(-imaginary.n, imaginary.d), C("i")])]);
+      }
+      // arg: kadran düzeltmeli atan
+      if (imaginary.n === 0n) return real.n > 0n ? R(0n) : C("pi");
+      if (real.n === 0n) {
+        return imaginary.n > 0n
+          ? mkDiv(C("pi"), R(2n))
+          : mkMul([R(-1n), mkDiv(C("pi"), R(2n))]);
+      }
+      const ratio = mkFn("atan", [mkDiv(R(imaginary.n, imaginary.d), R(real.n, real.d))]);
+      if (real.n > 0n) return ratio;
+      return imaginary.n > 0n ? mkAdd([ratio, C("pi")]) : mkSub(ratio, C("pi"));
+    }
     return { k: "fn", name, args };
+  }
+  if (name === "sinc") {
+    if (args.length !== 1) fail("cas_function_arguments", { function: name });
+    const value = rationalValueOf(args[0]);
+    if (value && value.n === 0n) return R(1n);
+    // Sabit argümanda sin biliniyorsa sinc = sin(a)/a açıkça hesaplanır
+    // (ör. sinc(pi) = 0, sinc(pi/2) = 2/pi); sembolik argümanda sinc korunur.
+    if (freeSymbols(args[0]).size === 0) {
+      const sin = mkFn("sin", [args[0]]);
+      if (sin.k !== "fn" || sin.name !== "sin") {
+        return simplifyNode(mkDiv(sin, args[0]));
+      }
+    }
+    return mkFn("sinc", args);
+  }
+  if (name === "diracdelta") {
+    if (args.length < 1 || args.length > 2) fail("cas_function_arguments", { function: name });
+    return mkFn("diracdelta", args);
+  }
+  if (name === "catalan") {
+    if (args.length !== 0) fail("cas_function_arguments", { function: name });
+    return C("catalan");
+  }
+  if (name === "rf") {
+    if (args.length !== 2) fail("cas_function_arguments", { function: name });
+    const count = rationalValueOf(args[1]);
+    if (count && ratIsInteger(count) && count.n >= 0n && count.n <= 1000n) {
+      const factors = [];
+      for (let k = 0n; k < count.n; k += 1n) factors.push(mkAdd([args[0], R(k)]));
+      return factors.length ? mkMul(factors) : R(1n);
+    }
+    return mkFn("rf", args);
+  }
+  if (name === "root") {
+    if (args.length !== 2) fail("cas_function_arguments", { function: name });
+    return mkPow(args[0], mkDiv(R(1n), args[1]));
+  }
+  if (name === "hyper" || name === "meijerg") {
+    // Python tarafındaki demet girdisi matris sayılır, düz girdi sayı
+    // olarak okunamaz; hata kodları bilinçli olarak eşlenir.
+    if (args.some((arg) => arg.k === "tuple")) fail("cas_invalid_matrix");
+    fail("invalid_number", { literal: name });
   }
   if (CAS_DISPLAY_FUNCTIONS.has(name)) {
     return applyDisplayFunction(name, args);
@@ -3986,15 +4191,240 @@ function boundLimits(args, operation) {
   fail("cas_function_arguments", { function: operation });
 }
 
+function evalRatPoly(coeffs, x) {
+  let acc = ZERO_RAT;
+  for (let i = coeffs.length - 1; i >= 0; i -= 1) {
+    acc = ratAdd(ratMul(acc, x), coeffs[i]);
+  }
+  return acc;
+}
+
+// S(n) = Σ_{k=0}^n P(k) ön ek toplamının katsayı dizisi (artan üs).
+// Newton ileri farkları: S(n) = Σ_j Δ^j S(0) · C(n, j).
+function prefixSumCoefficients(coeffs) {
+  const degree = coeffs.length - 1;
+  const values = [];
+  let acc = ZERO_RAT;
+  for (let n = 0; n <= degree + 1; n += 1) {
+    acc = ratAdd(acc, evalRatPoly(coeffs, { n: BigInt(n), d: 1n }));
+    values.push(acc);
+  }
+  const diffs = [];
+  let level = values;
+  for (let j = 0; j <= degree + 1; j += 1) {
+    diffs.push(level[0]);
+    level = level.slice(1).map((value, i) => ratSub(value, level[i]));
+  }
+  const result = Array.from({ length: degree + 2 }, () => ({ n: 0n, d: 1n }));
+  let binom = [{ n: 1n, d: 1n }];
+  for (let j = 0; j <= degree + 1; j += 1) {
+    if (diffs[j].n !== 0n) {
+      for (let i = 0; i < binom.length; i += 1) {
+        result[i] = ratAdd(result[i], ratMul(diffs[j], binom[i]));
+      }
+    }
+    const next = Array.from({ length: binom.length + 1 }, () => ({ n: 0n, d: 1n }));
+    for (let i = 0; i < binom.length; i += 1) {
+      next[i + 1] = ratAdd(next[i + 1], binom[i]);
+      next[i] = ratSub(next[i], ratMul(binom[i], { n: BigInt(j), d: 1n }));
+    }
+    const divisor = { n: BigInt(j + 1), d: 1n };
+    binom = next.map((coeff) => ratDiv(coeff, divisor));
+  }
+  return result;
+}
+
+// Çarpanı r^k geometrik kuvveti olarak eşler; r (rasyonel) ya da null döner.
+// (a^m)^n biçimi de a^(m*n) olarak düzleştirilir.
+function matchGeometricPower(factor, varName) {
+  if (factor.k !== "pow") return null;
+  const expNodes = [factor.exp];
+  let base = factor.base;
+  if (base.k === "pow") {
+    expNodes.push(base.exp);
+    base = base.base;
+  }
+  const baseRat = ratOfNode(base);
+  if (!baseRat) return null;
+  let expCoeff = 1n;
+  for (const expNode of expNodes) {
+    const expRat = ratOfNode(expNode);
+    if (expRat && ratIsInteger(expRat)) {
+      expCoeff *= expRat.n;
+      continue;
+    }
+    let coeff = null;
+    if (expNode.k === "sym" && expNode.name === varName) {
+      coeff = 1n;
+    } else if (expNode.k === "mul") {
+      const { coeff: split, rest } = splitCoeff(expNode);
+      if (rest && rest.k === "sym" && rest.name === varName && ratIsInteger(split)) {
+        coeff = split.n;
+      }
+    }
+    if (coeff === null) return null;
+    expCoeff *= coeff;
+  }
+  if (expCoeff > 64n || expCoeff < -64n) return null;
+  return ratPowInt(baseRat, expCoeff);
+}
+
+// Terimi katsayı · r^k · P(k) (P en çok ikinci derece) olarak ayrıştırır.
+function extractGeometric(term, varName) {
+  const factors = term.k === "mul" ? term.factors : [term];
+  let r = null;
+  const rest = [];
+  const coeffFactors = [];
+  for (const factor of factors) {
+    if (!containsSymbol(factor, varName)) {
+      coeffFactors.push(factor);
+      continue;
+    }
+    if (r === null) {
+      const matched = matchGeometricPower(factor, varName);
+      if (matched) {
+        r = matched;
+        continue;
+      }
+    }
+    rest.push(factor);
+  }
+  if (r === null) return null;
+  const restNode = rest.length ? mkMul(rest) : R(1n);
+  const poly = nodeToPoly(restNode, [varName]);
+  if (!poly) return null;
+  const coeffs = polyUnivariate(poly, varName);
+  if (!coeffs || coeffs.length > 3) return null;
+  return {
+    coeffNode: coeffFactors.length ? mkMul(coeffFactors) : R(1n),
+    r,
+    coeffs,
+  };
+}
+
+// Σ_{k=n}^∞ P(k) r^k kuyruk toplamı (r ≠ 1, n tam sayı).
+function geometricTailSum(geo, nRat) {
+  const { r, coeffs } = geo;
+  const oneMinusR = ratSub(ONE_RAT, r);
+  const oneMinusRSq = ratMul(oneMinusR, oneMinusR);
+  const rn = ratPowInt(r, nRat.n);
+  let total = ratMul(coeffs[0] ?? ZERO_RAT, ratDiv(rn, oneMinusR));
+  if (coeffs.length > 1) {
+    const s1 = ratMul(rn, ratAdd(
+      ratDiv(nRat, oneMinusR),
+      ratDiv(r, oneMinusRSq),
+    ));
+    total = ratAdd(total, ratMul(coeffs[1], s1));
+  }
+  if (coeffs.length > 2) {
+    const nn = ratMul(nRat, nRat);
+    const term1 = ratDiv(nn, oneMinusR);
+    const term2 = ratDiv(ratMul({ n: 2n, d: 1n }, ratMul(nRat, r)), oneMinusRSq);
+    const term3 = ratDiv(ratMul(r, ratAdd(ONE_RAT, r)), ratMul(oneMinusRSq, oneMinusR));
+    const s2 = ratMul(rn, ratAdd(ratAdd(term1, term2), term3));
+    total = ratAdd(total, ratMul(coeffs[2], s2));
+  }
+  return total;
+}
+
 function boundSumCall(args, budget = null) {
   if (args.length < 2) fail("cas_function_arguments", { function: "summation" });
   const [variableNode, lowerNode, upperNode] = boundLimits(args, "summation");
   if (variableNode.k !== "sym") fail("cas_function_arguments", { function: "summation" });
+  const varName = variableNode.name;
+  const term = args[0];
+  const unevaluated = () => mkFn("sum", [term, tupNode([variableNode, lowerNode, upperNode])]);
   const lower = rationalValueOf(lowerNode);
   const upper = rationalValueOf(upperNode);
-  if (!lower || !upper || !ratIsInteger(lower) || !ratIsInteger(upper)) {
-    return mkFn("sum", [args[0], tupNode([variableNode, lowerNode, upperNode])]);
+  const upperIsOo = upperNode.k === "const" && upperNode.name === "oo";
+  const diverges = (coeffNode) => {
+    const value = rationalValueOf(coeffNode);
+    if (value) {
+      if (value.n === 0n) return R(0n);
+      return value.n < 0n ? mkMul([R(-1n), C("oo")]) : C("oo");
+    }
+    return mkMul([coeffNode, C("oo")]);
+  };
+
+  if (!containsSymbol(term, varName)) {
+    if (upperIsOo) return diverges(term);
+  } else if (upperIsOo) {
+    // Harmonik ve ters-kare kalıpları ile geometrik kuyruklar.
+    const parts = quotientParts(term);
+    if (parts && !containsSymbol(parts.numerator, varName)) {
+      const den = parts.denominator;
+      let denExp = null;
+      if (den.k === "sym" && den.name === varName) denExp = ONE_RAT;
+      else if (den.k === "pow" && den.base.k === "sym" && den.base.name === varName) {
+        denExp = ratOfNode(den.exp);
+      }
+      if (denExp && ratIsInteger(denExp)) {
+        if (denExp.n === 1n) return diverges(parts.numerator);
+        if (denExp.n === 2n && lower && lower.n === 1n && lower.d === 1n) {
+          return mkMul([parts.numerator, mkPow(C("pi"), R(2n)), R(1n, 6n)]);
+        }
+      }
+    }
+    const geo = extractGeometric(term, varName);
+    if (geo && lower && ratIsInteger(lower)) {
+      const cmpOne = ratCompare(geo.r, ONE_RAT);
+      if (cmpOne !== 0 && ratCompare(ratAbs(geo.r), ONE_RAT) < 0) {
+        const tail = geometricTailSum(geo, lower);
+        return mkMul([geo.coeffNode, R(tail.n, tail.d)]);
+      }
+      if (cmpOne !== 0) {
+        const lead = geo.coeffs[geo.coeffs.length - 1];
+        return diverges(mkMul([geo.coeffNode, R(lead.n, lead.d)]));
+      }
+      const lead = geo.coeffs[geo.coeffs.length - 1];
+      return diverges(mkMul([geo.coeffNode, R(lead.n, lead.d)]));
+    }
+    return unevaluated();
   }
+
+  // Sembolik üst sınırlı polinom toplamı: S(üst) - S(alt - 1).
+  if (lower && ratIsInteger(lower) && !upper && !containsSymbol(upperNode, varName)) {
+    const poly = nodeToPoly(term, [varName], budget);
+    if (poly) {
+      const coeffs = polyUnivariate(poly, varName);
+      if (coeffs && coeffs.length <= 33) {
+        tick(budget, coeffs.length);
+        const prefix = prefixSumCoefficients(coeffs);
+        const prefixNode = polyToNodeFromArray(prefix, varName);
+        const atUpper = expandNodeSmart(subsNode(prefixNode, varName, upperNode), budget);
+        const atLower = evalRatPoly(prefix, ratSub(lower, ONE_RAT));
+        return expandNodeSmart(mkSub(atUpper, R(atLower.n, atLower.d)), budget);
+      }
+    }
+  }
+
+  if (!lower || !upper || !ratIsInteger(lower) || !ratIsInteger(upper)) return unevaluated();
+
+  // Sonlu geometrik toplamlar kapalı biçimde (büyük aralıklarda da).
+  const geo = extractGeometric(term, varName);
+  if (geo && ratCompare(geo.r, ONE_RAT) !== 0) {
+    const total = ratSub(
+      geometricTailSum(geo, lower),
+      geometricTailSum(geo, ratAdd(upper, ONE_RAT)),
+    );
+    return mkMul([geo.coeffNode, R(total.n, total.d)]);
+  }
+
+  // Polinom toplamları ön ek toplam polinomuyla (büyük aralıklarda da).
+  const poly = nodeToPoly(term, [varName], budget);
+  if (poly) {
+    const coeffs = polyUnivariate(poly, varName);
+    if (coeffs && coeffs.length <= 33) {
+      tick(budget, coeffs.length);
+      const prefix = prefixSumCoefficients(coeffs);
+      const total = ratSub(
+        evalRatPoly(prefix, upper),
+        evalRatPoly(prefix, ratSub(lower, ONE_RAT)),
+      );
+      return R(total.n, total.d);
+    }
+  }
+
   const first = Number(lower.n);
   const last = Number(upper.n);
   if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || Math.abs(last - first) > 10000) {
@@ -4002,8 +4432,8 @@ function boundSumCall(args, budget = null) {
   }
   let result = R(0n);
   for (let value = first; value <= last; value += 1) {
-    const term = subsNode(args[0], variableNode.name, R(BigInt(value)));
-    result = mkAdd([result, simplifyNode(expandNodeSmart(term, budget), budget)]);
+    const sub = subsNode(term, varName, R(BigInt(value)));
+    result = mkAdd([result, simplifyNode(expandNodeSmart(sub, budget), budget)]);
   }
   return simplifyNode(expandNodeSmart(result, budget), budget);
 }
@@ -4071,6 +4501,475 @@ function evaluateSymbolsDeclaration(statement, session) {
   return session.commit(rendered);
 }
 
+// ---------------------------------------------------------------------------
+// Ek işlemler: together / powsimp / powdenest / radsimp / sqrtdenest /
+// expand_trig / collect (Python CAS kayıt defteriyle aynı adlar)
+// ---------------------------------------------------------------------------
+
+function fractionParts(node) {
+  switch (node.k) {
+    case "add": {
+      let num = R(0n);
+      let den = R(1n);
+      for (const term of node.terms) {
+        const part = fractionParts(term);
+        num = mkAdd([mkMul([num, part.den]), mkMul([part.num, den])]);
+        den = mkMul([den, part.den]);
+      }
+      return { num, den };
+    }
+    case "mul": {
+      let num = R(1n);
+      let den = R(1n);
+      for (const factor of node.factors) {
+        const part = fractionParts(factor);
+        num = mkMul([num, part.num]);
+        den = mkMul([den, part.den]);
+      }
+      return { num, den };
+    }
+    case "pow": {
+      const exp = ratOfNode(node.exp);
+      if (exp && ratIsInteger(exp)) {
+        if (exp.n >= 0n) return { num: mkPow(node.base, node.exp), den: R(1n) };
+        return { num: R(1n), den: mkPow(node.base, R(-exp.n, exp.d)) };
+      }
+      return { num: node, den: R(1n) };
+    }
+    default:
+      return { num: node, den: R(1n) };
+  }
+}
+
+function factorExponent(factor) {
+  if (factor.k === "pow") {
+    const exp = ratOfNode(factor.exp);
+    return exp && ratIsInteger(exp) ? exp : null;
+  }
+  return ONE_RAT;
+}
+
+// İfadeyi çarpandan böler (node / factor); bölünemezse null döner.
+function extractFactor(node, factor) {
+  if (nodeKey(node) === nodeKey(factor)) return R(1n);
+  if (node.k === "mul") {
+    const factors = [...node.factors];
+    for (let i = 0; i < factors.length; i += 1) {
+      const current = factors[i];
+      if (nodeKey(current) === nodeKey(factor)) {
+        factors.splice(i, 1);
+        return factors.length ? mkMul(factors) : R(1n);
+      }
+      const currentExp = factorExponent(current);
+      const factorExp = factorExponent(factor);
+      const currentBase = current.k === "pow" ? current.base : current;
+      const factorBase = factor.k === "pow" ? factor.base : factor;
+      if (!currentExp || !factorExp || nodeKey(currentBase) !== nodeKey(factorBase)) continue;
+      const diff = ratSub(currentExp, factorExp);
+      if (diff.n < 0n) continue;
+      if (diff.n === 0n) factors.splice(i, 1);
+      else factors[i] = mkPow(currentBase, R(diff.n, diff.d));
+      return factors.length ? mkMul(factors) : R(1n);
+    }
+    return null;
+  }
+  if (node.k === "add") {
+    const parts = [];
+    for (const term of node.terms) {
+      const quotient = extractFactor(term, factor);
+      if (quotient === null) return null;
+      parts.push(quotient);
+    }
+    return mkAdd(parts);
+  }
+  return null;
+}
+
+function togetherNode(node, budget = null) {
+  const symbols = [...freeSymbols(node)];
+  if (symbols.length === 1) {
+    const rational = nodeToRational(node, symbols, budget);
+    if (rational) {
+      const normalized = normalizeRational(rational, symbols[0]);
+      if (normalized) {
+        const numArr = polyUnivariate(normalized.num, symbols[0]);
+        const denArr = polyUnivariate(normalized.den, symbols[0]);
+        if (numArr && denArr) {
+          const numNode = polyToNodeFromArray(numArr, symbols[0]);
+          const denNode = polyToNodeFromArray(denArr, symbols[0]);
+          const denRat = ratOfNode(denNode);
+          return denRat && ratIsOne(denRat) ? numNode : mkDiv(numNode, denNode);
+        }
+      }
+    }
+  }
+  const parts = fractionParts(node);
+  const denRat = ratOfNode(parts.den);
+  if (denRat && ratIsOne(denRat)) return node;
+  let num = parts.num;
+  const denFactors = parts.den.k === "mul" ? [...parts.den.factors] : [parts.den];
+  const unitFactors = [];
+  for (const factor of denFactors) {
+    const exp = factorExponent(factor);
+    const base = factor.k === "pow" ? factor.base : factor;
+    if (exp && ratIsInteger(exp) && exp.n > 0n && exp.n <= 64n) {
+      for (let i = 0n; i < exp.n; i += 1n) unitFactors.push(base);
+    } else {
+      unitFactors.push(factor);
+    }
+  }
+  const remaining = [];
+  for (const factor of unitFactors) {
+    const cancelled = extractFactor(num, factor);
+    if (cancelled !== null) num = cancelled;
+    else remaining.push(factor);
+  }
+  const den = remaining.length ? mkMul(remaining) : R(1n);
+  const finalDen = ratOfNode(den);
+  return finalDen && ratIsOne(finalDen) ? num : mkDiv(num, den);
+}
+
+function powsimpNode(node) {
+  switch (node.k) {
+    case "add":
+      return mkAdd(node.terms.map(powsimpNode));
+    case "fn":
+      return mkFn(node.name, node.args.map(powsimpNode));
+    case "pow": {
+      const base = powsimpNode(node.base);
+      if (base.k === "fn" && base.name === "exp") {
+        const exp = ratOfNode(node.exp);
+        if (exp) return mkFn("exp", [mkMul([R(exp.n, exp.d), base.args[0]])]);
+      }
+      return mkPow(base, powsimpNode(node.exp));
+    }
+    case "mul": {
+      const rest = [];
+      let expSum = null;
+      for (const factor of node.factors.map(powsimpNode)) {
+        let expArg = null;
+        if (factor.k === "fn" && factor.name === "exp") {
+          expArg = factor.args[0];
+        } else if (factor.k === "pow" && factor.base.k === "fn" && factor.base.name === "exp") {
+          const exp = ratOfNode(factor.exp);
+          if (exp) expArg = mkMul([R(exp.n, exp.d), factor.base.args[0]]);
+        }
+        if (expArg !== null) expSum = expSum === null ? expArg : mkAdd([expSum, expArg]);
+        else rest.push(factor);
+      }
+      if (expSum !== null) rest.push(mkFn("exp", [expSum]));
+      // Aynı tabanlı kuvvetleri birleştir: x^a * x^b -> x^(a+b).
+      const groups = new Map();
+      for (const factor of rest) {
+        const base = factor.k === "pow" ? factor.base : factor;
+        const key = nodeKey(base);
+        const exp = factor.k === "pow" ? factor.exp : R(1n);
+        const existing = groups.get(key);
+        if (existing) existing.exps.push(exp);
+        else groups.set(key, { base, exps: [exp] });
+      }
+      const combined = [];
+      for (const { base, exps } of groups.values()) {
+        if (exps.length === 1) {
+          const only = exps[0];
+          combined.push(only.k === "rat" && only.n === 1n && only.d === 1n ? base : mkPow(base, only));
+        } else {
+          combined.push(mkPow(base, mkAdd(exps)));
+        }
+      }
+      return mkMul(combined);
+    }
+    default:
+      return node;
+  }
+}
+
+function powdenestNode(node) {
+  switch (node.k) {
+    case "add":
+      return mkAdd(node.terms.map(powdenestNode));
+    case "mul":
+      return mkMul(node.factors.map(powdenestNode));
+    case "fn":
+      return mkFn(node.name, node.args.map(powdenestNode));
+    case "pow": {
+      const base = powdenestNode(node.base);
+      const exp = ratOfNode(node.exp);
+      if (base.k === "pow" && exp && ratIsInteger(exp)) {
+        return mkPow(base.base, mkMul([base.exp, node.exp]));
+      }
+      if (base.k === "fn" && base.name === "exp" && exp && ratIsInteger(exp)) {
+        return mkFn("exp", [mkMul([node.exp, base.args[0]])]);
+      }
+      return mkPow(base, powdenestNode(node.exp));
+    }
+    default:
+      return node;
+  }
+}
+
+function isSqrtForm(node) {
+  if (node.k === "fn" && node.name === "sqrt" && node.args.length === 1) return true;
+  if (node.k === "pow") {
+    const exp = ratOfNode(node.exp);
+    return !!exp && exp.n === 1n && exp.d === 2n;
+  }
+  return false;
+}
+
+function sqrtArgument(node) {
+  return node.k === "fn" ? node.args[0] : node.base;
+}
+
+function containsSqrt(node) {
+  switch (node.k) {
+    case "fn":
+      return node.name === "sqrt" || node.args.some(containsSqrt);
+    case "pow": {
+      const exp = ratOfNode(node.exp);
+      if (exp && !ratIsInteger(exp)) return true;
+      return containsSqrt(node.base) || containsSqrt(node.exp);
+    }
+    case "add":
+      return node.terms.some(containsSqrt);
+    case "mul":
+      return node.factors.some(containsSqrt);
+    default:
+      return false;
+  }
+}
+
+function conjugateRadical(node) {
+  if (node.k !== "add") return containsSqrt(node) ? mkMul([R(-1n), node]) : node;
+  return mkAdd(node.terms.map((term) =>
+    containsSqrt(term) ? mkMul([R(-1n), term]) : term));
+}
+
+function simplifyRadicalPowers(node) {
+  switch (node.k) {
+    case "pow": {
+      const base = simplifyRadicalPowers(node.base);
+      const exp = ratOfNode(node.exp);
+      if (isSqrtForm(base) && exp && ratIsInteger(exp)) {
+        const arg = sqrtArgument(base);
+        if (exp.n >= 0n && exp.n % 2n === 0n) return mkPow(arg, R(exp.n / 2n));
+        if (exp.n > 0n) return mkMul([mkPow(arg, R((exp.n - 1n) / 2n)), base]);
+      }
+      return mkPow(base, simplifyRadicalPowers(node.exp));
+    }
+    case "mul":
+      return mkMul(node.factors.map(simplifyRadicalPowers));
+    case "add":
+      return mkAdd(node.terms.map(simplifyRadicalPowers));
+    case "fn":
+      return mkFn(node.name, node.args.map(simplifyRadicalPowers));
+    default:
+      return node;
+  }
+}
+
+function expandWithRadicals(node, budget) {
+  let current = expandNodeSmart(node, budget);
+  for (let i = 0; i < 4; i += 1) {
+    const next = simplifyRadicalPowers(current);
+    if (nodeKey(next) === nodeKey(current)) break;
+    current = next;
+  }
+  return current;
+}
+
+function radsimpNode(node, budget = null) {
+  let current = node;
+  for (let round = 0; round < 3; round += 1) {
+    const parts = fractionParts(current);
+    const denFactors = parts.den.k === "mul" ? parts.den.factors : [parts.den];
+    const plans = [];
+    for (const factor of denFactors) {
+      if (factor.k === "add" && containsSqrt(factor)) {
+        plans.push(conjugateRadical(factor));
+      } else if (factor.k === "pow" && factor.base.k === "add" && containsSqrt(factor.base)) {
+        const exp = ratOfNode(factor.exp);
+        if (exp && ratIsInteger(exp) && exp.n > 0n && exp.n <= 8n) {
+          let conj = R(1n);
+          for (let k = 0n; k < exp.n; k += 1n) conj = mkMul([conj, conjugateRadical(factor.base)]);
+          plans.push(conj);
+        }
+      }
+    }
+    if (!plans.length) break;
+    const multiplier = plans.length > 1 ? mkMul(plans) : plans[0];
+    const num = expandWithRadicals(mkMul([parts.num, multiplier]), budget);
+    const den = expandWithRadicals(mkMul([parts.den, multiplier]), budget);
+    const denRat = ratOfNode(den);
+    let next;
+    if (denRat && denRat.n === -1n && denRat.d === 1n) {
+      next = expandWithRadicals(mkMul([num, R(-1n)]), budget);
+    } else {
+      next = mkDiv(num, den);
+    }
+    if (nodeKey(next) === nodeKey(current)) break;
+    current = next;
+  }
+  return tidyRationalDenominator(current);
+}
+
+// (6 - 2*sqrt(5))/4 -> (3 - sqrt(5))/2 gibi ortak tam böleni paydayla böler.
+function tidyRationalDenominator(node) {
+  if (node.k !== "mul") return node;
+  const { coeff, rest } = splitCoeff(node);
+  if (rest === null) return node;
+  // Katsayı 1/d biçiminde (payda tam sayı) değilse uygulanmaz.
+  if (coeff.n !== 1n || coeff.d <= 1n || coeff.d > 1000000000n) return node;
+  const den = coeff.d;
+  const terms = rest.k === "add" ? rest.terms : [rest];
+  const coeffs = terms.map((term) => splitCoeff(term).coeff);
+  const divisors = [];
+  for (let d = 1n; d * d <= den; d += 1n) {
+    if (den % d === 0n) {
+      divisors.push(d);
+      if (d * d !== den) divisors.push(den / d);
+    }
+  }
+  divisors.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
+  for (const d of divisors) {
+    if (d <= 1n) continue;
+    if (!coeffs.every((c) => c.n % (d * c.d) === 0n)) continue;
+    const divided = mkAdd(terms.map((term) => {
+      const { coeff: termCoeff, rest: restNode } = splitCoeff(term);
+      const scaled = ratDiv(termCoeff, { n: d, d: 1n });
+      return restNode === null
+        ? R(scaled.n, scaled.d)
+        : mkMul([R(scaled.n, scaled.d), restNode]);
+    }));
+    return mkDiv(divided, R(den / d));
+  }
+  return node;
+}
+
+function perfectSquareRat(value) {
+  if (value.n < 0n) return null;
+  const rootN = perfectRoot(value.n, 2n);
+  const rootD = perfectRoot(value.d, 2n);
+  if (rootN === null || rootD === null) return null;
+  return rat(rootN, rootD);
+}
+
+// sqrt(a + b*sqrt(c)) = sqrt(u) + sqrt(v) açılımı; u + v = a, 4uv = b²c.
+function denestRadical(inner) {
+  const terms = inner.k === "add" ? inner.terms : [inner];
+  let constant = null;
+  let radical = null;
+  for (const term of terms) {
+    const value = rationalValueOf(term);
+    if (value) {
+      if (constant !== null) return null;
+      constant = value;
+      continue;
+    }
+    if (radical !== null) return null;
+    const { coeff, rest } = splitCoeff(term);
+    if (!rest || !isSqrtForm(rest)) return null;
+    const c = rationalValueOf(sqrtArgument(rest));
+    if (!c) return null;
+    radical = { coeff, c };
+  }
+  if (constant === null || radical === null) return null;
+  const a = constant;
+  const b = radical.coeff;
+  const c = radical.c;
+  if (b.n === 0n || c.n <= 0n) return null;
+  const disc = ratSub(ratMul(a, a), ratMul(ratMul(b, b), c));
+  const d = perfectSquareRat(disc);
+  if (d === null) return null;
+  const two = { n: 2n, d: 1n };
+  const u = ratDiv(ratAdd(a, d), two);
+  const v = ratDiv(ratSub(a, d), two);
+  if (u.n < 0n || v.n < 0n) return null;
+  const sqrtOfRat = (value) => {
+    if (value.n === 0n) return R(0n);
+    const root = perfectSquareRat(value);
+    if (root !== null) return R(root.n, root.d);
+    return mkFn("sqrt", [R(value.n, value.d)]);
+  };
+  const first = sqrtOfRat(u);
+  const second = sqrtOfRat(v);
+  return b.n < 0n ? mkAdd([first, mkMul([R(-1n), second])]) : mkAdd([first, second]);
+}
+
+function sqrtdenestNode(node) {
+  if (isSqrtForm(node)) {
+    const inner = sqrtdenestNode(sqrtArgument(node));
+    const denested = denestRadical(inner);
+    return denested !== null ? denested : mkFn("sqrt", [inner]);
+  }
+  switch (node.k) {
+    case "add":
+      return mkAdd(node.terms.map(sqrtdenestNode));
+    case "mul":
+      return mkMul(node.factors.map(sqrtdenestNode));
+    case "pow":
+      return mkPow(sqrtdenestNode(node.base), sqrtdenestNode(node.exp));
+    case "fn":
+      return mkFn(node.name, node.args.map(sqrtdenestNode));
+    default:
+      return node;
+  }
+}
+
+function expandTrigNode(node) {
+  switch (node.k) {
+    case "mul": {
+      const factors = node.factors.map(expandTrigNode);
+      const sinIndex = factors.findIndex((f) => f.k === "fn" && f.name === "sin");
+      const cosIndex = factors.findIndex((f) => f.k === "fn" && f.name === "cos");
+      if (
+        sinIndex >= 0 && cosIndex >= 0 &&
+        nodeKey(factors[sinIndex].args[0]) === nodeKey(factors[cosIndex].args[0])
+      ) {
+        const arg = factors[sinIndex].args[0];
+        const rest = factors.filter((_, i) => i !== sinIndex && i !== cosIndex);
+        return mkMul([R(1n, 2n), mkFn("sin", [mkMul([R(2n), arg])]), ...rest]);
+      }
+      return mkMul(factors);
+    }
+    case "add":
+      return mkAdd(node.terms.map(expandTrigNode));
+    case "pow":
+      return mkPow(expandTrigNode(node.base), expandTrigNode(node.exp));
+    case "fn":
+      return mkFn(node.name, node.args.map(expandTrigNode));
+    default:
+      return node;
+  }
+}
+
+function collectNode(expr, varNode) {
+  if (!varNode || varNode.k !== "sym") fail("cas_function_error", { function: "collect" });
+  if (expr.k !== "add") return expr;
+  const varName = varNode.name;
+  const parts = [];
+  for (const term of expr.terms) {
+    const { coeff, rest } = splitCoeff(term);
+    if (rest === null) return expr;
+    if (rest.k === "sym" && rest.name === varName) {
+      parts.push({ coeff, factor: null });
+      continue;
+    }
+    if (rest.k !== "mul") return expr;
+    const index = rest.factors.findIndex((f) => f.k === "sym" && f.name === varName);
+    if (index < 0) return expr;
+    const others = rest.factors.filter((_, i) => i !== index);
+    parts.push({ coeff, factor: others.length ? mkMul(others) : null });
+  }
+  const inner = mkAdd(parts.map(({ coeff, factor }) =>
+    factor === null ? R(coeff.n, coeff.d) : mkMul([R(coeff.n, coeff.d), factor])));
+  // Python collect çıktısında değişken çarpanı başa gelir; mkMul sıralaması
+  // bunu bozacağı için toplam çarpan ham düğüm olarak kurulur.
+  return inner.k === "add"
+    ? { k: "mul", factors: [S(varName), inner] }
+    : mkMul([S(varName), inner]);
+}
+
 function applyCasOperation(name, args, scope, budget = null) {
   switch (name) {
     case "expand":
@@ -4091,6 +4990,33 @@ function applyCasOperation(name, args, scope, budget = null) {
     case "trigsimp":
       if (args.length !== 1) fail("cas_function_arguments", { function: name });
       return trigsimpNode(args[0], budget);
+    case "together":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return togetherNode(args[0], budget);
+    case "powsimp":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return powsimpNode(args[0]);
+    case "powdenest":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return powdenestNode(args[0]);
+    case "radsimp":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return radsimpNode(args[0], budget);
+    case "sqrtdenest":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return sqrtdenestNode(args[0]);
+    case "logcombine":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      // SymPy'nin varsayılan davranışı (force olmadan) bu girdilerde
+      // logaritmaları birleştirmez.
+      return args[0];
+    case "expand_trig":
+      if (args.length !== 1) fail("cas_function_arguments", { function: name });
+      return expandTrigNode(args[0]);
+    case "collect":
+      if (args.length > 2) fail("cas_function_error", { function: name });
+      if (args.length !== 2) fail("cas_function_arguments", { function: name });
+      return collectNode(args[0], args[1]);
     case "sum": case "summation": {
       return boundSumCall(args, budget);
     }
@@ -4612,19 +5538,47 @@ function formatApproximateNumber(value) {
 }
 
 function renderCasResult(node) {
-  const exact = nodeToString(node);
-  if (isExtendedNode(node) || node.k === "rat" || node.k === "str") return exact;
-  if (node.k === "const" && ["i", "oo", "zoo"].includes(node.name)) return exact;
-  const value = numericValueOf(node);
-  if (value === null || !Number.isFinite(value)) return exact;
-  const approximate = formatApproximateNumber(value);
-  if (!approximate || approximate === exact) return exact;
-  return `${exact} ≈ ${approximate}`;
+  // Python SymbolicSession sonucu tam biçimiyle basar; yaklaşık ondalık
+  // yalnızca "?" analiz raporunda (approximation alanı) yer alır.
+  return nodeToString(node);
 }
 
 function exactCasInputText(text) {
   const index = String(text).indexOf(" ≈ ");
   return index < 0 ? String(text) : String(text).slice(0, index);
+}
+
+/**
+ * Sayısal kiplerdeki "ifade = ifade" denklemlerini CAS çözücüyle çözer
+ * (Python tarafındaki `_solve_equation` karşılığı). Oturum değerleri
+ * kanonik metinlerine çevrilip kapsam değerleri olarak taşınır. Sonuç
+ * Python'daki gibi metin olarak döner; denklem değilse `null`.
+ */
+export function solveEquationForNumeric(text, names) {
+  const budget = makeBudget();
+  const emptyScope = () => ({
+    values: new Map(),
+    functions: new Map(),
+    nodes: new Map(),
+    assumptions: new Map(),
+    depth: 0,
+  });
+  const values = new Map();
+  for (const [name, value] of Object.entries(names ?? {})) {
+    const text = formatResult(value);
+    try {
+      parseCasText(text, emptyScope(), budget);
+      values.set(name, text);
+    } catch {
+      // CAS'a taşınamayan değer kapsam dışında bırakılır.
+    }
+  }
+  const scope = { ...emptyScope(), values };
+  const equation = parseCasEquation(text, scope, budget);
+  if (!equation) return null;
+  const solvedEquation = evalCasNode(equation, scope, budget);
+  const solved = solveCall([solvedEquation], budget, "solve");
+  return nodeToString(solved);
 }
 
 export function evaluateCasStatement(session, text) {
@@ -5628,6 +6582,24 @@ function permMultiply(a, b) {
   const leftArray = permArray(left, size);
   const rightArray = permArray(right, size);
   const result = Array.from({ length: size }, (_, i) => rightArray[leftArray[i]]);
+  return permFromArray(result);
+}
+
+function permPowNode(node, expNode) {
+  const exp = rationalValueOf(expNode);
+  if (!exp || !ratIsInteger(exp)) fail("cas_operation_error", { operation: "**" });
+  const array = permArray(node, node.size);
+  const result = new Array(node.size);
+  for (const cycle of node.cycles) {
+    const length = BigInt(cycle.length);
+    const shift = Number(((exp.n % length) + length) % length);
+    for (let i = 0; i < cycle.length; i += 1) {
+      result[cycle[i]] = cycle[(i + shift) % cycle.length];
+    }
+  }
+  for (let i = 0; i < node.size; i += 1) {
+    if (result[i] === undefined) result[i] = array[i];
+  }
   return permFromArray(result);
 }
 

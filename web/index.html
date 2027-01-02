@@ -81,6 +81,11 @@
   .chip:hover { border-color: var(--accent-2); }
   .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #111; font-weight: 600; }
   .toolbar .spacer { flex: 1; }
+  .toolbar select {
+    font: inherit; font-size: .85rem; cursor: pointer;
+    background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 999px; padding: 5px 8px;
+  }
   .funcs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 4px; }
   .funcs button {
     font: inherit; font-size: .85rem; cursor: pointer;
@@ -210,6 +215,26 @@
       <span class="precision-field" id="precisionField" hidden>
         <label for="precisionInput">basamak</label>
         <input id="precisionInput" type="number" min="2" max="1000" step="1" value="50" inputmode="numeric" aria-label="Ondalık basamak sayısı">
+      </span>
+      <span class="precision-field" id="styleField">
+        <label for="styleSelect">sayı biçimi</label>
+        <select id="styleSelect" aria-label="Ondalık sayı biçimi (Python --number-style)">
+          <option value="point">1.5</option>
+          <option value="comma">1,5</option>
+          <option value="auto">auto</option>
+          <option value="grouped-point">1,000.5</option>
+          <option value="grouped-comma">1.000,5</option>
+        </select>
+      </span>
+      <span class="precision-field" id="bitWidthField" hidden>
+        <label for="bitWidthSelect">bit</label>
+        <select id="bitWidthSelect" aria-label="Bit genişliği (Python --bit-width)">
+          <option value="">auto</option>
+          <option value="8">8</option>
+          <option value="16">16</option>
+          <option value="32">32</option>
+          <option value="64">64</option>
+        </select>
       </span>
       <button type="button" class="chip" id="casToggle" aria-pressed="false" title="Sembolik CAS: solve, diff, integrate, factor, expand">CAS</button>
       <span class="spacer"></span>

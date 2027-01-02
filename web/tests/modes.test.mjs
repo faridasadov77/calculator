@@ -269,3 +269,57 @@ test("kip ve basamak localStorage'a yazılır ve geri yüklenir", async () => {
   assert.equal(reloaded("precisionInput").value, "12");
   assert.deepEqual(press(reloaded, "1/7").result, "0.142857142857");
 });
+
+test("sayı biçimi seçimi oturumu yeniler, saklanır ve geri yüklenir", async () => {
+  const storage = memoryStorage();
+  const dom = await loadApp(storage);
+  assert.equal(dom("styleSelect").value, "point");
+
+  dom("styleSelect").value = "comma";
+  dom("styleSelect").dispatch("change");
+  assert.equal(press(dom, "1,5").result, "1.5");
+  assert.equal(press(dom, "max(1;2)").result, "2");
+
+  const saved = JSON.parse(storage.map.get(STORAGE_KEY));
+  assert.equal(saved.numberStyle, "comma");
+
+  const reloaded = await loadApp(storage);
+  assert.equal(reloaded("styleSelect").value, "comma");
+  assert.equal(press(reloaded, "2,5").result, "2.5");
+});
+
+test("geçersiz sayı biçimi hatası gösterilir ve seçim geri alınır", async () => {
+  const dom = await loadApp(memoryStorage());
+  dom("styleSelect").value = "nokta";
+  dom("styleSelect").dispatch("change");
+  assert.equal(dom("styleSelect").value, "point");
+  assert.notEqual(dom("error").textContent, "");
+});
+
+test("bit genişliği seçimi taban gösterimini doldurur ve saklanır", async () => {
+  const storage = memoryStorage();
+  const dom = await loadApp(storage);
+  assert.equal(dom("bitWidthField").hidden, true);
+
+  dom("basesToggle").dispatch("click");
+  assert.equal(dom("bitWidthField").hidden, false);
+  press(dom, "255");
+  const unpadded = dom("bases").textContent;
+  assert.ok(unpadded.includes("11111111"), unpadded);
+
+  dom("bitWidthSelect").value = "8";
+  dom("bitWidthSelect").dispatch("change");
+  const padded = dom("bases").textContent;
+  assert.ok(padded.includes("11111111"), padded);
+  press(dom, "5");
+  const five = dom("bases").textContent;
+  assert.ok(five.includes("00000101"), five);
+
+  const saved = JSON.parse(storage.map.get(STORAGE_KEY));
+  assert.equal(saved.basesBitWidth, 8);
+
+  const reloaded = await loadApp(storage);
+  assert.equal(reloaded("bitWidthSelect").value, "8");
+  press(reloaded, "5");
+  assert.ok(reloaded("bases").textContent.includes("00000101"), reloaded("bases").textContent);
+});

@@ -165,7 +165,7 @@ test("CAS: cebir, çarpanlara ayırma, sadeleştirme", () => {
 
 test("CAS: türev, integral, limit, seri", () => {
   assert.equal(value({ cas: true }, "diff(x^3 + 2*x, x)"), "3*x^2 + 2");
-  assert.equal(value({ cas: true }, "diff(sin(x)*x, x)"), "cos(x)*x + sin(x)");
+  assert.equal(value({ cas: true }, "diff(sin(x)*x, x)"), "x*cos(x) + sin(x)");
   assert.equal(value({ cas: true }, "integrate(x^2, x)"), "x^3/3");
   assert.equal(value({ cas: true }, "integrate(1/x, x)"), "log(x)");
   assert.equal(value({ cas: true }, "integrate(1/(x^2 + 1), x)"), "atan(x)");
@@ -179,7 +179,7 @@ test("CAS: denklem çözme ve üstel denklemler", () => {
   assert.equal(value({ cas: true }, "x^2 - 5*x + 6 = 0"), "[2, 3]");
   assert.equal(value({ cas: true }, "solve(x^2 - 2 = 0, x)"), "[-sqrt(2), sqrt(2)]");
   assert.equal(value({ cas: true }, "solve(x^3 - 6*x^2 + 11*x - 6, x)"), "[1, 2, 3]");
-  assert.equal(value({ cas: true }, "solve(x^2 + 1, x)"), "[i, -i]");
+  assert.equal(value({ cas: true }, "solve(x^2 + 1, x)"), "[I, -I]");
   assert.equal(value({ cas: true }, "solve(2^x = 8, x)"), "[3]");
   assert.equal(value({ cas: true }, "nsolve(x^2 - 2, x, 1)"), "1.41421356237310");
 });
@@ -356,4 +356,59 @@ test("araç şeması: her araç benzersiz kimlik ve alan anahtarına sahip", () 
     }
   }
   assert.ok(ids.size >= 15, "beklenen araç sayısı");
+});
+// ---------------------------------------------------------------------------
+// CAS: yeni işlemler ve toplamlar (Python SymbolicSession paritesi)
+// ---------------------------------------------------------------------------
+
+test("CAS: together/powsimp/powdenest/radsimp/sqrtdenest/logcombine/expand_trig/collect", () => {
+  assert.equal(value({ cas: true }, "together(1/x + 1/y)"), "(x + y)/(x*y)");
+  assert.equal(value({ cas: true }, "together(sin(x)/x + 1/x)"), "(sin(x) + 1)/x");
+  assert.equal(value({ cas: true }, "powsimp((x^2)^3)"), "x^6");
+  assert.equal(value({ cas: true }, "powsimp(x^x * x)"), "x^(x + 1)");
+  assert.equal(value({ cas: true }, "powsimp(exp(x)*exp(2*x))"), "exp(3*x)");
+  assert.equal(value({ cas: true }, "powdenest((x^2)^(1/2))"), "sqrt(x^2)");
+  assert.equal(value({ cas: true }, "powdenest((exp(x))^2)"), "exp(2*x)");
+  assert.equal(value({ cas: true }, "radsimp(1/(1 + sqrt(2)))"), "-1 + sqrt(2)");
+  assert.equal(value({ cas: true }, "radsimp(2/(3 + sqrt(5)))"), "(3 - sqrt(5))/2");
+  assert.equal(value({ cas: true }, "sqrtdenest(sqrt(5 + 2*sqrt(6)))"), "sqrt(2) + sqrt(3)");
+  assert.equal(value({ cas: true }, "logcombine(2*log(x))"), "2*log(x)");
+  assert.equal(value({ cas: true }, "expand_trig(sin(x)*cos(x))"), "sin(2*x)/2");
+  assert.match(value({ cas: true }, "collect(x*y + x^2*y, y)"), /^y\*/);
+});
+
+test("CAS: summation geometrik, harmonik ve polinom toplamları", () => {
+  assert.equal(value({ cas: true }, "summation(1/2^k, (k, 1, oo))"), "1");
+  assert.equal(value({ cas: true }, "summation(1/2^k, (k, 0, oo))"), "2");
+  assert.equal(value({ cas: true }, "summation(k/2^k, (k, 1, oo))"), "2");
+  assert.equal(value({ cas: true }, "summation(1/k, (k, 1, oo))"), "oo");
+  assert.equal(value({ cas: true }, "summation(1/k^2, (k, 1, oo))"), "pi^2/6");
+  assert.equal(value({ cas: true }, "summation(k, (k, 1, 5))"), "15");
+  assert.equal(value({ cas: true }, "summation(k, (k, 1, n))"), "n^2/2 + n/2");
+  assert.equal(value({ cas: true }, "summation(k^2, (k, 1, n))"), "n^3/3 + n^2/2 + n/6");
+});
+
+test("CAS: genişletilmiş türevler ve özel fonksiyonlar", () => {
+  assert.equal(value({ cas: true }, "diff(sec(x), x)"), "tan(x)*sec(x)");
+  assert.equal(value({ cas: true }, "diff(csc(x), x)"), "-cot(x)*csc(x)");
+  assert.equal(value({ cas: true }, "diff(coth(x), x)"), "-1/sinh(x)^2");
+  assert.equal(value({ cas: true }, "diff(asinh(x), x)"), "1/sqrt(x^2 + 1)");
+  assert.equal(value({ cas: true }, "diff(acosh(x), x)"), "1/(sqrt(x + 1)*sqrt(x - 1))");
+  assert.equal(value({ cas: true }, "diff(erfc(x), x)"), "-2*exp(-x^2)/sqrt(pi)");
+  assert.equal(value({ cas: true }, "sinc(0)"), "1");
+  assert.equal(value({ cas: true }, "sinc(pi)"), "0");
+  assert.equal(value({ cas: true }, "gamma(5)"), "24");
+  assert.equal(value({ cas: true }, "fibonacci(10)"), "55");
+  assert.equal(value({ cas: true }, "catalan()"), "Catalan"); // Python çıplak catalan'da function_parenthesis verir
+  assert.equal(value({ cas: true }, "root(27, 3)"), "3");
+  assert.equal(value({ cas: true }, "rf(5, 3)"), "210");
+  assert.equal(value({ cas: true }, "conjugate(1 + 2*i)"), "1 - 2*I");
+  assert.equal(value({ cas: true }, "arg(1 + 2*i)"), "atan(2)");
+  assert.equal(value({ cas: true }, "re(3 + 4*i)"), "3");
+  assert.equal(value({ cas: true }, "im(3 + 4*i)"), "4");
+});
+
+test("CAS: hipergeometrik argüman hataları Python kodlarıyla aynı", () => {
+  assert.equal(error({ cas: true }, "hyper((1, 1), (2,), x)").code, "cas_invalid_matrix");
+  assert.equal(error({ cas: true }, "hyper(1, 2, x)").code, "invalid_number");
 });

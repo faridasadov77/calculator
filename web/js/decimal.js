@@ -1303,7 +1303,7 @@ export function evalDecimalRpn(rpn, { ctx, angleUnit = "radians", displayRoots =
  */
 export function evaluateDecimalExpression(
   expr,
-  { names = null, precision = null, angleUnit = "radians", displayRoots = true } = {},
+  { names = null, precision = null, angleUnit = "radians", displayRoots = true, numberStyle = "point" } = {},
 ) {
   const digits = validatePrecision(precision);
   if (digits === null) fail("precision_range", { minimum: MIN_DECIMAL_PRECISION, maximum: MAX_DECIMAL_PRECISION });
@@ -1326,7 +1326,7 @@ export function evaluateDecimalExpression(
   }
   const presence = Object.create(null);
   for (const name of Object.keys(values)) presence[name] = 0;
-  const tokens = insertImplicitMultiplication(tokenize(expr, { names: presence, rawNumbers: true }));
+  const tokens = insertImplicitMultiplication(tokenize(expr, { names: presence, rawNumbers: true, numberStyle }));
   validateTokens(tokens);
   const rpn = toRpn(tokens, {
     values,

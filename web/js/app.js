@@ -4,7 +4,7 @@
  */
 import {
   Session, formatResult, formatIntegerBases, FUNCTIONS, CONSTANTS, CalcError,
-  validatePrecisionOption,
+  validatePrecisionOption, validateNumberStyle,
 } from "./engine.js";
 import { TOOL_SPECS, runTool } from "./tools.js";
 import { Decimal } from "./decimal.js";
@@ -28,6 +28,9 @@ const decimalToggle = $("decimalToggle");
 const casToggle = $("casToggle");
 const precisionField = $("precisionField");
 const precisionInput = $("precisionInput");
+const styleSelect = $("styleSelect");
+const bitWidthField = $("bitWidthField");
+const bitWidthSelect = $("bitWidthSelect");
 const toolChips = $("toolChips");
 const toolForm = $("toolForm");
 const toolResult = $("toolResult");
@@ -190,6 +193,8 @@ let lastValue = null;
 // (Python CLI'daki --complex / --precision / --cas kurallarıyla aynı).
 let mode = "standard";
 let precision = 50;
+let numberStyle = "point";
+let basesBitWidth = null;
 let activeToolId = TOOL_SPECS[0].id;
 // Kip değişimlerinde kaybolmaması için değişkenlerin taşınabilir kopyası:
 // bir kip uyumsuz bir değeri (ör. CAS'taki sembolik metni ondalık kipte)
@@ -243,6 +248,8 @@ function persist() {
       angleUnit: session.angleUnit,
       mode,
       precision,
+      numberStyle,
+      basesBitWidth,
       variables,
       ans,
       historyValues: reversedHistory.reverse(),
@@ -265,6 +272,8 @@ function persist() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         angleUnit: session.angleUnit,
+        numberStyle,
+        basesBitWidth,
         variables,
         ans,
         historyValues: [],
@@ -288,11 +297,18 @@ function restore() {
     precision = Number.isInteger(data.precision) && data.precision >= 2 && data.precision <= 1000
       ? data.precision
       : 50;
+    try {
+      numberStyle = validateNumberStyle(data.numberStyle);
+    } catch {
+      numberStyle = "point";
+    }
+    basesBitWidth = [8, 16, 32, 64].includes(data.basesBitWidth) ? data.basesBitWidth : null;
     const restored = new Session({
       angleUnit: data.angleUnit === "degrees" ? "degrees" : "radians",
       precision: mode === "decimal" ? precision : null,
       complex: mode === "complex",
       cas: mode === "cas",
+      numberStyle,
     });
     if (Array.isArray(data.variables)) {
       for (const entry of data.variables.slice(0, MAX_STORED_ITEMS)) {
@@ -333,6 +349,8 @@ function restore() {
   } catch {
     mode = "standard";
     precision = 50;
+    numberStyle = "point";
+    basesBitWidth = null;
     session = new Session();
     historyItems = [];
     showBases = false;
@@ -419,6 +437,7 @@ function rebuildSession() {
     precision: mode === "decimal" ? precision : null,
     complex: mode === "complex",
     cas: mode === "cas",
+    numberStyle,
   });
   const source = variableArchive.size ? variableArchive : previous.variables;
   for (const [name, value] of source) {
@@ -517,6 +536,10 @@ function renderModes() {
   precisionField.hidden = mode !== "decimal";
   const text = String(precision);
   if (precisionInput.value !== text) precisionInput.value = text;
+  if (styleSelect.value !== numberStyle) styleSelect.value = numberStyle;
+  bitWidthField.hidden = !showBases;
+  const widthText = basesBitWidth === null ? "" : String(basesBitWidth);
+  if (bitWidthSelect.value !== widthText) bitWidthSelect.value = widthText;
 }
 
 function renderAll() {
@@ -551,7 +574,7 @@ function showBasesFor(value) {
     return `${bits} bit: taban gösterimi ${MAX_BASE_BITS} bit üzerinde kısaltıldı`;
   }
   try {
-    return formatIntegerBases(value);
+    return formatIntegerBases(value, { bitWidth: basesBitWidth });
   } catch {
     return "";
   }
@@ -624,6 +647,7 @@ function calculate() {
     basesEl.textContent = "";
     lastValue = null;
     renderVars();
+    persist();
     return;
   }
   const shown = session.lastAssignment ? `${session.lastAssignment} = ${text}` : text;
@@ -940,12 +964,34 @@ precisionInput.addEventListener("change", () => {
   }
 });
 
+styleSelect.addEventListener("change", () => {
+  try {
+    numberStyle = validateNumberStyle(styleSelect.value);
+    styleSelect.value = numberStyle;
+    errorEl.textContent = "";
+    rebuildSession();
+    persist();
+  } catch (err) {
+    styleSelect.value = numberStyle;
+    errorEl.textContent = err instanceof CalcError ? err.message : "Geçersiz sayı biçimi";
+  }
+});
+
+bitWidthSelect.addEventListener("change", () => {
+  const parsed = bitWidthSelect.value === "" ? null : Number(bitWidthSelect.value);
+  basesBitWidth = [8, 16, 32, 64].includes(parsed) ? parsed : null;
+  bitWidthSelect.value = basesBitWidth === null ? "" : String(basesBitWidth);
+  persist();
+  basesEl.textContent = showBasesFor(lastValue);
+});
+
 toolForm.addEventListener("submit", runActiveTool);
 
 basesToggle.addEventListener("click", () => {
   showBases = !showBases;
   persist();
   renderBasesToggle();
+  renderModes();
   // Geçerli sonucun taban gösterimi hemen tazelenir; yeniden hesaplama
   // gerekmez ve sonuç yoksa alan boş kalır.
   basesEl.textContent = showBasesFor(lastValue);

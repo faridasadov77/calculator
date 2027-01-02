@@ -83,6 +83,19 @@ diğerlerini kapatır, aynı çipe tekrar tıklamak standart kipe döner.
 | **Ondalık** | İfadeler 2–1000 basamaklı ondalık aritmetikle hesaplanır (varsayılan 50) | `1/3` → `0.333…` (50 basamak), `0.1+0.2` → `0.3` |
 | **CAS** | Semboller, denklemler, türev/integral/limit/seri, `f(a,b) := …`, `?` raporu | `x^2-5*x+6 = 0` → `[2, 3]`, `diff(sin(x)*x, x)` |
 
+**Sayı biçimi** seçici (Python `--number-style`) ondalık/binlik
+ayırıcı kuralını belirler: `1.5` (point, varsayılan), `1,5` (comma),
+`auto` (iki biçimi de kabul eder, belirsiz `1,000` reddedilir), `1,000.5`
+(grouped-point) ve `1.000,5` (grouped-comma). Virgül biçiminde boşluklu
+yazım da tek sayı sayılır (`1, 5` = 1.5); fonksiyon argümanları biçime
+göre `,` ya da `;` ile ayrılır. Seçim kaydedilir ve tüm kiplerde geçerlidir.
+
+Sonucun ardına `?` eklemek sayıyı sorgular (Python `describe_number`):
+`42?` → tip, işaret, bit uzunluğu, 2'lik/8'lik/16'lık gösterim ve
+asal çarpanlar raporlanır. Rapor zincirlenmez; altındaki değer `ans`'e
+yazılır. Standart kiplerde `x + 1 = 0` gibi denklemler de CAS çözücüyle
+çözülür (`[-1]`, `x^2 + 1 = 0` → `[I, -I]`).
+
 Birim dönüşümü her kipte çalışır: `değer birim to birim` (`to`, `→`, `->`):
 `1 km to mi`, `32 F to C`, `1 kWh to J`, `2+3 km to m`.
 
@@ -169,9 +182,10 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
   sıkı bağlanır (`*u`, öncelik 10), bu yüzden `1/2MB` → `4.768e-07` ve
   `√3MB` → `√(3MB)`; sıradan örtük çarpma (`1/2pi`) `*` önceliğinde kalır.
 - **Taban gösterimi:** 2'lik/16'lık düğmesi geçerli sonucu yeniden hesaplamadan
-  tazeler. 256 bitten uzun tam sayılarda (`10000!`) tam onaltılık/ikilik metin
-  yerine bit sayısını içeren kısa bir özet gösterilir; `formatIntegerBases`
-  API'si sınırsız kalır.
+  tazeler; açıkken beliren **bit** seçici (8/16/32/64, Python `--bit-width`)
+  gösterimi sıfırlarla doldurur, `auto` doğal uzunluğu kullanır. 256 bitten
+  uzun tam sayılarda (`10000!`) tam onaltılık/ikilik metin yerine bit sayısını
+  içeren kısa bir özet gösterilir; `formatIntegerBases` API'si sınırsız kalır.
 - **`who`/`who_ls`:** Bilgi komutudur; sonuç gösterilir ama girdiye zincirlenmez
   ve geçmişe yazılmaz (Python'da `_commit` çağrılmadığı için `ans`/geçmiş
   değişmez, web arayüzü de bunu `session.lastInfo` ile ayırır). Boş liste
@@ -185,9 +199,9 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
 - **Toplamlar:** `variance`/`stdev` gibi ara float dönüşümü yapan toplu
   fonksiyonlar, float aralığı dışındaki BigInt girdilerinde taşma hatası
   verir (diğer toplu fonksiyonlar BigInt'i korur).
-- **Virgül:** Fonksiyon çağrısı dışında `1,5` biçimi hata verir (Python AUTO
-  biçimiyle aynı yönde); ondalık ayırıcı olarak `.` kullanın. Fonksiyon
-  argümanları hem `,` hem `;` ile ayrılabilir.
+- **Virgül:** Varsayılan `point` biçiminde fonksiyon çağrısı dışında
+  `1,5` yazımı hata verir; **sayı biçimi** seçiciden `comma`/`auto`/
+  `grouped-*` biçimleri de seçilebilir (bkz. "Kipler ve yeni özellikler").
 - **Ondalık hassasiyet (`Ondalık` + basamak kutusu):** Python'daki
   `precision` (2–1000 basamak) artık web sürümünde de var ve BigInt tabanlı
   `decimal.js` ile hesaplanır. Çıktı biçimi Python'un `_format_decimal`
@@ -202,19 +216,32 @@ Bu denetim CI'da **Web engine tests and parity** işiyle her pull request'te
   (binary64) üretilir ve `{re}{+/-}{im}i` biçiminde yazılır (`0+1i`,
   `-3+4i`). Yalnızca radyan; `log(8, 2)` gibi tabanlı logaritma ve derece
   modu desteklenmez (`complex_unsupported`).
+- **Sayı sorgusu (`?`):** Standart/ondalık kiplerde `42?` raporu Python'un
+  `describe_number` çıktısıyla aynı alanları verir (karmaşık kipte `?`
+  desteklenmez, Python'daki gibi `invalid_character`). CAS `?` raporu
+  ayrıca `approximation` alanı içerir.
 - **Sembolik CAS (`CAS`):** `cas.py` (SymPy) yerine kendi yazdığımız
   sembolik çekirdek kullanılır. Desteklenenler: rasyonel polinomlarda
   açma/çarpanlara ayırma/sadeleştirme/kısmi kesirler, karesal-kübik
   rasyonel kökler, temel trigonometrik özdeşlikler (`sin^2+cos^2 → 1`),
-  polinom ve temel aşkın türevler, polinom + `1/(ax+b)`, `1/(x^2+a^2)`,
-  `c/(ax+b)^m`, kısmi kesirli rasyonel integraller, `a^(bx+c) = d` üstel
-  denklemleri, sonlu/sonsuz limitler (rasyonel Laurent baş terimi ve
-  pay/payda Taylor serisiyle), Taylor serileri ve `?` analiz raporu.
-  Desteklenmeyenler: genel sembolik integrasyon (ör. `x*exp(x)`), çok
+  polinom ve temel aşkın türevler (ters trigonometrik/hiperbolik ve
+  `sinc`/`erf` dahil), polinom + `1/(ax+b)`, `1/(x^2+a^2)`,
+  `c/(ax+b)^m`, kısmi kesirli rasyonel integraller ve basit parçalı
+  integrasyon (ör. `x*exp(x)`), `a^(bx+c) = d` üstel denklemleri,
+  sonlu/sonsuz limitler (rasyonel Laurent baş terimi ve
+  pay/payda Taylor serisiyle), Taylor serileri, `together`/`powsimp`/
+  `powdenest`/`radsimp`/`sqrtdenest`/`logcombine`/`expand_trig`/`collect`
+  dönüşümleri, geometrik/harmonik/polinom toplamları
+  (`summation(1/2^k, (k, 1, oo))` → `1`, `summation(k, (k, 1, n))` →
+  `n^2/2 + n/2`) ve `?` analiz raporu.
+  Desteklenmeyenler: genel sembolik integrasyon (ör. `exp(x^2)`), çok
   değişkenli denklem sistemleri, `tan(pi/2)` gibi kutup limitleri
-  (`cas_operation_error`/`division_zero`), özel fonksiyonlar ve matrisler.
-  Tek bağımsız değişkenli `diff(expr)` / `integrate(expr)` / `apart(expr)`
-  değişkeni kendisi çıkarır (Python'da `diff(expr)` hata verir).
+  (`cas_operation_error`/`division_zero`), özel fonksiyonların genel
+  değerlendirilmesi ve matrisler. Tek bağımsız değişkenli
+  `diff(expr)` / `integrate(expr)` / `apart(expr)` değişkeni kendisi
+  çıkarır (Python'da `diff(expr)` hata verir). CAS sonuçları tam biçimle
+  basılır; yaklaşık ondalık yalnızca `?` raporundaki `approximation`
+  alanındadır.
 - **Birim dönüşümü:** sonuç 50 basamaklı bir `Decimal`'dir ve `x = 5 km to mi`
   gibi atamalarda saklanır. Standart kipte böyle bir değişken sonraki bir
   ifadede binary64'e indirgenir (`x * 2` → `6.2137119223733395`); ondalık

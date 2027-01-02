@@ -9,6 +9,8 @@ import {
   formatResult,
   formatIntegerBases,
   CalcError,
+  describeNumber,
+  validateNumberStyle,
 } from "../js/engine.js";
 
 const evalText = (expr, options) => formatResult(evaluateExpression(expr, options));
@@ -385,4 +387,144 @@ test("büyük üsler ayırmadan önce overflow verir", () => {
   const big = evaluateExpression("171!");
   assert.equal(evaluateExpression("(171!)**2"), big * big);
   assert.equal(evaluateExpression("2**100"), 2 ** 100);
+});
+
+
+test("sayı biçimleri: point/comma/auto/grouped (Python --number-style)", () => {
+  const val = (style, expr) => formatResult(evaluateExpression(expr, { numberStyle: style }));
+  const code = (style, expr) => {
+    try {
+      evaluateExpression(expr, { numberStyle: style });
+      return null;
+    } catch (err) {
+      return err.code;
+    }
+  };
+  // point (varsayılan)
+  assert.equal(val("point", "1.5"), "1.5");
+  assert.equal(code("point", "1,5"), "separator");
+  assert.equal(code("point", "1,000"), "separator");
+  assert.equal(code("point", "1.000.000"), "grouping");
+  assert.equal(code("point", "max(1;2)"), "invalid_character");
+  assert.equal(val("point", "max(1,2)"), "2");
+  // comma
+  assert.equal(val("comma", "1,5"), "1.5");
+  assert.equal(val("comma", "1,000"), "1"); // 1,000 ondalık virgülle 1.0 demektir
+  assert.equal(code("comma", "1.5"), "separator");
+  assert.equal(code("comma", "1.000"), "grouping");
+  assert.equal(val("comma", "max(1;2)"), "2");
+  assert.equal(code("comma", "max(1,2)"), "function_arity");
+  assert.equal(code("comma", "max(1, 2)"), "function_arity");
+  assert.equal(val("comma", "1 ,5"), "1.5");
+  assert.equal(val("comma", "1, 5"), "1.5");
+  assert.equal(val("comma", "1 , 5"), "1.5");
+  assert.equal(val("comma", "1, 5e2"), "150");
+  assert.equal(code("comma", "1,"), "invalid_character");
+  // auto
+  assert.equal(val("auto", "1,5"), "1.5");
+  assert.equal(val("auto", "1.5"), "1.5");
+  assert.equal(code("auto", "1,000"), "ambiguous");
+  assert.equal(code("auto", "1.000"), "ambiguous");
+  assert.equal(code("auto", "12,345"), "ambiguous");
+  assert.equal(val("auto", "1.000.000"), "1000000");
+  assert.equal(val("auto", "1.000,5"), "1000.5");
+  assert.equal(code("auto", "max(1,2)"), "function_arity");
+  assert.equal(code("auto", "1, 5"), "invalid_character");
+  assert.equal(val("auto", "max(1, 2)"), "2");
+  // grouped-point
+  assert.equal(val("grouped-point", "1,000"), "1000");
+  assert.equal(val("grouped-point", "1,000.5"), "1000.5");
+  assert.equal(code("grouped-point", "1,5"), "invalid_number");
+  assert.equal(code("grouped-point", "max(1,2)"), "invalid_number");
+  assert.equal(val("grouped-point", "max(1;2)"), "2");
+  // grouped-comma
+  assert.equal(val("grouped-comma", "1,5"), "1.5");
+  assert.equal(val("grouped-comma", "1.000"), "1000");
+  assert.equal(val("grouped-comma", "1.000,5"), "1000.5");
+  assert.equal(code("grouped-comma", "1.5"), "invalid_number");
+  assert.equal(code("grouped-comma", "max(1,2)"), "function_arity");
+  assert.equal(val("grouped-comma", "1,"), "1");
+  assert.equal(code("grouped-comma", "1, 5"), "missing_operator");
+  assert.equal(code("grouped-comma", "max(1, 2)"), "missing_operator");
+  assert.equal(code("grouped-comma", "1 ,5"), "invalid_character");
+  // bilinmeyen biçim ve oturum bağlantısı
+  assert.throws(() => validateNumberStyle("nokta"), (e) => e.code === "unknown_style");
+  assert.throws(() => new Session({ numberStyle: "virgul" }), (e) => e.code === "unknown_style");
+  const s = new Session({ numberStyle: "comma" });
+  assert.equal(s.evaluate("1,5 + 1"), 2.5);
+});
+
+test("sorgu (?): sayı raporu ve ans davranışı (Python describe_number)", () => {
+  const s = new Session();
+  const report = s.evaluate("42?");
+  assert.equal(report.type, "float");
+  assert.equal(report.value, 42);
+  assert.equal(report.is_integer, true);
+  assert.equal(report.is_finite, true);
+  assert.equal(report.bit_length, 6);
+  assert.equal(report.sign, 1);
+  assert.equal(report.hex, "2a");
+  assert.deepEqual(report.factorint, { "2": 1, "3": 1, "7": 1 });
+  assert.equal(s.ans, 42); // değer ans'e yazılır; raporun kendisi saklanmaz
+  assert.equal(s.lastInfo, true);
+  assert.match(formatResult(report), /factorint: \{2: 1, 3: 1, 7: 1\}/);
+  // tam sayı olmayan ve sıfır
+  assert.equal(s.evaluate("2.5?").is_integer, false);
+  assert.equal(s.evaluate("2.5?").factorint, undefined);
+  const zero = s.evaluate("0?");
+  assert.equal(zero.sign, 0);
+  assert.equal(zero.bit_length, 0);
+  assert.deepEqual(zero.factorint, { "0": 1 });
+  const neg = s.evaluate("-12?");
+  assert.equal(neg.hex, "c");
+  assert.deepEqual(neg.factorint, { "2": 2, "3": 1, "-1": 1 });
+  // BigInt raporu: tip int; 256 bitten büyükte çarpan alanı yoktur
+  const big = s.evaluate("171!?");
+  assert.equal(big.type, "int");
+  assert.equal(big.factorint, undefined);
+  // dizgi değeri: atama sorgusu rapor verir; çıplak dizgi değişkeni
+  // sorgusu da Python gibi invalid_name_value ile başarısız olur
+  const s2 = new Session();
+  const strReport = s2.evaluate("x = to_binary(3)?");
+  assert.equal(strReport.type, "string");
+  assert.equal(strReport.value, "0b11");
+  assert.equal(s2.ans, "0b11");
+  assert.throws(() => s2.evaluate("x?"), (e) => e.code === "invalid_name_value");
+  // atama sorgusu: değişken de yazılır
+  assert.equal(s2.evaluate("y = 7?").value, 7);
+  assert.equal(s2.evaluate("y"), 7);
+  // del sorgusu silinen değeri döndürür ve ans'e yazar
+  assert.equal(s2.evaluate("del y?"), 7);
+  assert.equal(s2.ans, 7);
+  assert.throws(() => s2.evaluate("y"), (e) => e.code === "unknown_name");
+  // who? bilgi sorgusu olarak kalır
+  s2.evaluate("z = 1");
+  assert.match(s2.evaluate("who?"), /z/);
+  assert.equal(s2.lastInfo, true);
+  // describeNumber doğrudan
+  assert.equal(describeNumber(255).binary, "11111111");
+  assert.deepEqual(describeNumber(12).factorint, { "2": 2, "3": 1 });
+});
+
+test("sorgu (?): kiplere göre farklar", () => {
+  const dec = new Session({ precision: 20 });
+  const report = dec.evaluate("42?");
+  assert.equal(report.type, "decimal");
+  assert.equal(report.hex, "2a");
+  assert.deepEqual(report.factorint, { "2": 1, "3": 1, "7": 1 });
+  const cplx = new Session({ complex: true });
+  assert.throws(() => cplx.evaluate("42?"), (e) => e.code === "invalid_character");
+});
+
+test("standart kipte denklem çözümü (Python _solve_equation)", () => {
+  const s = new Session();
+  assert.equal(s.evaluate("x + 1 = 0"), "[-1]");
+  assert.equal(s.ans, "[-1]");
+  assert.equal(s.evaluate("x^2 + 1 = 0"), "[I, -I]");
+  assert.equal(s.evaluate("2 = 3"), "[]");
+  assert.match(s.evaluate("sin(x) = 0"), /pi/);
+  assert.equal(s.evaluate("x = 5"), 5); // atama hâlâ atamadır
+  assert.throws(() => s.evaluate("pi = 3"), (e) => e.code === "reserved_name");
+  const dec = new Session({ precision: 20 });
+  assert.equal(dec.evaluate("x + 1 = 0"), "[-1]");
 });

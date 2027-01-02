@@ -9,7 +9,7 @@
  * değerler) web sürümünde üst/alt taşma hatasına karşılık gelir.
  */
 
-import { evaluateCasStatement } from "./cas.js";
+import { evaluateCasStatement, solveEquationForNumeric } from "./cas.js";
 import { evaluateComplexExpression } from "./complex.js";
 import { evaluateDecimalExpression } from "./decimal.js";
 import { convertUnits, resolveUnit } from "./units.js";
@@ -41,6 +41,9 @@ export const MESSAGES = nullDict({
   empty_expression: "Boş ifade",
   invalid_number: "Geçersiz sayı formatı: '{literal}'",
   separator: "Geçersiz sayı formatı: '{literal}' — onaylanmayan ayırıcı '{separator}'; binlik ayırıcı desteklenmez (bu biçimde); {hint}",
+  grouping: "Geçersiz sayı formatı: '{literal}' — binlik ayırıcı desteklenmez (bu biçimde); {hint}",
+  ambiguous: "Belirsiz sayı: '{literal}' — binlik ayırıcı olarak {thousands}, ondalık ayırıcı olarak {decimal} demek. Ondalık ayırıcıyı açıkça belirtin (Python API'de style='point'/'comma', CLI'de --number-style point/comma); binlik ayırıcı desteklenmez (auto biçiminde).",
+  unknown_style: "Bilinmeyen sayı biçimi: '{style}'",
   invalid_number_value: "Geçersiz sayı",
   underflow: "Sayı sıfıra yuvarlanacak kadar küçük (alt taşma)",
   overflow: "Sayı veya sonuç çok büyük (taşma)",
@@ -95,6 +98,8 @@ export const MESSAGES = nullDict({
   cas_reserved_name: "'{name}' sembol adı olarak kullanılamaz",
   cas_invalid_value: "'{name}' geçerli bir sembolik sayı veya ifade değil",
   cas_result_error: "Sembolik sonuç güvenli biçimde oluşturulamadı",
+  cas_invalid_matrix: "Matris satırları boş hücre içeremez",
+  cas_matrix_shape: "Matris satırlarının sütun sayıları eşit olmalıdır",
 });
 
 export class CalcError extends Error {
@@ -194,6 +199,20 @@ export const ENGINEERING_PREFIXES = nullDict({
   k: 1e3, M: 1e6, G: 1e9, m: 1e-3, u: 1e-6, "µ": 1e-6, μ: 1e-6,
   n: 1e-9, p: 1e-12,
 });
+
+/**
+ * Ondalık sayı biçimleri (Python tarafındaki `NumberStyle`, CLI'da
+ * `--number-style`). "point": 1.5 / "comma": 1,5 / "auto": ikisini de
+ * kabul eder ama üç haneli kesirleri belirsiz sayar / "grouped-point":
+ * 1,000.5 / "grouped-comma": 1.000,5.
+ */
+export const NUMBER_STYLES = ["point", "comma", "auto", "grouped-point", "grouped-comma"];
+
+export function validateNumberStyle(style) {
+  if (style === null || style === undefined) return "point";
+  if (!NUMBER_STYLES.includes(style)) fail("unknown_style", { style: String(style) });
+  return style;
+}
 
 // ---------------------------------------------------------------------------
 // Sayı ayrıştırma (number.py parse_number)
@@ -302,7 +321,10 @@ function isPostfixPercent(source, index) {
  * İfadeyi tokenlara ayırır. `names`, oturum değişkenlerini (ans, _n, ...)
  * bağlar; anahtarlar küçük harfli kanonik addır.
  */
-export function tokenize(expr, { names = null, symbolic = false, symbolicFunctions = null, rawNumbers = false } = {}) {
+export function tokenize(expr, { names = null, symbolic = false, symbolicFunctions = null, rawNumbers = false, numberStyle = "point" } = {}) {
+  const style = validateNumberStyle(numberStyle);
+  const commaArgsep = style === "point" || style === "grouped-point" || style === "auto";
+  const semicolonArgsep = symbolic || style === "comma" || style === "grouped-point" || style === "grouped-comma";
   if (typeof expr !== "string") throw new TypeError("expression must be a string");
   if (expr.length > MAX_EXPRESSION_LENGTH) {
     fail("expression_too_long", { limit: MAX_EXPRESSION_LENGTH });
@@ -318,6 +340,179 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
     tokens.push(token);
     return token;
   };
+
+  const decimalHint = () =>
+    style === "comma" || style === "grouped-comma"
+      ? "ondalık ayırıcı olarak ',' kullanın"
+      : "ondalık ayırıcı olarak '.' kullanın";
+
+  /**
+   * Ondalık hazır bilgisini seçili sayı biçimine göre tarar ve
+   * `{ end, canonical, literal }` döner. `canonical`, '.' ondalık ayırıcılı
+   * metindir; binlik grupları atılmıştır.
+   */
+  function scanMantissa(start) {
+    const digitAt = (idx) => idx < source.length && /[0-9]/.test(source[idx]);
+    const scanChars = (from, re) => {
+      let j = from;
+      while (j < source.length && re.test(source[j])) j += 1;
+      return j;
+    };
+    const exponentEnd = (from) => {
+      let j = from;
+      if (j < source.length && "eE".includes(source[j])) {
+        let k = j + 1;
+        if (k < source.length && "+-".includes(source[k])) k += 1;
+        if (k < source.length && /[0-9_]/.test(source[k])) {
+          while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
+          j = k;
+        }
+      }
+      return j;
+    };
+    const validGroups = (parts) =>
+      parts.length >= 2 &&
+      /^\d{1,3}$/.test(parts[0]) &&
+      parts.slice(1).every((part) => /^\d{3}$/.test(part));
+
+    if (style === "point") {
+      const coreEnd = scanChars(start, /[0-9._]/);
+      const core = source.slice(start, coreEnd);
+      const parts = core.split(".");
+      if (
+        parts.length >= 3 &&
+        /^\d{1,3}$/.test(parts[0]) &&
+        parts.slice(1, -1).every((part) => /^\d{3}$/.test(part)) &&
+        /^\d+$/.test(parts[parts.length - 1])
+      ) {
+        fail("grouping", { literal: core, hint: decimalHint(), position: start });
+      }
+      const end = exponentEnd(coreEnd);
+      return { end, canonical: source.slice(start, end), literal: source.slice(start, end) };
+    }
+
+    if (style === "auto") {
+      let runEnd = start;
+      while (runEnd < source.length) {
+        const c = source[runEnd];
+        if (/[0-9._]/.test(c)) {
+          runEnd += 1;
+          continue;
+        }
+        if (c === "," && runEnd > start && /[0-9]/.test(source[runEnd - 1]) && digitAt(runEnd + 1)) {
+          runEnd += 1;
+          continue;
+        }
+        break;
+      }
+      const core = source.slice(start, runEnd);
+      const end = exponentEnd(runEnd);
+      const expText = source.slice(runEnd, end);
+      const sepIndexes = [];
+      for (let idx = 0; idx < core.length; idx += 1) {
+        if (core[idx] === "." || core[idx] === ",") sepIndexes.push(idx);
+      }
+      if (sepIndexes.length === 0) {
+        return { end, canonical: core + expText, literal: core + expText };
+      }
+      const uniqueSeps = new Set(sepIndexes.map((idx) => core[idx]));
+      if (uniqueSeps.size === 1 && sepIndexes.length >= 2) {
+        const parts = core.split(core[sepIndexes[0]]);
+        if (!validGroups(parts)) {
+          fail("invalid_number", { literal: core, position: start });
+        }
+        return { end, canonical: parts.join("") + expText, literal: core + expText };
+      }
+      const lastSep = sepIndexes[sepIndexes.length - 1];
+      const sepChar = core[lastSep];
+      let intText = core.slice(0, lastSep);
+      const fracText = core.slice(lastSep + 1);
+      if (sepIndexes.length === 1) {
+        if (/^\d{1,3}$/.test(intText) && /^\d{3}$/.test(fracText)) {
+          fail("ambiguous", {
+            literal: core,
+            thousands: intText + fracText,
+            decimal: `${intText}.${fracText}`,
+            position: start,
+          });
+        }
+      } else {
+        const otherSep = sepChar === "," ? "." : ",";
+        const parts = intText.split(otherSep);
+        if (!validGroups(parts)) {
+          fail("invalid_number", { literal: core, position: start });
+        }
+        intText = parts.join("");
+      }
+      return { end, canonical: `${intText}.${fracText}${expText}`, literal: core + expText };
+    }
+
+    if (style === "comma" || style === "grouped-comma") {
+      const coreEnd = scanChars(start, /[0-9._]/);
+      const core = source.slice(start, coreEnd);
+      let j = coreEnd;
+      let fracText = null;
+      // grouped-comma'da virgül, ardında hane olmasa da ondalık ayırıcı
+      // olarak tüketilir ("1," = 1.0; "1, 5" ardışık iki sayı olur).
+      if (source[j] === "," && (digitAt(j + 1) || style === "grouped-comma")) {
+        const fracEnd = scanChars(j + 1, /[0-9_]/);
+        fracText = source.slice(j + 1, fracEnd);
+        j = fracEnd;
+      }
+      const end = exponentEnd(j);
+      const expText = source.slice(j, end);
+      let intDigits = core;
+      if (core.includes(".")) {
+        const parts = core.split(".");
+        if (validGroups(parts)) {
+          if (style === "comma") {
+            fail("grouping", { literal: source.slice(start, end), hint: decimalHint(), position: start });
+          }
+          intDigits = parts.join("");
+        } else if (style === "comma") {
+          fail("separator", { literal: core, separator: ".", hint: decimalHint(), position: start });
+        } else {
+          fail("invalid_number", { literal: core, position: start });
+        }
+      }
+      const canonical = intDigits + (fracText !== null ? `.${fracText}` : "") + expText;
+      return { end, canonical, literal: source.slice(start, end) };
+    }
+
+    // grouped-point: binlik ayırıcı ',', ondalık ayırıcı '.'
+    let runEnd = start;
+    while (runEnd < source.length) {
+      const c = source[runEnd];
+      if (/[0-9._]/.test(c)) {
+        runEnd += 1;
+        continue;
+      }
+      if (c === "," && runEnd > start && /[0-9]/.test(source[runEnd - 1]) && digitAt(runEnd + 1)) {
+        runEnd += 1;
+        continue;
+      }
+      break;
+    }
+    const core = source.slice(start, runEnd);
+    const end = exponentEnd(runEnd);
+    const expText = source.slice(runEnd, end);
+    const dotParts = core.split(".");
+    if (dotParts.length > 2) {
+      fail("invalid_number", { literal: core, position: start });
+    }
+    let intDigits = dotParts[0];
+    if (intDigits.includes(",")) {
+      const parts = intDigits.split(",");
+      if (!validGroups(parts)) {
+        fail("invalid_number", { literal: core, position: start });
+      }
+      intDigits = parts.join("");
+    }
+    const canonical =
+      intDigits + (dotParts.length === 2 ? `.${dotParts[1]}` : "") + expText;
+    return { end, canonical, literal: source.slice(start, end) };
+  }
+
 
   while (i < source.length) {
     const ch = source[i];
@@ -395,7 +590,8 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
       continue;
     }
     if ((ch === "," || ch === ";") && functionCallParens.length &&
-        (functionCallParens[functionCallParens.length - 1] || symbolic)) {
+        (functionCallParens[functionCallParens.length - 1] || symbolic) &&
+        (ch === "," ? symbolic || commaArgsep : semicolonArgsep)) {
       // CAS kipinde sınırlı çağrıların (n, 1, 4) gibi demetleri de
       // parantez içinde ayıraç olarak okunur. Standart kipte davranış
       // değişmez: virgül yalnızca fonksiyon çağrısında ayıraçtır.
@@ -404,15 +600,60 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
       continue;
     }
     if (ch === ",") {
-      // Fonksiyon çağrısı dışında virgül ondalık/binlik ayırıcı denemesidir.
+      const prevDigit = i > 0 && /[0-9]/.test(source[i - 1]);
+      const nextDigit = i + 1 < source.length && /[0-9]/.test(source[i + 1]);
+      // Virgül biçiminde boşluklu virgül de ondalık ayırıcıdır:
+      // "1 ,5", "1, 5" ve "1 , 5e2" tek sayı olarak okunur (son token
+      // genişletilir). grouped-comma'da boşluklu virgül kabul edilmez.
+      const lastToken = tokens[tokens.length - 1];
+      let afterComma = i + 1;
+      while (afterComma < source.length && /\s/.test(source[afterComma])) afterComma += 1;
+      if (
+        style === "comma" &&
+        lastToken && lastToken.type === TokenType.NUMBER &&
+        afterComma < source.length && /[0-9]/.test(source[afterComma]) &&
+        typeof lastToken.canonical === "string" &&
+        /^[0-9._]+$/.test(lastToken.canonical) &&
+        !lastToken.canonical.includes(".")
+      ) {
+        let end = afterComma;
+        while (end < source.length && /[0-9_]/.test(source[end])) end += 1;
+        if (end < source.length && "eE".includes(source[end])) {
+          let k = end + 1;
+          if (k < source.length && "+-".includes(source[k])) k += 1;
+          if (k < source.length && /[0-9_]/.test(source[k])) {
+            while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
+            end = k;
+          }
+        }
+        const fracAndExp = source.slice(afterComma, end);
+        const eIndex = fracAndExp.search(/[eE]/);
+        const fracText = eIndex < 0 ? fracAndExp : fracAndExp.slice(0, eIndex);
+        const expText = eIndex < 0 ? "" : fracAndExp.slice(eIndex);
+        const canonical = `${lastToken.canonical}.${fracText}${expText}`;
+        lastToken.canonical = canonical;
+        lastToken.literal += source.slice(i, end);
+        lastToken.value = rawNumbers ? canonical : parseNumberLiteral(canonical);
+        i = end;
+        continue;
+      }
+      if (!prevDigit || !nextDigit) {
+        fail("invalid_character", { character: ",", position: i });
+      }
+      // Fonksiyon çağrısı dışında, iki yanında hane olan virgül
+      // ondalık/binlik ayırıcı denemesidir.
       let start = i;
       while (start > 0 && /[0-9._]/.test(source[start - 1])) start -= 1;
       let end = i + 1;
       while (end < source.length && /[0-9._]/.test(source[end])) end += 1;
+      const literal = source.slice(start, end);
+      if (literal.includes(".")) {
+        fail("invalid_number", { literal, position: i });
+      }
       fail("separator", {
-        literal: source.slice(start, end),
+        literal,
         separator: ",",
-        hint: "ondalık ayırıcı olarak '.' kullanın",
+        hint: decimalHint(),
         position: i,
       });
     }
@@ -430,7 +671,7 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
             while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
             fail("invalid_number", { literal: source.slice(i, k), position: i });
           }
-          push(TokenType.NUMBER, rawNumbers ? source.slice(i, j) : parseNumberLiteral(source.slice(i, j)), i, { literal: source.slice(i, j) });
+          push(TokenType.NUMBER, rawNumbers ? source.slice(i, j) : parseNumberLiteral(source.slice(i, j)), i, { literal: source.slice(i, j), canonical: source.slice(i, j) });
           i = j;
           continue;
         }
@@ -449,24 +690,9 @@ export function tokenize(expr, { names = null, symbolic = false, symbolicFunctio
           }
         }
       }
-      let j = i;
-      let mantissa = "";
-      while (j < source.length && /[0-9._]/.test(source[j])) {
-        mantissa += source[j];
-        j += 1;
-      }
-      const exponentStart = j;
-      if (j < source.length && "eE".includes(source[j])) {
-        let k = j + 1;
-        if (k < source.length && "+-".includes(source[k])) k += 1;
-        if (k < source.length && /[0-9_]/.test(source[k])) {
-          while (k < source.length && /[0-9_]/.test(source[k])) k += 1;
-          j = k;
-        }
-      }
-      const raw = source.slice(i, exponentStart) + source.slice(exponentStart, j);
-      push(TokenType.NUMBER, rawNumbers ? raw : parseNumberLiteral(raw), i, { literal: raw });
-      i = j;
+      const scanned = scanMantissa(i);
+      push(TokenType.NUMBER, rawNumbers ? scanned.canonical : parseNumberLiteral(scanned.canonical), i, { literal: scanned.literal, canonical: scanned.canonical });
+      i = scanned.end;
       continue;
     }
     if (ch === "!" && source[i + 1] !== "=") {
@@ -763,7 +989,7 @@ export function toRpn(tokens, { names = null, values = null, numberParser = null
     const token = tokens[i];
     switch (token.type) {
       case TokenType.NUMBER:
-        output.push(numberParser ? numberParser(token.literal ?? token.value, token.position) : token.value);
+        output.push(numberParser ? numberParser(typeof token.value === "string" ? token.value : (token.literal ?? token.value), token.position) : token.value);
         break;
       case TokenType.CONSTANT:
         // `values` (karmaşık/ondalık/CAS kipleri) oturum değerlerini ve
@@ -913,6 +1139,9 @@ export function formatResult(value) {
   if (typeof value === "bigint") return formatBigInt(value);
   if (typeof value === "string") return value;
   if (typeof value === "number") return formatNumber(value);
+  if (value !== null && typeof value === "object" && value.__calcReport === true) {
+    return formatReportLines(value);
+  }
   // Decimal / Complex gibi kiplere özgü değerler kendi metin biçimlerini
   // `toCalcText()` ile üretir (modül döngüsü olmadan duck typing).
   if (value !== null && typeof value === "object" && typeof value.toCalcText === "function") {
@@ -941,6 +1170,218 @@ export function formatIntegerBases(value, { bitWidth = null } = {}) {
   const sign = negative ? "-" : "";
   const overflowMark = bitWidth !== null && (integer < -(1n << BigInt(bitWidth - 1)) || integer >= 1n << BigInt(bitWidth - 1)) ? " ≠" : "";
   return `${sign}${magnitude} = ${sign}0x${magnitude.toString(16)} = ${sign}0b${body}${overflowMark}`;
+}
+
+// ---------------------------------------------------------------------------
+// Sayı sorgusu (`expr?`): Python tarafındaki describe_number karşılığı
+// ---------------------------------------------------------------------------
+
+function bigintGcd(a, b) {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x;
+}
+
+const SMALL_PRIMES = [
+  2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n, 41n, 43n, 47n,
+  53n, 59n, 61n, 67n, 71n, 73n, 79n, 83n, 89n, 97n,
+];
+
+function isProbablePrime(value) {
+  if (value < 2n) return false;
+  for (const p of SMALL_PRIMES) {
+    if (value === p) return true;
+    if (value % p === 0n) return false;
+  }
+  let d = value - 1n;
+  let r = 0n;
+  while ((d & 1n) === 0n) {
+    d >>= 1n;
+    r += 1n;
+  }
+  const modPow = (base, exp, mod) => {
+    let result = 1n;
+    let b = base % mod;
+    let e = exp;
+    while (e > 0n) {
+      if ((e & 1n) === 1n) result = (result * b) % mod;
+      b = (b * b) % mod;
+      e >>= 1n;
+    }
+    return result;
+  };
+  for (const base of SMALL_PRIMES) {
+    let x = modPow(base, d, value);
+    if (x === 1n || x === value - 1n) continue;
+    let composite = true;
+    for (let i = 1n; i < r; i += 1n) {
+      x = (x * x) % value;
+      if (x === value - 1n) {
+        composite = false;
+        break;
+      }
+    }
+    if (composite) return false;
+  }
+  return true;
+}
+
+/** Pollard-rho ile tek bileşik çarpan böler; adım sınırı aşılırsa null. */
+function pollardRho(value) {
+  if (value % 2n === 0n) return 2n;
+  if (value % 3n === 0n) return 3n;
+  let steps = 0;
+  for (let attempt = 0n; attempt < 64n; attempt += 1n) {
+    let x = 2n + attempt;
+    let y = x;
+    let d = 1n;
+    const f = (v) => (v * v + attempt + 1n) % value;
+    while (d === 1n) {
+      x = f(x);
+      y = f(f(y));
+      d = bigintGcd(x > y ? x - y : y - x, value);
+      steps += 1;
+      if (steps > 120000) return null;
+    }
+    if (d !== value) return d;
+  }
+  return null;
+}
+
+function collectPrimeFactors(value, out) {
+  if (value === 1n) return true;
+  if (isProbablePrime(value)) {
+    out.push(value);
+    return true;
+  }
+  const divisor = pollardRho(value);
+  if (divisor === null || divisor === value) return false;
+  return collectPrimeFactors(divisor, out) && collectPrimeFactors(value / divisor, out);
+}
+
+/**
+ * Tam sayıyı asal çarpanlarına ayırır (Python `factorint` karşılığı).
+ * Çarpanlandırma adım sınırını aşarsa `null` döner (çağıran alan eklemez).
+ */
+function factorintBigInt(value) {
+  if (value === 0n) return { "0": 1 };
+  const negative = value < 0n;
+  let rest = negative ? -value : value;
+  const factors = [];
+  for (const p of SMALL_PRIMES) {
+    while (rest % p === 0n) {
+      factors.push(p);
+      rest /= p;
+    }
+  }
+  if (rest > 1n) {
+    const collected = [];
+    if (!collectPrimeFactors(rest, collected)) return null;
+    factors.push(...collected);
+  }
+  factors.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const out = {};
+  for (const prime of factors) {
+    const key = prime.toString();
+    out[key] = (out[key] ?? 0) + 1;
+  }
+  if (negative) out["-1"] = 1;
+  return out;
+}
+
+/** Ondalık metinden tam sayı değeri çıkarır; tam sayı değilse null. */
+function parseDecimalIntegerText(text) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(text).trim());
+  if (!match) return null;
+  const [, sign, intPart, fracPart = "", expText] = match;
+  const exponent = expText === undefined ? 0 : Number(expText);
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 100000000) return null;
+  const digits = (intPart + fracPart).replace(/^0+(?=\d)/, "");
+  const shift = exponent - fracPart.length;
+  let magnitude;
+  if (shift >= 0) {
+    if (digits.length + shift > 1100000) return null;
+    magnitude = BigInt(digits) * 10n ** BigInt(shift);
+  } else {
+    const cut = -shift;
+    if (cut >= digits.length) return BigInt(digits || "0") === 0n ? 0n : null;
+    if (!/^0*$/.test(digits.slice(-cut))) return null;
+    magnitude = BigInt(digits.slice(0, -cut) || "0");
+  }
+  return sign === "-" && magnitude !== 0n ? -magnitude : magnitude;
+}
+
+function numericReport(value, type, integerValue, finite) {
+  const report = { value, type, is_integer: integerValue !== null, is_finite: finite };
+  if (integerValue !== null && finite) {
+    const magnitude = integerValue < 0n ? -integerValue : integerValue;
+    const bitLength = magnitude === 0n ? 0 : magnitude.toString(2).length;
+    report.bit_length = bitLength;
+    report.sign = integerValue < 0n ? -1 : integerValue > 0n ? 1 : 0;
+    report.hex = magnitude.toString(16);
+    report.octal = magnitude.toString(8);
+    report.binary = magnitude.toString(2);
+    if (bitLength <= 256 && magnitude !== 1n) {
+      const factored = factorintBigInt(integerValue);
+      if (factored !== null) report.factorint = factored;
+    }
+  }
+  return report;
+}
+
+/**
+ * Python tarafındaki `describe_number` karşılığı: değerin sayı raporunu
+ * döner. Nesne `__calcReport` ile işaretlenir ve `formatResult` üzerinden
+ * "anahtar: değer" satırlarına çevrilir; asıl değer oturumda `ans` olarak
+ * saklanır (raporun kendisi saklanmaz).
+ */
+export function describeNumber(value) {
+  let report;
+  if (typeof value === "string") {
+    report = { value, type: "string" };
+  } else if (typeof value === "bigint") {
+    report = numericReport(value, "int", value, true);
+  } else if (typeof value === "number") {
+    const integerValue = Number.isInteger(value) ? BigInt(value) : null;
+    report = numericReport(value, "float", integerValue, Number.isFinite(value));
+  } else if (value !== null && typeof value === "object" && value.kind === "decimal") {
+    const text = value.toCalcText();
+    const finite = !/infinity|nan/i.test(text);
+    const integerValue = finite ? parseDecimalIntegerText(text) : null;
+    report = numericReport(value, "decimal", integerValue, finite);
+  } else {
+    report = { value: formatResult(value), type: "string" };
+  }
+  Object.defineProperty(report, "__calcReport", { value: true, enumerable: false });
+  return report;
+}
+
+/** Sayı raporunu Python CLI çıktısındaki gibi satır satır metne çevirir. */
+export function formatReportLines(report) {
+  return Object.entries(report)
+    .map(([key, value]) => {
+      let text;
+      if (key === "factorint" && value !== null && typeof value === "object") {
+        text = `{${Object.entries(value)
+          .map(([prime, exp]) => `${prime}: ${exp}`)
+          .join(", ")}}`;
+      } else if (typeof value === "boolean") {
+        text = value ? "True" : "False";
+      } else if (typeof value === "bigint") {
+        text = value.toString();
+      } else if (typeof value === "string") {
+        text = value;
+      } else {
+        text = formatResult(value);
+      }
+      return `${key}: ${text}`;
+    })
+    .join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1866,10 +2307,11 @@ export function validatePrecisionOption(precision) {
 
 export function evaluateExpression(
   expr,
-  { names = null, angleUnit = "radians", displayRoots = true, precision = null, complex = false } = {},
+  { names = null, angleUnit = "radians", displayRoots = true, precision = null, complex = false, numberStyle = "point" } = {},
 ) {
   if (!expr || !expr.trim()) fail("empty_expression");
-  if (complex) return evaluateComplexExpression(expr, { names });
+  const style = validateNumberStyle(numberStyle);
+  if (complex) return evaluateComplexExpression(expr, { names, numberStyle: style });
   const digits = validatePrecisionOption(precision);
   if (digits !== null) {
     return evaluateDecimalExpression(expr, {
@@ -1877,9 +2319,10 @@ export function evaluateExpression(
       precision: digits,
       angleUnit,
       displayRoots,
+      numberStyle: style,
     });
   }
-  const tokens = insertImplicitMultiplication(tokenize(expr, { names }));
+  const tokens = insertImplicitMultiplication(tokenize(expr, { names, numberStyle: style }));
   validateTokens(tokens);
   const rpn = toRpn(tokens, { names });
   return evalRpn(rpn, { angleUnit, displayRoots });
@@ -1938,8 +2381,9 @@ function splitTopLevelAssignment(text) {
 }
 
 export class Session {
-  constructor({ angleUnit = "radians", precision = null, complex = false, cas = false } = {}) {
+  constructor({ angleUnit = "radians", precision = null, complex = false, cas = false, numberStyle = "point" } = {}) {
     this.angleUnit = angleUnit === "degrees" ? "degrees" : "radians";
+    this.numberStyle = validateNumberStyle(numberStyle);
     this.precision = validatePrecisionOption(precision);
     this.complex = Boolean(complex);
     this.cas = Boolean(cas);
@@ -1957,6 +2401,7 @@ export class Session {
       angleUnit: this.angleUnit,
       precision: this.precision,
       complex: this.complex,
+      numberStyle: this.numberStyle,
     };
   }
 
@@ -2027,9 +2472,13 @@ export class Session {
     if (words.length === 2 && normalizeWord(words[0]) === "del") {
       this.lastAssignment = null;
       this.lastInfo = false;
-      return this.delete(words[1]);
+      const queried = words[1].endsWith("?");
+      const removed = this.delete(queried ? words[1].slice(0, -1) : words[1]);
+      // Python'da "del x?" silinen değeri ans'e de yazar.
+      return queried ? this.commit(removed) : removed;
     }
-    if (["who", "who_ls"].includes(normalizeWord(statement))) {
+    const bareStatement = statement.endsWith("?") ? statement.slice(0, -1).trim() : statement;
+    if (["who", "who_ls"].includes(normalizeWord(bareStatement))) {
       // who/who_ls bir bilgi sorgusudur: Python'da _commit çağrılmadığı için
       // ans ve geçmiş değişmez. Arayüz bu sonucu zincirlemez veya geçmişe
       // yazmaz; bunu lastInfo ile ayırt eder.
@@ -2039,6 +2488,31 @@ export class Session {
       if (this.ans !== null) listed.push("ans");
       return listed.join(", ");
     }
+    if (this.cas) {
+      // Sembolik CAS kipi: denklemler, semboller, sadeleştirme/türev/çözüm.
+      // Sondaki '?' sorgusu CAS tarafında ayrıca işlenir.
+      return evaluateCasStatement(this, text);
+    }
+    let query = false;
+    let core = text;
+    if (!this.complex) {
+      const trimmed = text.trim();
+      if (trimmed.endsWith("?")) {
+        query = true;
+        core = trimmed.slice(0, -1);
+      }
+    }
+    const value = this.evaluateCore(core);
+    if (query) {
+      // Python'da '?' sorgusu değeri ans'e yazar; raporun kendisi saklanmaz.
+      this.lastInfo = true;
+      return describeNumber(value);
+    }
+    return value;
+  }
+
+  /** Birim dönüşümü, atama ve denklem çözümü dahil ana değerlendirme yolu. */
+  evaluateCore(text) {
     this.lastInfo = false;
     if (!this.cas) {
       // Birim dönüşümü: "5 km to mi", "1 m → ft", "32 F to C".
@@ -2058,10 +2532,6 @@ export class Session {
         return this.commit(converted);
       }
     }
-    if (this.cas) {
-      // Sembolik CAS kipi: denklemler, semboller, sadeleştirme/türev/çözüm.
-      return evaluateCasStatement(this, text);
-    }
 
     const equals = text.indexOf("=");
     const names = this.names();
@@ -2074,8 +2544,18 @@ export class Session {
     const target = text.slice(0, equals).trim();
     const name = normalizeAssignmentTarget(target);
     if (!name) {
-      // Atama hedefi olmayan '=' ifadeleri varsayılan kipte geçersizdir;
-      // denklem çözümü CAS kipinde desteklenir.
+      // Atama hedefi olmayan '=' ifadeleri denklem olarak çözülür
+      // (Python tarafındaki _solve_equation). Karmaşık kipte desteklenmez;
+      // orada '=' alışılmış sözdizimi hatasını verir.
+      const rightSide = text.slice(equals + 1);
+      if (!this.complex && target && rightSide.trim()) {
+        const solved = solveEquationForNumeric(text, names);
+        if (solved !== null) {
+          this.lastAssignment = null;
+          this.lastInfo = false;
+          return this.commit(solved);
+        }
+      }
       this.lastAssignment = null;
       return this.commit(evaluateExpression(text, options));
     }

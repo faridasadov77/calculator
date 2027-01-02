@@ -262,7 +262,7 @@ export function evalComplexRpn(rpn) {
  * Karmaşık kipte ifade değerlendirir. `names` oturum değişkenlerini
  * (sayı/BigInt/Complex) taşır; `i` her zaman sanal birimdir.
  */
-export function evaluateComplexExpression(expr, { names = null } = {}) {
+export function evaluateComplexExpression(expr, { names = null, numberStyle = "point" } = {}) {
   if (!expr || !expr.trim()) fail("empty_expression");
   const values = Object.create(null);
   values.i = new Complex(0, 1);
@@ -273,7 +273,7 @@ export function evaluateComplexExpression(expr, { names = null } = {}) {
   }
   const presence = Object.create(null);
   for (const name of Object.keys(values)) presence[name] = 0;
-  const tokens = insertImplicitMultiplication(tokenize(expr, { names: presence }));
+  const tokens = insertImplicitMultiplication(tokenize(expr, { names: presence, numberStyle }));
   validateTokens(tokens);
   const rpn = toRpn(tokens, { values });
   return evalComplexRpn(rpn);

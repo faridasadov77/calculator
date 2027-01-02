@@ -13,6 +13,7 @@
  * Oturum değerleri (değişkenler, `ans`, `_n`) kanonik metin olarak saklanır
  * ve yeniden ayrıştırılarak sembolik olarak kullanılır.
  */
+import { latexToCas } from "./latex.js";
 import {
   CalcError,
   CONSTANTS,
@@ -37,6 +38,11 @@ export const MAX_CAS_SERIES_ORDER = 32;
 const MAX_CAS_FACTORIAL = 5000;
 const MAX_CAS_ROOT_CANDIDATES = 4000;
 const MAX_CAS_DIVISOR = 1000000000000n;
+// Matris boyutu ve permütasyon derecesi sınırları (Python cas.py ile aynı).
+export const MAX_CAS_MATRIX_DIMENSION = 32;
+export const MAX_PERMUTATION_DEGREE = 10000;
+const MAX_CAS_MATRIX_CELLS = 1024;
+const MATRIX_INPUT_OPEN = "[[";
 
 const ZERO_RAT = { n: 0n, d: 1n };
 const ONE_RAT = { n: 1n, d: 1n };
@@ -436,7 +442,10 @@ function mkFn(name, args) {
       case "ceil": return R(ratCeil(value));
       case "trunc": return R(ratTrunc(value));
       case "round": return R(ratRoundHalfEven(value));
-      case "exp": if (ratIsZero(value)) return R(1n); break;
+      case "exp":
+        if (ratIsZero(value)) return R(1n);
+        if (ratIsOne(value)) return C("E");
+        break;
       case "ln": if (ratIsOne(value)) return R(0n); break;
       case "log": {
         if (args.length === 1 && ratIsOne(value)) return R(0n);
@@ -510,6 +519,14 @@ function mkFn(name, args) {
 }
 
 function compareFactors(a, b) {
+  const isI = (node) => node.k === "const" && node.name === "i";
+  const isSpecialFirst = (node) =>
+    (node.k === "pow" && ratOfNode(node.exp) && ratOfNode(node.exp).d !== 1n) ||
+    (node.k === "const" && ["pi", "E", "e", "EulerGamma"].includes(node.name));
+  if (isI(a) && isSpecialFirst(b)) return 1;
+  if (isI(b) && isSpecialFirst(a)) return -1;
+  if (isI(a) && b.k === "add") return -1;
+  if (isI(b) && a.k === "add") return 1;
   const sa = nodeToString(a);
   const sb = nodeToString(b);
   return sa < sb ? -1 : sa > sb ? 1 : 0;
@@ -578,6 +595,9 @@ function printPow(node, parentPrec) {
     text = `sqrt(${nodeToString(node.base)})`;
   } else if (exp && exp.n === -1n && exp.d === 2n) {
     text = `1/sqrt(${nodeToString(node.base)})`;
+  } else if (exp && ratIsInteger(exp) && exp.n < 0n) {
+    const positivePower = mkPow(node.base, R(-exp.n, exp.d));
+    text = `1/${printNode(positivePower, 3)}`;
   } else if (exp && ratIsInteger(exp)) {
     text = `${baseText}^${exp.n.toString()}`;
   } else {
@@ -621,6 +641,47 @@ function printMul(node, parentPrec) {
   return text;
 }
 
+const DISPLAY_FUNCTION_NAMES = Object.assign(Object.create(null), {
+  abs: "Abs",
+  min: "Min",
+  max: "Max",
+  rational: "Rational",
+  mod: "Mod",
+  eq: "Eq",
+  ne: "Ne",
+  lt: "Lt",
+  le: "Le",
+  gt: "Gt",
+  ge: "Ge",
+  diracdelta: "DiracDelta",
+  factorial: "factorial",
+  sum: "Sum",
+  product: "Product",
+  integral: "Integral",
+});
+
+function orderedAddTerms(node) {
+  const terms = [...node.terms];
+  if (terms.length === 2) {
+    const numericIndex = terms.findIndex((term) =>
+      term.k === "rat" || (term.k === "const" && ["pi", "E", "e", "EulerGamma"].includes(term.name)));
+    if (numericIndex >= 0) {
+      const otherIndex = 1 - numericIndex;
+      const numeric = terms[numericIndex];
+      const numericValue = numericValueOf(numeric);
+      if (numericValue !== null && numericValue > 0 && splitSign(terms[otherIndex]).negative) {
+        return [numeric, terms[otherIndex]];
+      }
+    }
+  }
+  const numericValues = terms.map((term) => numericValueOf(term));
+  if (numericValues.every((value) => value !== null && Number.isFinite(value))) {
+    return terms.map((term, index) => ({ term, value: numericValues[index] }))
+      .sort((a, b) => a.value - b.value).map((entry) => entry.term);
+  }
+  return terms.sort(compareNodes);
+}
+
 export function printNode(node, parentPrec = 0) {
   switch (node.k) {
     case "rat":
@@ -630,9 +691,9 @@ export function printNode(node, parentPrec = 0) {
       return node.name;
     case "add": {
       let text = "";
-      node.terms.forEach((term, index) => {
+      orderedAddTerms(node).forEach((term, index) => {
         const { negative, body } = splitSign(term);
-        const bodyText = printNode(body, 2);
+        const bodyText = printNode(body, 1);
         if (index === 0) text += (negative ? "-" : "") + bodyText;
         else text += (negative ? " - " : " + ") + bodyText;
       });
@@ -642,10 +703,48 @@ export function printNode(node, parentPrec = 0) {
       return printMul(node, parentPrec);
     case "pow":
       return printPow(node, parentPrec);
-    case "fn":
-      return `${node.name}(${node.args.map((arg) => printNode(arg, 0)).join(", ")})`;
+    case "fn": {
+      const name = node.name === "ln" ? "log" : (DISPLAY_FUNCTION_NAMES[node.name] ?? node.name);
+      return `${name}(${node.args.map((arg) => printNode(arg, 0)).join(", ")})`;
+    }
     case "str":
       return `"${node.value}"`;
+    case "equation":
+      return `${printNode(node.lhs, 0)} = ${printNode(node.rhs, 0)}`;
+    case "mat":
+      return renderMatrixNode(node);
+    case "list":
+      return `[${node.items.map((item) => printNode(item, 0)).join(", ")}]`;
+    case "tuple":
+      return `(${node.items.map((item) => printNode(item, 0)).join(", ")})`;
+    case "dict": {
+      const body = node.entries
+        .map(([key, value]) => `${printNode(key, 0)}: ${printNode(value, 0)}`)
+        .join(", ");
+      return `{${body}}`;
+    }
+    case "set": {
+      const body = node.items.map((item) => printNode(item, 0)).join(", ");
+      return `{${body}}`;
+    }
+    case "family": {
+      // _render_infinite_set kullanan Python biçimlendiricisi ImageSet
+      // lambdasında I harfini korur; finite set renderında i'ye çevrilir.
+      const body = node.expressions.map((item) => printNode(item, 0).replace(/\bi\b/g, "I")).join(" or ");
+      return `{${body} | ${node.varName} in Z}`;
+    }
+    case "condset":
+      return `ConditionSet(${node.varName}, Eq(${node.equationText}, 0), ${node.domain})`;
+    case "poly":
+      return renderCharpolyNode(node);
+    case "perm":
+      return renderPermNode(node);
+    case "date":
+      return renderDateNode(node);
+    case "datetime":
+      return renderDatetimeNode(node);
+    case "dur":
+      return renderDurationNode(node);
     default:
       fail("cas_result_error");
   }
@@ -659,6 +758,51 @@ export function nodeToString(node) {
 // Serbest semboller, yerine koyma
 // ---------------------------------------------------------------------------
 
+const EXTENDED_NODE_KINDS = new Set([
+  "mat", "list", "tuple", "dict", "set", "family", "poly", "perm",
+  "date", "datetime", "dur", "condset",
+]);
+
+function isExtendedNode(node) {
+  return !!node && EXTENDED_NODE_KINDS.has(node.k);
+}
+
+function isCasContainerNode(node) {
+  return !!node && ["list", "tuple", "dict", "set", "family", "poly", "perm", "condset", "date", "datetime", "dur"].includes(node.k);
+}
+
+function repeatCasContainerNode(containerNode, countNode) {
+  const count = rationalValueOf(countNode);
+  if (!count || !ratIsInteger(count) || !["list", "tuple"].includes(containerNode.k)) {
+    fail("cas_operation_error", { operation: "*" });
+  }
+  const amount = Number(count.n);
+  if (!Number.isSafeInteger(amount) || Math.abs(amount) > 10000) fail("cas_limit", { limit: "10000 öge" });
+  const items = amount <= 0 ? [] : Array.from({ length: amount }, () => containerNode.items).flat();
+  return containerNode.k === "list" ? listNode(items) : tupNode(items);
+}
+
+const CONTAINER_RETURNING_CALLS = new Set([
+  "solve", "solveset", "nonlinsolve", "matrix", "inv", "inverse", "eigenvals",
+  "eigenvects", "charpoly", "rref", "nullspace", "pinv", "diagonalize", "transpose",
+  "factorint", "permutation", "cycle", "symbols", "parse_latex",
+]);
+
+// Matris/hücre ve konteyner sonuçları da normal sembolik düğümler gibi
+// sadeleştirilebilir. Tarih ve permütasyon düğümleri ise atomik kalır.
+function mapExtendedChildren(node, callback) {
+  switch (node.k) {
+    case "mat":
+      return matNode(node.rows.map((row) => row.map(callback)));
+    case "list": return listNode(node.items.map(callback));
+    case "tuple": return tupNode(node.items.map(callback));
+    case "dict": return dictNode(node.entries.map(([key, value]) => [callback(key), callback(value)]));
+    case "set": return setNode(node.items.map(callback));
+    case "family": return familyNode(node.expressions.map(callback), node.varName);
+    default: return node;
+  }
+}
+
 function freeSymbols(node, into = new Set()) {
   switch (node.k) {
     case "sym": into.add(node.name); break;
@@ -666,6 +810,15 @@ function freeSymbols(node, into = new Set()) {
     case "mul": node.factors.forEach((factor) => freeSymbols(factor, into)); break;
     case "pow": freeSymbols(node.base, into); freeSymbols(node.exp, into); break;
     case "fn": node.args.forEach((arg) => freeSymbols(arg, into)); break;
+    case "equation": freeSymbols(node.lhs, into); freeSymbols(node.rhs, into); break;
+    case "mat": node.rows.forEach((row) => row.forEach((cell) => freeSymbols(cell, into))); break;
+    case "list": case "tuple": case "set":
+      node.items.forEach((item) => freeSymbols(item, into));
+      break;
+    case "dict":
+      node.entries.forEach(([key, value]) => { freeSymbols(key, into); freeSymbols(value, into); });
+      break;
+    case "family": node.expressions.forEach((item) => freeSymbols(item, into)); break;
     default: break;
   }
   return into;
@@ -683,6 +836,9 @@ function subsNode(node, name, replacement) {
     case "mul": return mkMul(node.factors.map((factor) => subsNode(factor, name, replacement)));
     case "pow": return mkPow(subsNode(node.base, name, replacement), subsNode(node.exp, name, replacement));
     case "fn": return mkFn(node.name, node.args.map((arg) => subsNode(arg, name, replacement)));
+    case "equation": return { k: "equation", lhs: subsNode(node.lhs, name, replacement), rhs: subsNode(node.rhs, name, replacement) };
+    case "mat": case "list": case "tuple": case "dict": case "set": case "family":
+      return mapExtendedChildren(node, (child) => subsNode(child, name, replacement));
     default: fail("cas_result_error");
   }
 }
@@ -978,6 +1134,7 @@ function polyDivideExact(a, b) {
 
 function expandNode(node, budget = null) {
   tick(budget);
+  if (isExtendedNode(node)) return mapExtendedChildren(node, (child) => expandNode(child, budget));
   switch (node.k) {
     case "rat": case "sym": case "const":
       return node;
@@ -1025,6 +1182,7 @@ function distributeProduct(a, b, budget = null) {
 }
 
 function expandNodeSmart(node, budget = null) {
+  if (isExtendedNode(node)) return mapExtendedChildren(node, (child) => expandNodeSmart(child, budget));
   const symbols = [...freeSymbols(node)];
   const vars = symbols.length <= MAX_CAS_SYMBOLS ? symbols : null;
   if (vars) {
@@ -1137,6 +1295,9 @@ function polyFromIntegerArray(integers, varName) {
 
 function simplifyNode(node, budget = null, allowTrig = true) {
   tick(budget);
+  if (isExtendedNode(node)) {
+    return mapExtendedChildren(node, (child) => simplifyNode(child, budget, allowTrig));
+  }
   const symbols = [...freeSymbols(node)];
   if (symbols.length <= MAX_CAS_SYMBOLS) {
     const rational = nodeToRational(node, symbols, budget);
@@ -1173,6 +1334,7 @@ function hasTrigFunction(node) {
 
 function simplifyTree(node, budget = null) {
   tick(budget);
+  if (isExtendedNode(node)) return mapExtendedChildren(node, (child) => simplifyTree(child, budget));
   switch (node.k) {
     case "rat": case "sym": case "const": case "str":
       return node;
@@ -1623,8 +1785,12 @@ function integrateNode(node, varName, budget = null, depth = 0) {
   const poly = nodeToPoly(node, [varName], budget);
   if (poly) {
     const coefficients = polyUnivariate(poly, varName);
-    const integrated = coefficients.map((coeff, degree) => ratDiv(coeff, { n: BigInt(degree + 1), d: 1n }));
-    integrated.push(ZERO_RAT);
+    // Katsayı dizisi 0. dereceden başlar; integral her katsayıyı bir
+    // derece yukarı taşır ve 0. dereceye yeni sabit katsayı ekler.
+    const integrated = [ZERO_RAT];
+    coefficients.forEach((coeff, degree) => {
+      integrated.push(ratDiv(coeff, { n: BigInt(degree + 1), d: 1n }));
+    });
     return polyToNodeFromArray(trimPoly(integrated), varName);
   }
   if (node.k === "add") {
@@ -1866,6 +2032,126 @@ function findTopLevelEquals(text) {
   return positions;
 }
 
+function perfectSquareRootNode(value) {
+  const negative = value.n < 0n;
+  const numerator = negative ? -value.n : value.n;
+  const rootNumerator = perfectRoot(numerator, 2n);
+  const rootDenominator = perfectRoot(value.d, 2n);
+  if (rootNumerator === null || rootDenominator === null) return null;
+  const root = R(rootNumerator, rootDenominator);
+  return negative ? mkMul([C("i"), root]) : root;
+}
+
+function polynomialNumericContent(poly) {
+  let numeratorGcd = 0n;
+  let denominatorLcm = 1n;
+  for (const coefficient of poly.values()) {
+    numeratorGcd = bigGcd(numeratorGcd, coefficient.n < 0n ? -coefficient.n : coefficient.n);
+    const divisor = bigGcd(denominatorLcm, coefficient.d);
+    denominatorLcm = (denominatorLcm / divisor) * coefficient.d;
+    if (denominatorLcm > 1000000000000n) return null;
+  }
+  if (numeratorGcd === 0n) return null;
+  return rat(numeratorGcd, denominatorLcm);
+}
+
+// Polinom katsayılarında ortak tam kare sayısal içerik ve tek terimli
+// ifadelerde çift üsleri çıkarır. Bu, solve(x^2+y^2) için SymPy'nin
+// 2*i*y diskriminant sadeleştirmesini de kapsar.
+function symbolicSquareRoot(node, budget = null, depth = 0) {
+  const value = rationalValueOf(node);
+  if (value) {
+    const root = perfectSquareRootNode(value);
+    return root || mkPow(node, R(1n, 2n));
+  }
+  if (depth > 4) return mkPow(node, R(1n, 2n));
+  const symbols = [...freeSymbols(node)];
+  const poly = nodeToPoly(node, symbols, budget);
+  if (poly) {
+    if (poly.size === 1) {
+      const [key, coefficient] = [...poly.entries()][0];
+      const pairs = parseMonomial(key);
+      if ([...pairs.values()].every((exponent) => exponent % 2 === 0)) {
+        const coefficientRoot = perfectSquareRootNode(coefficient);
+        if (coefficientRoot) {
+          const factors = [...pairs].map(([name, exponent]) => S(name).name === name ?
+            mkPow(S(name), R(BigInt(exponent / 2))) : null);
+          return mkMul([coefficientRoot, ...factors]);
+        }
+      }
+    }
+    const content = polynomialNumericContent(poly);
+    if (content && !ratIsOne(content)) {
+      const contentRoot = perfectSquareRootNode(content);
+      if (contentRoot) {
+        const remainder = new Map();
+        for (const [key, coefficient] of poly) remainder.set(key, ratDiv(coefficient, content));
+        const remainderRoot = symbolicSquareRoot(polyToNode(remainder), budget, depth + 1);
+        return mkMul([contentRoot, remainderRoot]);
+      }
+    }
+  }
+  return mkPow(node, R(1n, 2n));
+}
+
+function expandSymbolicQuotient(node, budget = null) {
+  const parts = quotientParts(node);
+  if (!parts || parts.numerator.k !== "add") return node;
+  return mkAdd(parts.numerator.terms.map((term) => mkDiv(term, parts.denominator)));
+}
+
+function divideSymbolicExpression(node, denominator, budget = null) {
+  const value = rationalValueOf(denominator);
+  if (value && value.n !== 0n) {
+    const reciprocal = R(value.d, value.n);
+    if (node.k === "add") return mkAdd(node.terms.map((term) => mkMul([term, reciprocal])));
+    return mkMul([node, reciprocal]);
+  }
+  return expandSymbolicQuotient(simplifyNode(mkDiv(node, denominator), budget), budget);
+}
+
+// Diğer sembolleri parametre olarak tutarak tek değişkenli polinomun
+// doğrusal veya karesel köklerini üretir. Sayısal-only denklemler bu
+// yolla işlenmez; mevcut kesin kök çözücü korunur.
+function parametricPolynomialRoots(expression, variable, budget = null) {
+  const symbols = [...freeSymbols(expression)];
+  if (!symbols.includes(variable) || symbols.every((name) => name === variable)) return null;
+  const poly = nodeToPoly(expression, symbols, budget);
+  if (!poly) return null;
+  const byDegree = new Map();
+  for (const [key, coefficient] of poly) {
+    const pairs = parseMonomial(key);
+    const degree = pairs.get(variable) ?? 0;
+    pairs.delete(variable);
+    const factors = [...pairs].map(([name, exponent]) => mkPow(S(name), R(BigInt(exponent))));
+    const term = mkMul([R(coefficient.n, coefficient.d), ...factors]);
+    byDegree.set(degree, mkAdd([...(byDegree.get(degree) ? [byDegree.get(degree)] : []), term]));
+  }
+  if (!byDegree.size) return [];
+  const coefficients = Array.from({ length: Math.max(...byDegree.keys()) + 1 }, (_, degree) =>
+    byDegree.get(degree) ?? R(0n));
+  while (coefficients.length > 1 && isZeroExpression(coefficients[coefficients.length - 1])) coefficients.pop();
+  if (coefficients.length === 1) return [];
+  if (coefficients.length === 2) {
+    const [constant, leading] = coefficients;
+    if (isZeroExpression(leading)) return null;
+    return [divideSymbolicExpression(mkMul([R(-1n), constant]), leading, budget)];
+  }
+  if (coefficients.length !== 3) return null;
+  const [constant, linear, leading] = coefficients;
+  if (isZeroExpression(leading)) return null;
+  const denominator = mkMul([R(2n), leading]);
+  const discriminant = mkSub(mkMul([linear, linear]), mkMul([R(4n), leading, constant]));
+  if (isZeroExpression(discriminant)) {
+    return [divideSymbolicExpression(mkMul([R(-1n), linear]), denominator, budget)];
+  }
+  const radical = symbolicSquareRoot(discriminant, budget);
+  const negativeLinear = mkMul([R(-1n), linear]);
+  const minus = divideSymbolicExpression(mkSub(negativeLinear, radical), denominator, budget);
+  const plus = divideSymbolicExpression(mkAdd([negativeLinear, radical]), denominator, budget);
+  return [minus, plus];
+}
+
 function solveEquationNodes(lhs, rhs, varName, budget = null) {
   tick(budget);
   const difference = mkSub(lhs, rhs);
@@ -1877,6 +2163,8 @@ function solveEquationNodes(lhs, rhs, varName, budget = null) {
     variable = symbols[0];
   }
   if (symbols.some((name) => name !== variable)) {
+    const parametric = parametricPolynomialRoots(difference, variable, budget);
+    if (parametric) return parametric;
     fail("cas_operation_error", { operation: "solve" });
   }
   let rational = nodeToRational(difference, [variable], budget);
@@ -1921,7 +2209,11 @@ function solveEquationNodes(lhs, rhs, varName, budget = null) {
       const sb = nodeToString(b.node);
       return sa < sb ? -1 : sa > sb ? 1 : 0;
     }
-    if (a.info.imagSign !== b.info.imagSign) return b.info.imagSign - a.info.imagSign;
+    if (a.info.imagSign !== b.info.imagSign) {
+      const hasRealPart = Math.abs(a.info.realNumeric ?? 0) > 1e-12 ||
+        Math.abs(b.info.realNumeric ?? 0) > 1e-12;
+      return hasRealPart ? a.info.imagSign - b.info.imagSign : b.info.imagSign - a.info.imagSign;
+    }
     const sa = nodeToString(a.node);
     const sb = nodeToString(b.node);
     return sa < sb ? -1 : sa > sb ? 1 : 0;
@@ -2017,7 +2309,32 @@ function classifyRoot(node) {
   }
   // i katsayısını bul: node'u i'nin polinomu olarak yaz.
   const parts = splitComplex(node);
-  return { kind: 1, real: parts.real, imagSign: parts.imagSign };
+  if (parts.imagSign !== 0) return { kind: 1, real: parts.real, imagSign: parts.imagSign, realNumeric: null };
+  // Kök katsayılarında sqrt(3) gibi rasyonel olmayan çarpanlar varsa
+  // işaretleri sayısal olarak ayıkla.
+  let imaginary = 0;
+  let real = 0;
+  const terms = node.k === "add" ? node.terms : [node];
+  for (const term of terms) {
+    const separated = separateImaginaryFactor(term);
+    const value = numericValueOf(separated.node);
+    if (value === null) return { kind: 1, real: parts.real, imagSign: 0, realNumeric: null };
+    if (separated.imaginary) imaginary += value;
+    else real += value;
+  }
+  return { kind: 1, real: parts.real, imagSign: Math.sign(imaginary), realNumeric: real };
+}
+
+function separateImaginaryFactor(node) {
+  if (node.k === "const" && node.name === "i") return { imaginary: true, node: R(1n) };
+  if (node.k !== "mul") return { imaginary: false, node };
+  const factors = [];
+  let imaginary = false;
+  for (const factor of node.factors) {
+    if (factor.k === "const" && factor.name === "i") imaginary = !imaginary;
+    else factors.push(factor);
+  }
+  return { imaginary, node: mkMul(factors) };
 }
 
 function containsConst(node, name) {
@@ -2196,29 +2513,468 @@ function solveBinomial(leading, constant, degree, addRoot) {
   }
 }
 
-function solveCall(args, budget = null) {
-  if (args.length < 1 || args.length > 2) fail("cas_function_arguments", { function: "solve" });
-  const first = args[0];
-  let lhs;
-  let rhs;
-  if (first.k === "fn" && first.name === "solve") fail("cas_operation_error", { operation: "solve" });
-  // Denklem argümanı: ayrıştırma sırasında '=' içeren ifade denlem düğümü
-  // olarak gelir (bkz. parseCasEquationNode).
-  if (first.k === "equation") {
-    lhs = first.lhs;
-    rhs = first.rhs;
+function solveCall(args, budget = null, operation = "solve") {
+  if (!args.length) fail("cas_function_arguments", { function: operation });
+  let equations;
+  let variables = [];
+  if (args[0].k === "tuple") {
+    equations = args[0].items;
+    if (args[1] && args[1].k === "tuple") variables = args[1].items;
+    else {
+      let split = args.length;
+      while (split > 1 && args[split - 1].k === "sym") split -= 1;
+      variables = args.slice(split);
+    }
   } else {
-    lhs = first;
-    rhs = R(0n);
+    // Sondaki semboller çözülecek değişkenlerdir: solve(f, x),
+    // solve(f, x, y), solve(f, g, x, y).
+    let split = args.length;
+    while (split > 1 && args[split - 1].k === "sym") split -= 1;
+    equations = args.slice(0, split);
+    variables = args.slice(split);
   }
-  let variable = null;
-  if (args.length === 2) {
-    if (args[1].k !== "sym") fail("cas_operation_error", { operation: "solve" });
-    variable = args[1].name;
+  if (!equations.length) fail("cas_function_arguments", { function: operation });
+  if (variables.some((variable) => variable.k !== "sym")) {
+    fail("cas_operation_error", { operation });
   }
-  const roots = solveEquationNodes(lhs, rhs, variable, budget);
-  return `[${roots.map((root) => nodeToString(root)).join(", ")}]`;
+  const differences = equations.map((equation) => equation.k === "equation" ?
+    mkSub(equation.lhs, equation.rhs) : equation);
+  const emptyResult = () => operation === "solveset" ? C("EmptySet") : listNode([]);
+  if (operation === "solveset" && differences.length === 1) {
+    const constant = rationalValueOf(differences[0]);
+    if (constant) return constant.n === 0n ? C("Complexes") : C("EmptySet");
+  }
+  // Matris ve diğer konteynerler tek bilinmeyenli denklem değildir; Python
+  // çözücü bunları boş listeyle karşılar.
+  if (differences.some((equation) => ["mat", "list", "tuple", "dict", "set"].includes(equation.k))) {
+    return emptyResult();
+  }
+  if (operation === "solve" && args.length > 1 && args.every((arg) => arg.k === "sym")) return listNode([]);
+  if (equations.length > 1 && equations.every((equation) => equation.k === "sym")) return emptyResult();
+  if (equations.length === 1 && equations[0].k === "sym" && variables.length === 1 &&
+      equations[0].name !== variables[0].name) return emptyResult();
+  if (!variables.length) {
+    const symbols = [...new Set(differences.flatMap((equation) => [...freeSymbols(equation)]))].sort();
+    if (!symbols.length) return emptyResult();
+    if (operation === "solve" && differences.length === 1 && symbols.length > 1) {
+      const implicit = implicitSolveCall(differences[0], symbols, budget);
+      if (implicit) return implicit;
+    }
+    variables = [S(symbols[0])];
+  }
+  const variableNames = variables.map((variable) => variable.name);
+
+  if (differences.length === 1 && variableNames.length === 1) {
+    const variable = variableNames[0];
+    const exponential = exponentialFunctionInfo(differences[0], variable, budget);
+    if (exponential) {
+      const targetValue = numericValueOf(exponential.target);
+      const noRealRoot = targetValue !== null && targetValue <= 0;
+      if (operation === "solveset" || (noRealRoot && targetValue !== 0)) {
+        const family = exponentialFamilyNode(exponential, budget);
+        if (family) return family;
+      }
+      if (targetValue === 0) return emptyResult();
+      const roots = exponentialRealRoots(exponential, budget);
+      if (roots) {
+        if (operation === "nonlinsolve") return listNode([tupNode(roots)]);
+        return listNode(roots);
+      }
+    }
+    if (operation === "solveset" || operation === "solve") {
+      const family = trigonometricSolutionSet(differences[0], variable, budget);
+      if (family) return family;
+    }
+  }
+
+  // Tek denklem/tek bilinmeyenli klasik polinom yolu, radikal ve karmaşık
+  // köklerin mevcut davranışını korur.
+  if (differences.length === 1 && variableNames.length === 1) {
+    const variable = variableNames[0];
+    const symbols = [...freeSymbols(differences[0])];
+    if (symbols.every((name) => name === variable)) {
+      if (operation === "solveset") {
+        const roots = solveEquationNodes(differences[0], R(0n), variable, budget);
+        return roots.length ? setNode(sortSolutionNodes(roots)) : C("EmptySet");
+      }
+      const roots = solveEquationNodes(differences[0], R(0n), variable, budget);
+      if (operation === "nonlinsolve") return listNode([tupNode(roots)]);
+      return listNode(roots);
+    }
+  }
+
+  const solutionVectors = solveSystemVectors(differences, variableNames, budget);
+  if (operation === "solveset") {
+    if (variableNames.length === 1 && solutionVectors.length === 1) return setNode(solutionVectors[0]);
+    fail("cas_operation_error", { operation });
+  }
+  if (operation === "nonlinsolve" || variableNames.length > 1) {
+    return listNode(solutionVectors.map((solution) => tupNode(solution)));
+  }
+  return listNode(solutionVectors.flatMap((solution) => solution));
 }
+
+function implicitSolveCall(difference, symbols, budget = null) {
+  // x*y*... = 0, SymPy'nin her faktörü sıfıra eşitleyen ayrı sözlüklerini
+  // verir. Diğer doğrusal olmayan ifadelerde bu ayrıştırma yapılmaz.
+  const expanded = expandNodeSmart(difference, budget);
+  if (expanded.k === "mul") {
+    const factors = expanded.factors;
+    const nonNumeric = factors.filter((factor) => factor.k !== "rat");
+    if (nonNumeric.length > 1 && nonNumeric.every((factor) => factor.k === "sym" && symbols.includes(factor.name))) {
+      return listNode(symbols.map((name) => dictNode([[S(name), R(0n)]])));
+    }
+  }
+  try {
+    const vector = parametricLinearSolutions([difference], symbols, budget);
+    const entries = [];
+    vector.forEach((value, index) => {
+      if (nodeKey(value) !== nodeKey(S(symbols[index]))) entries.push([S(symbols[index]), value]);
+    });
+    if (entries.length) return listNode([dictNode(entries)]);
+  } catch {
+    // Aşağıdaki bağımsız değişken çözümlerine devam et.
+  }
+  // Önce doğrusal çözümleri tercih et: x^2+x*y+1 gibi ifadelerde
+  // SymPy y'yi x'e göre karesel kök yerine doğrusal olarak çözer.
+  for (const name of symbols) {
+    try {
+      const vector = parametricLinearSolutions([difference], [name], budget);
+      if (vector?.length === 1 && nodeKey(vector[0]) !== nodeKey(S(name))) {
+        return listNode([dictNode([[S(name), vector[0]]])]);
+      }
+    } catch {
+      // Bu değişken için doğrusal çözüm yok; diğerlerini dene.
+    }
+  }
+  // Doğrusal çözüm yoksa ilk çözülebilir değişkenin tüm köklerini ver.
+  for (const name of symbols) {
+    try {
+      const roots = parametricPolynomialRoots(difference, name, budget);
+      if (roots?.length) {
+        return listNode(roots.map((root) => dictNode([[S(name), root]])));
+      }
+    } catch {
+      // Bu değişken için kapalı çözüm yok; diğerlerini dene.
+    }
+  }
+  return null;
+}
+
+// exp(a*x+b) = c biçimini tanır. `target`, c'nin kendisidir; üslü ifade
+// doğrusal olduğu sürece gerçek kök ve karmaşık aile ayrı üretilebilir.
+function exponentialFunctionInfo(difference, variable, budget = null) {
+  const terms = difference.k === "add" ? difference.terms : [difference];
+  let exponential = null;
+  let coefficient = ONE_RAT;
+  const restTerms = [];
+  for (const term of terms) {
+    const parts = splitCoeff(term);
+    if (parts.rest && parts.rest.k === "fn" && parts.rest.name === "exp" &&
+        containsSymbol(parts.rest.args[0], variable)) {
+      if (exponential) return null;
+      exponential = parts.rest;
+      coefficient = parts.coeff;
+    } else {
+      restTerms.push(term);
+    }
+  }
+  if (!exponential) return null;
+  const rest = mkAdd(restTerms);
+  if (containsSymbol(rest, variable)) return null;
+  const target = simplifyNode(mkDiv(mkMul([R(-1n), rest]), R(coefficient.n, coefficient.d)), budget);
+  const inner = exponential.args[0];
+  const poly = nodeToPoly(inner, [variable], budget);
+  if (!poly) return null;
+  const coefficients = polyUnivariate(poly, variable);
+  if (!coefficients || coefficients.length > 2) return null;
+  const shift = coefficients[0] ?? ZERO_RAT;
+  const slope = coefficients[1] ?? ZERO_RAT;
+  if (slope.n === 0n) return null;
+  return { target, shift, slope };
+}
+
+function exponentialRealRoots(info, budget = null) {
+  const value = numericValueOf(info.target);
+  if (value !== null && value <= 0) return null;
+  const logarithm = mkFn("ln", [info.target]);
+  const numerator = mkSub(logarithm, R(info.shift.n, info.shift.d));
+  return [simplifyNode(expandNodeSmart(mkDiv(numerator, R(info.slope.n, info.slope.d)), budget), budget)];
+}
+
+function exponentialFamilyNode(info, budget = null) {
+  const value = numericValueOf(info.target);
+  const rational = rationalValueOf(info.target);
+  if ((rational && ratIsZero(rational)) || value === 0) return null;
+  const negative = value !== null ? value < 0 : (rational && rational.n < 0n);
+  const n = S("n");
+  const pi = C("pi");
+  const slope = R(info.slope.n, info.slope.d);
+  const shift = R(info.shift.n, info.shift.d);
+  // En sık görülen exp(x)=-1 ve exp(x)=1 biçimlerini SymPy'nin sade
+  // gösterimiyle üret.
+  if (value === -1 && info.shift.n === 0n && info.slope.n === 1n && info.slope.d === 1n) {
+    return familyNode([mkMul([C("i"), mkAdd([mkMul([R(2n), n, pi]), pi])])], "n");
+  }
+  if (value === 1 && info.shift.n === 0n && info.slope.n === 1n && info.slope.d === 1n) {
+    return familyNode([mkMul([R(2n), n, C("i"), pi])], "n");
+  }
+  const magnitude = negative ? mkMul([R(-1n), info.target]) : info.target;
+  const realPart = mkSub(mkFn("ln", [magnitude]), shift);
+  const imaginary = negative ? mkMul([C("i"), pi]) : R(0n);
+  const period = mkMul([R(2n), pi, C("i"), n]);
+  const expression = simplifyNode(expandNodeSmart(mkDiv(mkAdd([realPart, imaginary, period]), slope), budget), budget);
+  return familyNode([expression], "n");
+}
+
+function sortSolutionNodes(nodes) {
+  return [...nodes].sort((a, b) => {
+    const sa = nodeToString(a);
+    const sb = nodeToString(b);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+}
+
+// Her denklemi a1*x1 + ... + an*xn + c = 0 biçimine çevirir. Diğer
+// semboller serbest parametre olarak kalır; iki bilinmeyenin çarpımı gibi
+// doğrusal olmayan terimleri reddeder.
+function linearForm(node, variableNames, budget = null) {
+  const expanded = expandNodeSmart(node, budget);
+  const terms = expanded.k === "add" ? expanded.terms : [expanded];
+  const variableSet = new Set(variableNames);
+  const coefficients = new Map(variableNames.map((name) => [name, []]));
+  const constants = [];
+  for (const term of terms) {
+    const factors = term.k === "mul" ? term.factors : [term];
+    const coefficientFactors = [];
+    const present = [];
+    let nonlinear = false;
+    for (const factor of factors) {
+      let base = factor;
+      let exponent = ONE_RAT;
+      if (factor.k === "pow") {
+        base = factor.base;
+        const value = ratOfNode(factor.exp);
+        if (!value || !ratIsInteger(value)) {
+          if (containsSymbol(factor, [...variableSet][0]) || variableNames.some((name) => containsSymbol(factor, name))) nonlinear = true;
+          else coefficientFactors.push(factor);
+          continue;
+        }
+        exponent = value;
+      }
+      if (base.k === "sym" && variableSet.has(base.name)) {
+        if (!ratIsOne(exponent)) nonlinear = true;
+        else present.push(base.name);
+      } else if (variableNames.some((name) => containsSymbol(factor, name))) {
+        nonlinear = true;
+      } else coefficientFactors.push(factor);
+    }
+    if (nonlinear || present.length > 1) return null;
+    if (present.length === 1) coefficients.get(present[0]).push(mkMul(coefficientFactors));
+    else constants.push(term);
+  }
+  const result = new Map();
+  for (const name of variableNames) result.set(name, mkAdd(coefficients.get(name)));
+  return { coefficients: result, constant: mkAdd(constants) };
+}
+
+function isZeroExpression(node) {
+  const value = rationalValueOf(node);
+  return value ? value.n === 0n : node.k === "rat" && node.n === 0n;
+}
+
+function solveSystemVectors(equations, variableNames, budget = null) {
+  tick(budget);
+  try {
+    return [parametricLinearSolutions(equations, variableNames, budget)];
+  } catch (error) {
+    if (!(error instanceof CalcError) || error.code !== "cas_operation_error") throw error;
+  }
+  if (equations.length === 1 && variableNames.length === 1) {
+    const variable = variableNames[0];
+    const symbols = [...freeSymbols(equations[0])];
+    if (symbols.some((name) => name !== variable)) {
+      const roots = parametricPolynomialRoots(equations[0], variable, budget);
+      if (roots) return roots.map((root) => [root]);
+    }
+    if (symbols.every((name) => name === variable)) {
+      const roots = solveEquationNodes(equations[0], R(0n), variable, budget);
+      return roots.map((root) => [root]);
+    }
+  }
+  if (!equations.length) return [variableNames.map((name) => S(name))];
+  if (!variableNames.length) {
+    return equations.every((equation) => isZeroExpression(equation)) ? [[]] : [];
+  }
+  // En az bir denklemde bir değişken doğrusalsa onu elimine et ve kalan
+  // değişkenler üzerinde özyinelemeli olarak çöz.
+  for (let equationIndex = 0; equationIndex < equations.length; equationIndex += 1) {
+    for (const variable of variableNames) {
+      const form = linearForm(equations[equationIndex], [variable], budget);
+      if (!form || isZeroExpression(form.coefficients.get(variable))) continue;
+      let eliminated;
+      try {
+        eliminated = parametricLinearSolutions([equations[equationIndex]], [variable], budget)[0];
+      } catch {
+        continue;
+      }
+      const remainingVariables = variableNames.filter((name) => name !== variable);
+      const remainingEquations = equations.filter((_, index) => index !== equationIndex)
+        .map((equation) => subsNode(equation, variable, eliminated));
+      const remainingSolutions = solveSystemVectors(remainingEquations, remainingVariables, budget);
+      const result = [];
+      for (const solution of remainingSolutions) {
+        const assignments = new Map(remainingVariables.map((name, index) => [name, solution[index]]));
+        let target = eliminated;
+        for (const [name, value] of assignments) target = subsNode(target, name, value);
+        const vector = variableNames.map((name) => name === variable ? target :
+          assignments.get(name) ?? S(name));
+        result.push(vector);
+      }
+      if (result.length) return result;
+    }
+  }
+  fail("cas_operation_error", { operation: "solve" });
+}
+
+function parametricLinearSolutions(equations, variableNames, budget = null) {
+  const forms = equations.map((equation) => linearForm(equation, variableNames, budget));
+  if (forms.some((form) => form === null)) fail("cas_operation_error", { operation: "solve" });
+  const n = variableNames.length;
+  const matrix = forms.map((form) => [
+    ...variableNames.map((name) => form.coefficients.get(name)), form.constant,
+  ]);
+  const pivots = [];
+  let row = 0;
+  for (let column = 0; column < n && row < matrix.length; column += 1) {
+    let pivot = row;
+    while (pivot < matrix.length && isZeroExpression(matrix[pivot][column])) pivot += 1;
+    if (pivot === matrix.length) continue;
+    [matrix[row], matrix[pivot]] = [matrix[pivot], matrix[row]];
+    const pivotValue = matrix[row][column];
+    matrix[row] = matrix[row].map((cell) => simplifyNode(mkDiv(cell, pivotValue), budget));
+    for (let other = 0; other < matrix.length; other += 1) {
+      if (other === row || isZeroExpression(matrix[other][column])) continue;
+      const factor = matrix[other][column];
+      matrix[other] = matrix[other].map((cell, index) =>
+        simplifyNode(mkSub(cell, mkMul([factor, matrix[row][index]])), budget));
+    }
+    pivots.push(column);
+    row += 1;
+  }
+  for (let r = row; r < matrix.length; r += 1) {
+    if (variableNames.every((_, column) => isZeroExpression(matrix[r][column])) &&
+        !isZeroExpression(matrix[r][n])) fail("cas_operation_error", { operation: "solve" });
+  }
+  const free = variableNames.map((_, index) => index).filter((index) => !pivots.includes(index));
+  const solutions = variableNames.map((name) => S(name));
+  pivots.forEach((column, pivotRow) => {
+    let value = mkMul([R(-1n), matrix[pivotRow][n]]);
+    for (const freeColumn of free) {
+      value = mkSub(value, mkMul([matrix[pivotRow][freeColumn], S(variableNames[freeColumn])]));
+    }
+    solutions[column] = expandSymbolicQuotient(simplifyNode(value, budget), budget);
+  });
+  return solutions;
+}
+
+function trigonometricSolutionSet(node, variable, budget = null) {
+  const difference = node;
+  const terms = difference.k === "add" ? difference.terms : [difference];
+  let trigTerm = null;
+  let trigCoefficient = null;
+  const constantTerms = [];
+  for (const term of terms) {
+    const { coeff, rest } = splitCoeff(term);
+    if (rest && rest.k === "fn" && ["sin", "cos", "tan"].includes(rest.name) &&
+        containsSymbol(rest, variable) && !containsSymbol(rest.args[0], variable) === false) {
+      if (trigTerm) return null;
+      trigTerm = rest;
+      trigCoefficient = coeff;
+    } else if (!containsSymbol(term, variable)) {
+      constantTerms.push(term);
+    } else {
+      return null;
+    }
+  }
+  if (!trigTerm) return null;
+  const constant = mkAdd(constantTerms);
+  const coefficientNode = R(trigCoefficient.n, trigCoefficient.d);
+  const right = simplifyNode(mkDiv(mkMul([R(-1n), constant]), coefficientNode), budget);
+  if (containsSymbol(right, variable)) return null;
+
+  const inner = trigTerm.args[0];
+  const innerPoly = nodeToPoly(inner, [variable], budget);
+  if (!innerPoly) return null;
+  const innerCoefficients = polyUnivariate(innerPoly, variable);
+  if (!innerCoefficients || innerCoefficients.length > 2) return null;
+  const intercept = innerCoefficients[0] ?? ZERO_RAT;
+  const slope = innerCoefficients[1] ?? ZERO_RAT;
+  if (slope.n === 0n) return null;
+
+  const angles = trigonometricBaseAngles(trigTerm.name, right, budget);
+  if (!angles) return null;
+  const period = trigTerm.name === "tan" ? C("pi") : mkMul([R(2n), C("pi")]);
+  const families = [];
+  const seen = new Set();
+  for (const angle of angles) {
+    const numerator = mkAdd([
+      angle,
+      mkMul([R(-intercept.n, intercept.d)]),
+      mkMul([period, S("n")]),
+    ]);
+    const expression = simplifyNode(expandNodeSmart(mkDiv(numerator, R(slope.n, slope.d)), budget), budget);
+    const key = nodeToString(expression);
+    if (!seen.has(key)) {
+      seen.add(key);
+      families.push(expression);
+    }
+  }
+  return familyNode(families, "n");
+}
+
+function trigonometricBaseAngles(name, right, budget = null) {
+  const pi = C("pi");
+  const halfPi = mkDiv(pi, R(2n));
+  const rational = rationalValueOf(right);
+  const numeric = numericValueOf(right);
+  const close = (value) => numeric !== null && Number.isFinite(numeric) && Math.abs(numeric - value) < 1e-12;
+  const special = (angles) => angles.map((angle) => simplifyNode(angle, budget));
+  if (name === "tan") {
+    if (rational && ratIsZero(rational)) return special([R(0n)]);
+    if (close(1)) return special([mkDiv(pi, R(4n))]);
+    if (close(-1)) return special([mkMul([R(-1n), mkDiv(pi, R(4n))])]);
+    return [mkFn("atan", [right])];
+  }
+  if (name === "sin") {
+    if (rational && ratIsZero(rational)) return special([R(0n), pi]);
+    if (close(1)) return special([halfPi]);
+    if (close(-1)) return special([mkMul([R(3n), halfPi])]);
+    if (close(0.5)) return special([mkDiv(pi, R(6n)), mkMul([R(5n), mkDiv(pi, R(6n))])]);
+    if (close(-0.5)) return special([mkMul([R(7n), mkDiv(pi, R(6n))]), mkMul([R(11n), mkDiv(pi, R(6n))])]);
+    if (close(Math.SQRT1_2)) return special([mkDiv(pi, R(4n)), mkMul([R(3n), mkDiv(pi, R(4n))])]);
+    if (close(-Math.SQRT1_2)) return special([mkMul([R(5n), mkDiv(pi, R(4n))]), mkMul([R(7n), mkDiv(pi, R(4n))])]);
+    if (close(Math.sqrt(3) / 2)) return special([mkDiv(pi, R(3n)), mkMul([R(2n), mkDiv(pi, R(3n))])]);
+    if (close(-Math.sqrt(3) / 2)) return special([mkMul([R(4n), mkDiv(pi, R(3n))]), mkMul([R(5n), mkDiv(pi, R(3n))])]);
+    const angle = mkFn("asin", [right]);
+    return [angle, mkSub(pi, angle)];
+  }
+  // cos
+  if (close(1)) return special([R(0n)]);
+  if (close(-1)) return special([pi]);
+  if (rational && ratIsZero(rational)) return special([halfPi, mkMul([R(3n), halfPi])]);
+  if (close(0.5)) return special([mkDiv(pi, R(3n)), mkMul([R(5n), mkDiv(pi, R(3n))])]);
+  if (close(-0.5)) return special([mkMul([R(2n), mkDiv(pi, R(3n))]), mkMul([R(4n), mkDiv(pi, R(3n))])]);
+  if (close(Math.SQRT1_2)) return special([mkDiv(pi, R(4n)), mkMul([R(7n), mkDiv(pi, R(4n))])]);
+  if (close(-Math.SQRT1_2)) return special([mkMul([R(3n), mkDiv(pi, R(4n))]), mkMul([R(5n), mkDiv(pi, R(4n))])]);
+  if (close(Math.sqrt(3) / 2)) return special([mkDiv(pi, R(6n)), mkMul([R(11n), mkDiv(pi, R(6n))])]);
+  if (close(-Math.sqrt(3) / 2)) return special([mkMul([R(5n), mkDiv(pi, R(6n))]), mkMul([R(7n), mkDiv(pi, R(6n))])]);
+  const angle = mkFn("acos", [right]);
+  return [angle, mkMul([R(-1n), angle])];
+}
+
+// ---------------------------------------------------------------------------
+// Seri, limit, analiz
 
 // ---------------------------------------------------------------------------
 // Seri, limit, analiz
@@ -2273,8 +3029,74 @@ function infinityKind(node) {
   return null;
 }
 
+function trigonometricPoleLimit(node, varName, pointNode, direction) {
+  if (!containsFunction(node, new Set(["tan", "cot", "sec", "csc"]))) return null;
+  const center = numericValueOf(pointNode);
+  if (center === null || !Number.isFinite(center)) return null;
+  const values = [];
+  for (const h of [1e-3, 1e-5]) {
+    const x = center + (direction === "+" ? h : -h);
+    const value = numericValueOf(node, new Map([[varName, x]]));
+    if (value === null || !Number.isFinite(value)) return null;
+    values.push(value);
+  }
+  const [near, far] = values;
+  // Kutupta değer h küçülürken yaklaşık 1/h büyür; düzenli trigonometrik
+  // noktalarda bu büyüme oluşmaz.
+  if (Math.abs(far) < 1e3 || Math.abs(far) < Math.abs(near) * 20 || Math.abs(near) < 10) return null;
+  const sign = far < 0 ? -1 : 1;
+  return { value: sign > 0 ? "oo" : "-oo", infinite: true, oddPower: true, sign };
+}
+
+function containsFunction(node, names) {
+  if (!node || typeof node !== "object") return false;
+  if (node.k === "fn" && names.has(node.name)) return true;
+  if (node.k === "add") return node.terms.some((term) => containsFunction(term, names));
+  if (node.k === "mul") return node.factors.some((factor) => containsFunction(factor, names));
+  if (node.k === "pow") return containsFunction(node.base, names) || containsFunction(node.exp, names);
+  if (node.k === "fn") return node.args.some((arg) => containsFunction(arg, names));
+  return false;
+}
+
+function exponentialLimitAtInfinity(node, varName, pointNode) {
+  if (infinityKind(pointNode) !== "oo" || node.k !== "pow") return null;
+  const exponentSlope = linearSlope(node.exp, varName);
+  if (!exponentSlope) return null;
+  const exponentPoly = polyUnivariate(nodeToPoly(node.exp, [varName]), varName);
+  if (!exponentPoly || exponentPoly.length > 2) return null;
+  const exponentShift = exponentPoly[0] ?? ZERO_RAT;
+  const terms = node.base.k === "add" ? node.base.terms : [node.base];
+  let constant = null;
+  let inverseCoefficient = null;
+  for (const term of terms) {
+    const value = rationalValueOf(term);
+    if (value && !containsSymbol(term, varName)) {
+      if (constant !== null) return null;
+      constant = value;
+      continue;
+    }
+    const parts = quotientParts(term);
+    if (!parts || containsSymbol(parts.numerator, varName)) return null;
+    const denominator = parts.denominator;
+    if (denominator.k !== "sym" || denominator.name !== varName) return null;
+    if (inverseCoefficient !== null) return null;
+    inverseCoefficient = rationalValueOf(parts.numerator);
+    if (!inverseCoefficient) return null;
+  }
+  if (!constant || !ratIsOne(constant) || !inverseCoefficient) return null;
+  const exponent = ratMul(inverseCoefficient, { n: exponentSlope.n, d: exponentSlope.d });
+  const shiftFactor = exponentShift.n === 0n ? null : exponentShift;
+  void shiftFactor; // sabit üs çarpanı limiti değiştirmez.
+  if (ratIsOne(exponent)) return { value: C("E"), infinite: false, oddPower: false, finite: true };
+  return { value: mkFn("exp", [R(exponent.n, exponent.d)]), infinite: false, oddPower: false, finite: true };
+}
+
 function limitNode(node, varName, pointNode, direction, budget = null) {
   if (direction !== "+" && direction !== "-") fail("cas_invalid_direction");
+  const pole = trigonometricPoleLimit(node, varName, pointNode, direction);
+  if (pole) return pole;
+  const exponential = exponentialLimitAtInfinity(node, varName, pointNode);
+  if (exponential) return exponential;
   const kind = infinityKind(pointNode);
   const isPlusInfinity = kind === "oo";
   const isMinusInfinity = kind === "-oo";
@@ -2500,16 +3322,41 @@ const CAS_PRECEDENCE = {
 };
 
 const CAS_MATH_FUNCTIONS = new Set([
-  "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+  "sin", "cos", "tan", "cot", "sec", "csc", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
   "exp", "ln", "log", "log2", "log10", "sqrt", "cbrt", "abs", "sign", "floor",
   "ceil", "round", "trunc", "factorial", "ncr", "npr", "binomial", "gcd", "lcm",
   "min", "max", "re", "im", "arg", "conjugate",
+  // Matrisler
+  "matrix", "det", "trace", "rank", "inv", "inverse", "eigenvals", "eigenvects",
+  "charpoly", "rref", "nullspace", "pinv", "norm", "diagonalize", "transpose",
+  // Permütasyonlar
+  "permutation", "cycle",
+  // Özel fonksiyonlar
+  "gamma", "factorial2", "erf", "erfc", "erfi", "besselj", "besseli", "besselk",
+  "bessely", "airyai", "airybi", "zeta", "loggamma", "stieltjes", "digamma",
+  "polygamma", "beta", "bernoulli", "fibonacci", "lucas", "harmonic",
+  "chebyshevt", "chebyshevu", "legendre", "assoc_legendre", "hermite", "laguerre",
+  "resultant", "periodicity", "factorint", "nsimplify", "chop",
+]);
+
+const MATRIX_FUNCTION_NAMES = new Set([
+  "matrix", "det", "trace", "rank", "inv", "inverse", "eigenvals", "eigenvects",
+  "charpoly", "rref", "nullspace", "pinv", "norm", "diagonalize", "transpose",
+]);
+
+const SPECIAL_FUNCTION_NAMES = new Set([
+  "gamma", "factorial2", "erf", "erfc", "erfi", "besselj", "besseli", "besselk",
+  "bessely", "airyai", "airybi", "zeta", "loggamma", "stieltjes", "digamma",
+  "polygamma", "beta", "bernoulli", "fibonacci", "lucas", "harmonic",
+  "chebyshevt", "chebyshevu", "legendre", "assoc_legendre", "hermite", "laguerre",
+  "resultant", "periodicity", "factorint", "nsimplify", "chop",
 ]);
 
 const CAS_OPERATIONS = new Set([
   "solve", "solveset", "expand", "factor", "factor_terms", "simplify", "cancel",
-  "apart", "trigsimp", "diff", "derivative", "integrate", "limit", "series", "subs",
-  "analyze", "nsolve", "nonlinsolve",
+  "apart", "trigsimp", "diff", "differentiate", "derivative", "integrate", "limit", "series", "subs",
+  "analyze", "nsolve", "nonlinsolve", "sum", "summation", "product",
+  "integral", "symbols", "parse_latex",
 ]);
 
 const CAS_DISPLAY_FUNCTIONS = new Set([
@@ -2521,8 +3368,9 @@ const CAS_ALL_FUNCTIONS = new Set([...CAS_MATH_FUNCTIONS, ...CAS_OPERATIONS, ...
 
 const TRANSFORM_OPERATIONS = new Set([
   "solve", "solveset", "expand", "factor", "factor_terms", "simplify", "cancel",
-  "apart", "trigsimp", "diff", "derivative", "integrate", "limit", "series", "subs",
-  "analyze", "nsolve", "nonlinsolve",
+  "apart", "trigsimp", "diff", "differentiate", "derivative", "integrate", "limit", "series", "subs",
+  "analyze", "nsolve", "nonlinsolve", "sum", "summation", "product", "integral",
+  "symbols", "parse_latex",
 ]);
 
 class CasParser {
@@ -2582,15 +3430,89 @@ class CasParser {
   }
 
   applyBinary(op, left, right) {
+    const container = (node) => node && ["list", "tuple", "dict", "set", "family", "poly", "perm", "condset", "date", "datetime", "dur"].includes(node.k);
+    const repeated = (containerNode, countNode) => {
+      const count = rationalValueOf(countNode);
+      if (!count || !ratIsInteger(count) || (containerNode.k !== "list" && containerNode.k !== "tuple")) {
+        fail("cas_operation_error", { operation: "*" });
+      }
+      const amount = Number(count.n);
+      if (!Number.isSafeInteger(amount) || Math.abs(amount) > 10000) fail("cas_limit", { limit: "10000 öge" });
+      const items = amount <= 0 ? [] : Array.from({ length: amount }, () => containerNode.items).flat();
+      return containerNode.k === "list" ? listNode(items) : tupNode(items);
+    };
     switch (op) {
-      case "+": return mkAdd([left, right]);
-      case "-": return mkAdd([left, mkMul([R(-1n), right])]);
-      case "*": case "*u": return mkMul([left, right]);
-      case "/": return mkDiv(left, right);
-      // "a = b" denklemi "a - b" olarak kodlanır (kök arama / analiz için).
-      case "=": return mkAdd([left, mkMul([R(-1n), right])]);
-      case "//": case "%": return integerBinary(op, left, right);
-      case "**": return mkPow(left, right);
+      case "+": {
+        if (isDurationNode(left) && isDurationNode(right)) return checkedDurationFromMicros(durationMicros(left) + durationMicros(right));
+        if (isDateNode(left) && isDurationNode(right)) return addDurationToDate(left, right);
+        if (isDurationNode(left) && isDateNode(right)) return addDurationToDate(right, left);
+        if (isDateNode(left) && !isDateNode(right) && !isDurationNode(right) &&
+            !isCasContainerNode(right) && !isMat(right)) {
+          return addDurationToDate(left, numericDurationFromDays(right));
+        }
+        if (isDateNode(right) && !isDateNode(left) && !isDurationNode(left) &&
+            !isCasContainerNode(left) && !isMat(left)) {
+          return addDurationToDate(right, numericDurationFromDays(left));
+        }
+        if (isDateOrDurationNode(left) || isDateOrDurationNode(right)) fail("invalid_expression");
+        if (isMat(left) || isMat(right)) return matAddNodes(left, right);
+        if (isPerm(left) && isPerm(right)) return permMultiply(left, right);
+        if (container(left) || container(right)) fail("cas_operation_error", { operation: "+" });
+        return mkAdd([left, right]);
+      }
+      case "-": {
+        if (isDateNode(left) && isDateNode(right)) return dateDifference(left, right);
+        if (isDurationNode(left) && isDurationNode(right)) return checkedDurationFromMicros(durationMicros(left) - durationMicros(right));
+        if (isDateNode(left) && isDurationNode(right)) return addDurationToDate(left, checkedDurationFromMicros(-durationMicros(right)));
+        if (isDateNode(left) && !isDateNode(right) && !isDurationNode(right) &&
+            !isCasContainerNode(right) && !isMat(right)) {
+          const duration = numericDurationFromDays(right);
+          return addDurationToDate(left, checkedDurationFromMicros(-durationMicros(duration)));
+        }
+        if (isDateOrDurationNode(left) || isDateOrDurationNode(right)) fail("invalid_expression");
+        if (isMat(left) || isMat(right)) return matSubNodes(left, right);
+        if (container(left) || container(right)) fail("cas_operation_error", { operation: "-" });
+        return mkAdd([left, mkMul([R(-1n), right])]);
+      }
+      case "*": case "*u":
+        if (isDateOrDurationNode(left) || isDateOrDurationNode(right)) fail("invalid_expression");
+        if ((left.k === "fn" && CONTAINER_RETURNING_CALLS.has(left.name)) ||
+            (right.k === "fn" && CONTAINER_RETURNING_CALLS.has(right.name))) {
+          return { k: "mul", factors: [left, right] };
+        }
+        if (isMat(left) || isMat(right)) return matMulNodes(left, right);
+        if (isPerm(left) && isPerm(right)) return permMultiply(left, right);
+        if (left.k === "list" || left.k === "tuple") return repeated(left, right);
+        if (right.k === "list" || right.k === "tuple") return repeated(right, left);
+        if (container(left) || container(right)) fail("cas_operation_error", { operation: "*" });
+        return mkMul([left, right]);
+      case "/":
+        if (isDateOrDurationNode(left) || isDateOrDurationNode(right)) fail("invalid_expression");
+        if (isMat(left)) {
+          if (isMat(right)) fail("cas_operation_error", { operation: "/" });
+          return matScaleNodes(left, mkPow(right, R(-1n)));
+        }
+        if (container(left) || container(right)) fail("cas_operation_error", { operation: "/" });
+        return mkDiv(left, right);
+      // Çözücü çağrılarının içinde denklemi koru; böylece solve/nsolve
+      // sağı ve solu ayrı ayrı alabilir. Diğer bağlamlarda eski fark
+      // temsilini kullanır.
+      case "=":
+        if (this.allowEquations) return { k: "equation", lhs: left, rhs: right };
+        return mkAdd([left, mkMul([R(-1n), right])]);
+      case "//": case "%":
+        if (op === "//" && (isDateOrDurationNode(left) || isDateOrDurationNode(right))) {
+          fail("invalid_expression");
+        }
+        if (isMat(left) && !isMat(right)) {
+          return matNode(left.rows.map((row) => row.map((cell) => integerBinary(op, cell, right))));
+        }
+        return integerBinary(op, left, right);
+      case "**":
+        if (isDateOrDurationNode(left) || isDateOrDurationNode(right)) fail("invalid_expression");
+        if (isMat(left) || isMat(right)) return matPowNodes(left, right);
+        if (container(left) || container(right)) fail("cas_operation_error", { operation: "**" });
+        return mkPow(left, right);
       case "&": case "|": case "^^": case "<<": case ">>": return bitwiseBinary(op, left, right);
       default: fail("invalid_expression");
     }
@@ -2600,8 +3522,22 @@ class CasParser {
     const token = this.next();
     if (!token) fail("missing_operand");
     switch (token.type) {
-      case TokenType.UNARY_MINUS:
-        return mkMul([R(-1n), this.parseExpression(7)]);
+      case TokenType.UNARY_MINUS: {
+        const operand = this.parseExpression(7);
+        if (operand && ["list", "tuple", "dict", "set", "family", "poly", "perm", "condset"].includes(operand.k)) {
+          fail("cas_operation_error", { operation: "u-" });
+        }
+        if (isMat(operand)) return matNegNode(operand);
+        if (containsDurationLiteral(operand)) {
+          try {
+            const value = evalCasNode(operand, this.scope, this.budget);
+            if (isDurationNode(value)) return checkedDurationFromMicros(-durationMicros(value));
+          } catch {
+            // Unsupported duration operations retain the ordinary error path.
+          }
+        }
+        return mkMul([R(-1n), operand]);
+      }
       case TokenType.UNARY_PLUS:
         return this.parseExpression(7);
       case TokenType.UNARY_SQRT:
@@ -2613,9 +3549,18 @@ class CasParser {
       case TokenType.FUNCTION:
         return this.parseCall(String(token.value), token.position);
       case TokenType.LPAREN: {
-        const inner = this.parseExpression(0);
+        if (this.peek() && this.peek().type === TokenType.RPAREN) {
+          this.next();
+          return tupNode([]);
+        }
+        const items = [this.parseExpression(0)];
+        while (this.peek() && this.peek().type === TokenType.ARGSEP) {
+          this.next();
+          if (this.peek() && this.peek().type === TokenType.RPAREN) break;
+          items.push(this.parseExpression(0));
+        }
         this.expect(TokenType.RPAREN);
-        return inner;
+        return items.length === 1 ? items[0] : tupNode(items);
       }
       default:
         fail("invalid_expression", { position: token.position });
@@ -2630,13 +3575,17 @@ class CasParser {
       const value = scope.strings[Number(stringMatch[1])];
       if (value !== undefined) return { k: "str", value };
     }
-    if (scope.values.has(name)) {
+    if (scope.nodes && scope.nodes.has(name)) {
+    return scope.nodes.get(name);
+  }
+  if (scope.values.has(name)) {
       if (scope.depth >= 12) fail("cas_limit", { limit: "değişken açılımı" });
       const text = scope.values.get(name);
       if (typeof text !== "string") fail("cas_invalid_value", { name });
       const nestedScope = { ...scope, depth: scope.depth + 1 };
-      const nested = parseCasExpression(text, nestedScope, this.budget);
-      return nested;
+      if (text === name) return S(name);
+      const nested = parseCasText(exactCasInputText(text), nestedScope, this.budget);
+      return evalCasNode(nested, nestedScope, this.budget);
     }
     if (name === "pi") return C("pi");
     if (name === "oo") return C("oo");
@@ -2650,19 +3599,26 @@ class CasParser {
   parseCall(name, position) {
     this.expect(TokenType.LPAREN);
     const args = [];
-    if (this.peek() && this.peek().type === TokenType.RPAREN) {
-      this.next();
-      return { k: "fn", name, args };
-    }
-    for (;;) {
-      args.push(this.parseExpression(0));
-      const token = this.peek();
-      if (token && token.type === TokenType.ARGSEP) {
+    const previousEquationContext = this.allowEquations;
+    this.allowEquations = previousEquationContext ||
+      ["solve", "solveset", "nonlinsolve", "nsolve"].includes(name.toLowerCase());
+    try {
+      if (this.peek() && this.peek().type === TokenType.RPAREN) {
         this.next();
-        continue;
+        return { k: "fn", name, args };
       }
-      this.expect(TokenType.RPAREN);
-      break;
+      for (;;) {
+        args.push(this.parseExpression(0));
+        const token = this.peek();
+        if (token && token.type === TokenType.ARGSEP) {
+          this.next();
+          continue;
+        }
+        this.expect(TokenType.RPAREN);
+        break;
+      }
+    } finally {
+      this.allowEquations = previousEquationContext;
     }
     void position;
     return { k: "fn", name, args };
@@ -2729,8 +3685,27 @@ function maskCasStrings(source) {
   return { text, values };
 }
 
+function convertCasSquareBrackets(source) {
+  let result = "";
+  let quote = null;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    if (quote) {
+      result += character;
+      if (character === "\\" && index + 1 < source.length) result += source[++index];
+      else if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") { quote = character; result += character; continue; }
+    if (character === "[") result += "(";
+    else if (character === "]") result += ")";
+    else result += character;
+  }
+  return result;
+}
+
 function parseCasExpression(text, scope, budget = null) {
-  const source = String(text).trim();
+  const source = convertCasSquareBrackets(String(text).trim());
   if (!source) fail("empty_expression");
   if (source.length > MAX_CAS_EXPRESSION_LENGTH) fail("cas_limit", { limit: MAX_CAS_EXPRESSION_LENGTH });
   const presence = Object.create(null);
@@ -2742,7 +3717,7 @@ function parseCasExpression(text, scope, budget = null) {
   const tokens = insertImplicitMultiplication(
     tokenize(masked.text, { names: presence, symbolic: true, symbolicFunctions }),
   );
-  validateTokens(tokens);
+  validateTokens(tokens, { allowTupleSeparators: true });
   const parser = new CasParser(tokens, stringScope, budget);
   const node = parser.parseExpression(0);
   if (parser.peek()) fail("invalid_expression", { position: parser.peek().position });
@@ -2758,8 +3733,9 @@ function parseCasEquation(text, scope, budget = null) {
   const rhsText = text.slice(index + 1).trim();
   if (!lhsText || !rhsText) fail("cas_invalid_equation");
   return {
-    lhs: parseCasExpression(lhsText, scope, budget),
-    rhs: parseCasExpression(rhsText, scope, budget),
+    k: "equation",
+    lhs: parseCasText(lhsText, scope, budget),
+    rhs: parseCasText(rhsText, scope, budget),
     lhsText,
     rhsText,
   };
@@ -2776,7 +3752,9 @@ function casScope(session) {
   session.history.forEach((value, index) => values.set(`_${index + 1}`, value));
   if (session.history.length) values.set("_", session.history[session.history.length - 1]);
   const functions = session.casFunctions ?? new Map();
-  return { values, functions, depth: 0 };
+  const nodes = session.casNodes ?? new Map();
+  const assumptions = session.casAssumptions ?? new Map();
+  return { values, functions, nodes, assumptions, depth: 0 };
 }
 
 function requireSymbol(node, operation) {
@@ -2788,17 +3766,50 @@ function evalCasNode(node, scope, budget = null) {
   if (typeof node === "string") return node;
   switch (node.k) {
     case "rat": case "sym": case "const": case "str":
+    case "perm": case "date": case "datetime": case "dur":
+    case "poly": case "condset":
       return node;
-    case "add":
-      return mkAdd(node.terms.map((term) => evalCasNode(term, scope, budget)));
-    case "mul":
-      return mkMul(node.factors.map((factor) => evalCasNode(factor, scope, budget)));
-    case "pow":
-      return mkPow(evalCasNode(node.base, scope, budget), evalCasNode(node.exp, scope, budget));
+    case "mat": case "list": case "tuple": case "dict": case "set": case "family":
+      return mapExtendedChildren(node, (child) => evalCasNode(child, scope, budget));
+    case "add": {
+      const terms = node.terms.map((term) => evalCasNode(term, scope, budget));
+      if (terms.some(isMat)) return terms.slice(1).reduce((result, term) => matAddNodes(result, term), terms[0]);
+      if (terms.some(isDurationNode)) {
+        if (terms.every(isDurationNode)) return checkedDurationFromMicros(terms.reduce((sum, term) => sum + durationMicros(term), 0n));
+        fail("cas_operation_error", { operation: "+" });
+      }
+      if (terms.some(isCasContainerNode)) fail("cas_operation_error", { operation: "+" });
+      return mkAdd(terms);
+    }
+    case "mul": {
+      const factors = node.factors.map((factor) => evalCasNode(factor, scope, budget));
+      if (factors.some(isMat)) return factors.slice(1).reduce((result, factor) => matMulNodes(result, factor), factors[0]);
+      if (factors.some(isPerm)) {
+        if (factors.length === 2 && factors.every(isPerm)) return permMultiply(factors[0], factors[1]);
+        fail("cas_operation_error", { operation: "*" });
+      }
+      if (factors.some((factor) => factor.k === "list" || factor.k === "tuple")) {
+        if (factors.length === 2) {
+          const container = factors.find((factor) => factor.k === "list" || factor.k === "tuple");
+          const count = factors.find((factor) => factor !== container);
+          return repeatCasContainerNode(container, count);
+        }
+        fail("cas_operation_error", { operation: "*" });
+      }
+      if (factors.some(isCasContainerNode)) fail("cas_operation_error", { operation: "*" });
+      return mkMul(factors);
+    }
+    case "pow": {
+      const base = evalCasNode(node.base, scope, budget);
+      const exponent = evalCasNode(node.exp, scope, budget);
+      if (isMat(base)) return matPowNodes(base, exponent);
+      if (isCasContainerNode(base) || isCasContainerNode(exponent)) fail("cas_operation_error", { operation: "**" });
+      return mkPow(base, exponent);
+    }
     case "fn":
       return evalCasCall(node, scope, budget);
     case "equation":
-      return node;
+      return { k: "equation", lhs: evalCasNode(node.lhs, scope, budget), rhs: evalCasNode(node.rhs, scope, budget) };
     default:
       fail("cas_result_error");
   }
@@ -2828,12 +3839,15 @@ function evalCasCall(node, scope, budget = null) {
     for (const arg of evaluated) {
       if (typeof arg === "string") fail("cas_operation_error", { operation: name });
     }
-    return applyMathFunction(name, evaluated);
+    return applyMathFunction(name, evaluated, scope, budget);
   }
   fail("cas_unknown_function", { function: name });
 }
 
-function applyMathFunction(name, args) {
+function applyMathFunction(name, args, scope = null, budget = null) {
+  if (MATRIX_FUNCTION_NAMES.has(name)) return applyMatrixFunction(name, args);
+  if (name === "permutation" || name === "cycle") return applyPermFunction(name, args);
+  if (SPECIAL_FUNCTION_NAMES.has(name)) return evalSpecialFunction(name, args);
   if (name === "binomial") {
     if (args.length !== 2) fail("cas_function_arguments", { function: name });
     return mkFn("ncr", args);
@@ -2964,6 +3978,99 @@ function variableArg(args, index, operation, fallbackNode) {
   return inferVariable(fallbackNode);
 }
 
+function boundLimits(args, operation) {
+  if (args.length === 2 && args[1].k === "tuple" && args[1].items.length === 3) {
+    return args[1].items;
+  }
+  if (args.length === 4) return args.slice(1);
+  fail("cas_function_arguments", { function: operation });
+}
+
+function boundSumCall(args, budget = null) {
+  if (args.length < 2) fail("cas_function_arguments", { function: "summation" });
+  const [variableNode, lowerNode, upperNode] = boundLimits(args, "summation");
+  if (variableNode.k !== "sym") fail("cas_function_arguments", { function: "summation" });
+  const lower = rationalValueOf(lowerNode);
+  const upper = rationalValueOf(upperNode);
+  if (!lower || !upper || !ratIsInteger(lower) || !ratIsInteger(upper)) {
+    return mkFn("sum", [args[0], tupNode([variableNode, lowerNode, upperNode])]);
+  }
+  const first = Number(lower.n);
+  const last = Number(upper.n);
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || Math.abs(last - first) > 10000) {
+    fail("cas_limit", { limit: "10000 terim" });
+  }
+  let result = R(0n);
+  for (let value = first; value <= last; value += 1) {
+    const term = subsNode(args[0], variableNode.name, R(BigInt(value)));
+    result = mkAdd([result, simplifyNode(expandNodeSmart(term, budget), budget)]);
+  }
+  return simplifyNode(expandNodeSmart(result, budget), budget);
+}
+
+function boundProductCall(args) {
+  if (args.length < 2) fail("cas_function_arguments", { function: "product" });
+  const limits = boundLimits(args, "product");
+  return mkFn("product", [args[0], tupNode(limits)]);
+}
+
+function boundIntegralCall(args) {
+  if (args.length < 2) fail("cas_function_arguments", { function: "integral" });
+  const limits = boundLimits(args, "integral");
+  return mkFn("integral", [args[0], tupNode(limits)]);
+}
+
+function symbolsFromArguments(args, scope) {
+  const names = [];
+  const assumptions = new Map();
+  for (const arg of args) {
+    if (arg.k === "sym") names.push(arg.name);
+    else if (arg.k === "mul" && arg.factors.every((factor) => factor.k === "sym")) {
+      names.push(...arg.factors.map((factor) => factor.name));
+    } else fail("cas_invalid_name");
+  }
+  if (!names.length || new Set(names).size !== names.length) fail("cas_invalid_name");
+  if (!scope.assumptions) scope.assumptions = new Map();
+  for (const name of names) {
+    scope.assumptions.set(name, assumptions.get(name) ?? {});
+  }
+  return names.length === 1 ? S(names[0]) : tupNode(names.map(S));
+}
+
+function evaluateSymbolsDeclaration(statement, session) {
+  const match = /^symbols\s*\(([\s\S]*)\)$/i.exec(statement.trim());
+  if (!match) return null;
+  const parts = splitTopLevelText(match[1], ",").map((part) => part.trim()).filter(Boolean);
+  const names = [];
+  const keywordAssumptions = new Map();
+  for (const part of parts) {
+    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(True|False)$/i.exec(part);
+    if (assignment) {
+      keywordAssumptions.set(assignment[1].toLowerCase(), assignment[2].toLowerCase() === "true");
+      continue;
+    }
+    const group = part.split(/\s+/).filter(Boolean);
+    for (const name of group) {
+      if (!isIdentifier(name)) fail("cas_invalid_name", { name });
+      names.push(name.toLowerCase());
+    }
+  }
+  if (!names.length || new Set(names).size !== names.length) fail("cas_invalid_name");
+  if (!session.casNodes) session.casNodes = new Map();
+  if (!session.casAssumptions) session.casAssumptions = new Map();
+  for (const name of names) {
+    // nodes önceliği, "x" metninin kendisini sonsuza dek açmasını önler.
+    session.casNodes.set(name, S(name));
+    if (!session.variables.has(name)) session.variables.set(name, name);
+    session.casAssumptions.set(name, Object.fromEntries(keywordAssumptions));
+  }
+  const result = names.length === 1 ? S(names[0]) : tupNode(names.map(S));
+  const rendered = nodeToString(result);
+  session.lastAssignment = names.length === 1 ? names[0] : null;
+  session.lastInfo = false;
+  return session.commit(rendered);
+}
+
 function applyCasOperation(name, args, scope, budget = null) {
   switch (name) {
     case "expand":
@@ -2984,7 +4091,19 @@ function applyCasOperation(name, args, scope, budget = null) {
     case "trigsimp":
       if (args.length !== 1) fail("cas_function_arguments", { function: name });
       return trigsimpNode(args[0], budget);
-    case "diff": case "derivative": {
+    case "sum": case "summation": {
+      return boundSumCall(args, budget);
+    }
+    case "product": {
+      return boundProductCall(args);
+    }
+    case "integral": {
+      return boundIntegralCall(args);
+    }
+    case "symbols": {
+      return symbolsFromArguments(args, scope);
+    }
+    case "diff": case "differentiate": case "derivative": {
       if (args.length < 1 || args.length > 3) fail("cas_function_arguments", { function: name });
       // diff(expr) / diff(expr, x) / diff(expr, x, n) / diff(expr, n)
       const secondIsNumber = args.length >= 2 && args[1].k === "rat" &&
@@ -2997,26 +4116,44 @@ function applyCasOperation(name, args, scope, budget = null) {
     }
     case "integrate": {
       if (args.length < 1 || args.length > 4) fail("cas_function_arguments", { function: name });
-      const varName = variableArg(args, 1, "integrate", args[0]);
-      const antiderivative = integrateNode(args[0], varName, budget);
-      if (args.length <= 2) return simplifyNode(expandNodeSmart(antiderivative, budget), budget);
-      if (args.length === 4) {
-        const upper = simplifyTree(subsNode(antiderivative, varName, args[2]), budget);
-        const lower = simplifyTree(subsNode(antiderivative, varName, args[3]), budget);
-        return simplifyNode(mkSub(upper, lower), budget);
+      let variableNode;
+      let lowerNode = null;
+      let upperNode = null;
+      if (args.length === 1) {
+        // SymPy integrate(expr) kullanır; tek serbest sembol varsa onu,
+        // sıfır veya birden çok sembol varsa belirtik değişken ister.
+        const symbols = [...freeSymbols(args[0])];
+        if (symbols.length !== 1) fail("cas_function_error", { function: name });
+        variableNode = S(symbols[0]);
+      } else if (args.length === 2 && args[1].k === "tuple" && args[1].items.length === 3) {
+        [variableNode, lowerNode, upperNode] = args[1].items;
+      } else if (args.length === 2 && args[1].k === "sym") {
+        variableNode = args[1];
+      } else if (args.length === 4 && args[1].k === "sym") {
+        variableNode = args[1];
+        lowerNode = args[2];
+        upperNode = args[3];
+      } else {
+        fail("cas_function_arguments", { function: name });
       }
-      fail("cas_function_arguments", { function: name });
+      const varName = requireSymbol(variableNode, "integrate");
+      const antiderivative = integrateNode(args[0], varName, budget);
+      if (lowerNode === null) return simplifyNode(expandNodeSmart(antiderivative, budget), budget);
+      const upper = simplifyTree(subsNode(antiderivative, varName, upperNode), budget);
+      const lower = simplifyTree(subsNode(antiderivative, varName, lowerNode), budget);
+      return simplifyNode(mkSub(upper, lower), budget);
     }
     case "solve": case "solveset": case "nonlinsolve": {
-      return solveCall(args, budget);
+      return solveCall(args, budget, name);
     }
     case "nsolve": {
       if (args.length < 2 || args.length > 3) fail("cas_function_arguments", { function: name });
       const varName = requireSymbol(args[1], "nsolve");
+      const expression = args[0].k === "equation" ? mkSub(args[0].lhs, args[0].rhs) : args[0];
       const guessNode = args.length === 3 ? args[2] : R(0n);
       const guess = rationalValueOf(guessNode);
       if (!guess) fail("cas_operation_error", { operation: "nsolve" });
-      return nsolveNumeric(args[0], varName, Number(guess.n) / Number(guess.d), budget);
+      return nsolveNumeric(expression, varName, Number(guess.n) / Number(guess.d), budget);
     }
     case "limit": {
       if (args.length < 3 || args.length > 4) fail("cas_function_arguments", { function: name });
@@ -3061,31 +4198,360 @@ function applyCasOperation(name, args, scope, budget = null) {
 }
 
 function nsolveNumeric(node, varName, guess, budget = null) {
-  const f = (x) => {
-    const substituted = simplifyTree(subsNode(node, varName, R(...toRat(x))), budget);
-    const value = rationalValueOf(substituted);
-    return value ? Number(value.n) / Number(value.d) : null;
-  };
-  const df = (x) => {
-    const derivative = differentiate(node, varName, 1, budget);
-    const substituted = simplifyTree(subsNode(derivative, varName, R(...toRat(x))), budget);
-    const value = rationalValueOf(substituted);
-    return value ? Number(value.n) / Number(value.d) : null;
-  };
-  let x = guess;
-  for (let i = 0; i < 60; i += 1) {
-    const fx = f(x);
-    const dfx = df(x);
-    if (fx === null || dfx === null || dfx === 0) break;
-    const next = x - fx / dfx;
-    if (!Number.isFinite(next)) break;
-    if (Math.abs(next - x) <= 1e-12 * Math.max(1, Math.abs(next))) {
-      x = next;
-      break;
+  const f = (x) => numericValueOf(node, new Map([[varName, x]]));
+  // SymPy nsolve varsayılan olarak mpmath.findroot/secant kullanır. İkinci
+  // başlangıç noktası x0 + 0.25'tir; bu, özellikle türevi sıfır olan
+  // başlangıçlarda hangi kökün seçileceğini de belirler.
+  const secant = (start) => {
+    let x0 = start;
+    let x1 = start + 0.25;
+    let f0 = f(x0);
+    if (f0 === 0) return x0;
+    if (!Number.isFinite(f0)) return null;
+    let best = x0;
+    let bestResidual = Math.abs(f0);
+    for (let iteration = 0; iteration < 60; iteration += 1) {
+      const f1 = f(x1);
+      if (!Number.isFinite(f1)) return null;
+      if (Math.abs(f1) < bestResidual) {
+        best = x1;
+        bestResidual = Math.abs(f1);
+      }
+      if (f1 === 0) return x1;
+      const interval = x1 - x0;
+      if (!interval) break;
+      const slope = (f1 - f0) / interval;
+      if (!Number.isFinite(slope) || slope === 0) break;
+      const next = x1 - f1 / slope;
+      if (!Number.isFinite(next)) break;
+      x0 = x1;
+      f0 = f1;
+      x1 = next;
+      if (Math.abs(interval) <= 1e-14 * Math.max(1, Math.abs(x1))) return x1;
     }
-    x = next;
+    return Number.isFinite(f(best)) && Math.abs(f(best)) <= 1e-8 ? best : null;
+  };
+
+  let approximate = secant(guess);
+  // mpmath'ın 15 basamaklı çıktısında ikili kayan nokta son basamağı
+  // değişebiliyor. Polinom denklemlerinde mevcut kesin kökleri sayısal
+  // aday olarak kullanıp sekantın seçtiği kökü koruyoruz.
+  if (approximate !== null) {
+    try {
+      const roots = solveEquationNodes(node, R(0n), varName, budget);
+      let nearest = null;
+      let distance = Infinity;
+      for (const root of roots) {
+        const value = numericValueOf(root);
+        if (value === null || !Number.isFinite(value)) continue;
+        const candidateDistance = Math.abs(value - approximate);
+        if (candidateDistance < distance) {
+          nearest = value;
+          distance = candidateDistance;
+        }
+      }
+      if (nearest !== null && distance <= 1e-6 * Math.max(1, Math.abs(approximate))) {
+        approximate = nearest;
+      }
+    } catch {
+      // Kesin kök bulunamaması sayısal sonucu geçersiz kılmaz.
+    }
   }
-  return String(Number(x.toPrecision(15)));
+  if (approximate === null || !Number.isFinite(f(approximate)) || Math.abs(f(approximate)) > 1e-8) {
+    fail("cas_function_error", { function: "nsolve" });
+  }
+  // sympify(mpf(0)) tam sıfır olarak gösterilir; diğer değerler SymPy'nin
+  // varsayılan 15 anlamlı basamaklı Float biçimindedir.
+  return approximate === 0 ? "0" : approximate.toPrecision(15);
+}
+
+// Sayısal değerlendirme; sembolik sonuçların yaklaşık gösterimi, nsolve ve
+// kutup limiti teşhisi için kullanılır. Başka serbest sembol varsa null döner.
+function numericValueOf(node, assignments = new Map()) {
+  if (!node || typeof node !== "object") return null;
+  try {
+    switch (node.k) {
+      case "rat": return Number(node.n) / Number(node.d);
+      case "sym": return assignments.has(node.name) ? assignments.get(node.name) : null;
+      case "const": {
+        if (node.name === "pi") return Math.PI;
+        if (node.name === "e" || node.name === "E") return Math.E;
+        if (node.name === "EulerGamma") return 0.5772156649015329;
+        if (node.name === "oo") return Infinity;
+        return null;
+      }
+      case "add": {
+        let result = 0;
+        for (const term of node.terms) {
+          const value = numericValueOf(term, assignments);
+          if (value === null) return null;
+          result += value;
+        }
+        return result;
+      }
+      case "mul": {
+        let result = 1;
+        for (const factor of node.factors) {
+          const value = numericValueOf(factor, assignments);
+          if (value === null) return null;
+          result *= value;
+        }
+        return result;
+      }
+      case "pow": {
+        const base = numericValueOf(node.base, assignments);
+        const exponent = numericValueOf(node.exp, assignments);
+        if (base === null || exponent === null) return null;
+        const result = base ** exponent;
+        return Number.isNaN(result) ? null : result;
+      }
+      case "fn": {
+        // Sınırlı integral ve çarpımda sınır tuple'ı sayısal bir argüman
+        // değildir; değişken bağlamıyla birlikte değerlendirilmelidir.
+        if (node.name === "product") return numericProduct(node.args[1], node.args[0], assignments);
+        if (node.name === "integral") return numericIntegral(node.args[0], node.args[1], assignments);
+        const args = node.args.map((arg) => numericValueOf(arg, assignments));
+        if (args.some((arg) => arg === null)) return null;
+        const [x, y] = args;
+        switch (node.name) {
+          case "sin": return Math.sin(x);
+          case "cos": return Math.cos(x);
+          case "tan": return Math.tan(x);
+          case "cot": return Math.cos(x) / Math.sin(x);
+          case "sec": return 1 / Math.cos(x);
+          case "csc": return 1 / Math.sin(x);
+          case "asin": return Math.asin(x);
+          case "acos": return Math.acos(x);
+          case "atan": return Math.atan(x);
+          case "atan2": return Math.atan2(x, y);
+          case "sinh": return Math.sinh(x);
+          case "cosh": return Math.cosh(x);
+          case "tanh": return Math.tanh(x);
+          case "exp": return Math.exp(x);
+          case "ln": return x > 0 ? Math.log(x) : null;
+          case "log": return x > 0 && (args.length === 1 || y > 0) ?
+            (args.length === 1 ? Math.log(x) : Math.log(x) / Math.log(y)) : null;
+          case "log2": return x > 0 ? Math.log2(x) : null;
+          case "log10": return x > 0 ? Math.log10(x) : null;
+          case "sqrt": return x >= 0 ? Math.sqrt(x) : null;
+          case "cbrt": return Math.cbrt(x);
+          case "abs": return Math.abs(x);
+          case "sign": return Math.sign(x);
+          case "floor": return Math.floor(x);
+          case "ceil": return Math.ceil(x);
+          case "round": return Math.round(x);
+          case "trunc": return Math.trunc(x);
+          case "erf": return erfNumeric(x);
+          case "erfc": return erfcNumeric(x);
+          case "erfi": return erfiNumeric(x);
+          case "gamma": return gammaNumeric(x);
+          case "beta": {
+            const ab = x + y;
+            const ga = gammaNumeric(x);
+            const gb = gammaNumeric(y);
+            const gab = gammaNumeric(ab);
+            return ga !== null && gb !== null && gab !== null && gab !== 0 ? ga * gb / gab : null;
+          }
+          case "stieltjes": return stieltjesNumeric(x, y);
+          case "loggamma": {
+            const value = gammaNumeric(x);
+            return value !== null && value > 0 ? Math.log(value) : null;
+          }
+          case "zeta": return zetaNumeric(x);
+          default: return null;
+        }
+      }
+      default: return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+function erfNumeric(x) {
+  if (!Number.isFinite(x)) return x > 0 ? 1 : x < 0 ? -1 : null;
+  if (x === 0) return 0;
+  const sign = x < 0 ? -1 : 1;
+  const z = Math.abs(x);
+  const squared = z * z;
+  let value;
+  if (squared <= 4) {
+    // erf(x) = 2/sqrt(pi) * sum (-1)^n x^(2n+1)/(n!(2n+1)).
+    let term = z;
+    let sum = z;
+    for (let n = 1; n <= 10000; n += 1) {
+      term *= -squared / n * (2 * n - 1) / (2 * n + 1);
+      sum += term;
+      if (Math.abs(term) <= 1e-17 * Math.max(1, Math.abs(sum))) break;
+    }
+    value = 2 / Math.sqrt(Math.PI) * sum;
+  } else {
+    value = 1 - regularizedGammaQHalf(squared);
+  }
+  return sign * value;
+}
+
+function regularizedGammaQHalf(z) {
+  // Q(1/2,z) = erfc(sqrt(z)); Lentz continued fraction for z > 4.
+  const a = 0.5;
+  let b = z + 1 - a;
+  let c = 1e300;
+  let d = 1 / b;
+  let h = d;
+  for (let i = 1; i <= 10000; i += 1) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b;
+    if (Math.abs(d) < 1e-300) d = 1e-300;
+    c = b + an / c;
+    if (Math.abs(c) < 1e-300) c = 1e-300;
+    d = 1 / d;
+    const delta = d * c;
+    h *= delta;
+    if (Math.abs(delta - 1) < 2e-16) break;
+  }
+  return Math.exp(-z + a * Math.log(z) - 0.5 * Math.log(Math.PI)) * h;
+}
+
+function erfcNumeric(x) {
+  if (!Number.isFinite(x)) return x > 0 ? 0 : x < 0 ? 2 : null;
+  if (x < 0) return 2 - erfcNumeric(-x);
+  if (x === 0) return 1;
+  return x * x <= 4 ? 1 - erfNumeric(x) : regularizedGammaQHalf(x * x);
+}
+
+function erfiNumeric(x) {
+  if (!Number.isFinite(x) || Math.abs(x) > 3) return null;
+  const squared = x * x;
+  let term = x;
+  let sum = x;
+  for (let n = 1; n <= 10000; n += 1) {
+    term *= squared / n * (2 * n - 1) / (2 * n + 1);
+    sum += term;
+    if (Math.abs(term) <= 1e-17 * Math.max(1, Math.abs(sum))) break;
+  }
+  return 2 / Math.sqrt(Math.PI) * sum;
+}
+
+function logGammaNumeric(x) {
+  if (!Number.isFinite(x) || (x <= 0 && Number.isInteger(x)) || x <= 0) return null;
+  if (x < 0.5) {
+    const sine = Math.sin(Math.PI * x);
+    return Math.log(Math.PI) - Math.log(Math.abs(sine)) - logGammaNumeric(1 - x);
+  }
+  // Lanczos g=7, dokuz katsayı. log biçiminde değerlendirme, gamma
+  // çarpanlarının taşmasını ve yuvarlama hatasını azaltır.
+  const coefficients = [
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7,
+  ];
+  const z = x - 1;
+  let series = coefficients[0];
+  for (let i = 1; i < coefficients.length; i += 1) series += coefficients[i] / (z + i);
+  const t = z + 7.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(series);
+}
+
+function gammaNumeric(x) {
+  if (!Number.isFinite(x)) return null;
+  if (x <= 0 && Number.isInteger(x)) return Infinity;
+  if (x < 0) {
+    const sine = Math.sin(Math.PI * x);
+    const denominator = gammaNumeric(1 - x);
+    return denominator === null ? null : Math.PI / (sine * denominator);
+  }
+  const logarithm = logGammaNumeric(x);
+  return logarithm === null ? null : Math.exp(logarithm);
+}
+
+function zetaNumeric(s) {
+  if (!Number.isFinite(s) || s === 1) return s === 1 ? Infinity : null;
+  if (s === 0) return -0.5;
+  if (s < 0) {
+    // Fonksiyonel denklem: ζ(s)=2^s π^(s-1) sin(πs/2) Γ(1-s) ζ(1-s).
+    return 2 ** s * Math.PI ** (s - 1) * Math.sin(Math.PI * s / 2) *
+      gammaNumeric(1 - s) * zetaNumeric(1 - s);
+  }
+  const bernoulli = [0, 1 / 6, -1 / 30, 1 / 42, -1 / 30, 5 / 66,
+    -691 / 2730, 7 / 6, -3617 / 510, 43867 / 798, -174611 / 330];
+  const n = 32;
+  let sum = 0;
+  for (let k = 1; k < n; k += 1) sum += k ** (-s);
+  let tail = n ** (1 - s) / (s - 1) + 0.5 * n ** (-s);
+  let rising = s;
+  let factorial = 2;
+  for (let k = 1; k <= 10; k += 1) {
+    if (k > 1) {
+      rising *= (s + 2 * k - 3) * (s + 2 * k - 2);
+      factorial *= (2 * k - 1) * (2 * k);
+    }
+    const term = bernoulli[k] / factorial * rising * n ** (-s - 2 * k + 1);
+    tail += term;
+    if (k >= 4 && Math.abs(term) < 1e-18 * Math.max(1, Math.abs(tail))) break;
+  }
+  return sum + tail;
+}
+
+const STIELTJES_AT_ONE = [
+  0.577215664901532861, -0.0728158454836767249, -0.00969036319287231848,
+  0.00205383442030334587, 0.00232537006546730006, 0.000793323817301062702,
+  -0.000238769345430199610, -0.000527289567057751046, -0.000352123353803039510,
+  -0.0000343947744180880482, 0.000205332814909064795,
+];
+
+function stieltjesNumeric(order, a) {
+  if (!Number.isFinite(order) || !Number.isFinite(a) || order < 0 || !Number.isInteger(order)) return null;
+  if (a === 1 && order < STIELTJES_AT_ONE.length) return STIELTJES_AT_ONE[order];
+  if (order === 0) return 0.577215664901532861;
+  // Genel a için doğrudan tanımdan kararlı bir yaklaşım; küçük n ve makul
+  // sınırlar için yeterlidir. Diğer durumlarda yaklaşık gösterim atlanır.
+  if (a > 0 && order <= 4) {
+    const count = 20000;
+    let sum = 0;
+    for (let k = 1; k <= count; k += 1) sum += (a + k - 1) ** (-1) * Math.log(a + k - 1) ** order;
+    return sum - Math.log(a + count) ** (order + 1) / (order + 1);
+  }
+  return null;
+}
+
+function numericProduct(limitsNode, expression, assignments) {
+  if (!limitsNode || limitsNode.k !== "tuple" || limitsNode.items.length !== 3) return null;
+  const [variable, lower, upper] = limitsNode.items;
+  if (variable.k !== "sym") return null;
+  const lo = numericValueOf(lower, assignments);
+  const hi = numericValueOf(upper, assignments);
+  if (lo === null || hi === null || !Number.isInteger(lo) || !Number.isInteger(hi)) return null;
+  let result = 1;
+  for (let n = lo; n <= hi; n += 1) {
+    const nextAssignments = new Map(assignments);
+    nextAssignments.set(variable.name, n);
+    const value = numericValueOf(expression, nextAssignments);
+    if (value === null) return null;
+    result *= value;
+  }
+  return result;
+}
+
+function numericIntegral(expression, limitsNode, assignments) {
+  if (!limitsNode || limitsNode.k !== "tuple" || limitsNode.items.length !== 3) return null;
+  const [variable, lower, upper] = limitsNode.items;
+  if (variable.k !== "sym") return null;
+  const a = numericValueOf(lower, assignments);
+  const b = numericValueOf(upper, assignments);
+  if (a === null || b === null || !Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const steps = 1000;
+  const h = (b - a) / steps;
+  let sum = 0;
+  for (let i = 0; i <= steps; i += 1) {
+    const nextAssignments = new Map(assignments);
+    nextAssignments.set(variable.name, a + i * h);
+    const value = numericValueOf(expression, nextAssignments);
+    if (value === null) return null;
+    const weight = i === 0 || i === steps ? 1 : i % 2 ? 4 : 2;
+    sum += weight * value;
+  }
+  return sum * h / 3;
 }
 
 function toRat(value) {
@@ -3139,6 +4605,28 @@ function isIdentifier(text) {
   return /^[^\W\d]\w*$/u.test(text);
 }
 
+function formatApproximateNumber(value) {
+  if (!Number.isFinite(value)) return null;
+  if (Object.is(value, -0)) value = 0;
+  return value.toPrecision(15);
+}
+
+function renderCasResult(node) {
+  const exact = nodeToString(node);
+  if (isExtendedNode(node) || node.k === "rat" || node.k === "str") return exact;
+  if (node.k === "const" && ["i", "oo", "zoo"].includes(node.name)) return exact;
+  const value = numericValueOf(node);
+  if (value === null || !Number.isFinite(value)) return exact;
+  const approximate = formatApproximateNumber(value);
+  if (!approximate || approximate === exact) return exact;
+  return `${exact} ≈ ${approximate}`;
+}
+
+function exactCasInputText(text) {
+  const index = String(text).indexOf(" ≈ ");
+  return index < 0 ? String(text) : String(text).slice(0, index);
+}
+
 export function evaluateCasStatement(session, text) {
   const source = String(text).trim();
   if (!source) fail("empty_expression");
@@ -3152,6 +4640,9 @@ export function evaluateCasStatement(session, text) {
     statement = statement.slice(0, -1).trim();
     if (!statement) fail("empty_expression");
   }
+
+  const symbolDeclaration = evaluateSymbolsDeclaration(statement, session);
+  if (symbolDeclaration) return symbolDeclaration;
 
   const budget = makeBudget();
   const scope = casScope(session);
@@ -3180,7 +4671,7 @@ export function evaluateCasStatement(session, text) {
       functions: session.casFunctions,
       depth: 0,
     };
-    const body = parseCasExpression(bodyText, bodyScope, budget);
+    const body = parseCasText(bodyText, bodyScope, budget);
     session.casFunctions.set(name, { params: normalizedParams, body, bodyText });
     session.lastInfo = false;
     session.lastAssignment = name;
@@ -3201,11 +4692,16 @@ export function evaluateCasStatement(session, text) {
       session.variables.set(name, rendered);
       session.lastInfo = false;
       session.lastAssignment = name;
-      return session.commit(rendered);
+      return session.commit(renderCasResult(valueNode));
     }
-    // Denklem: otomatik çözüm.
-    const roots = solveEquationNodes(equation.lhs, equation.rhs, null, budget);
-    const rendered = `[${roots.map((root) => nodeToString(root)).join(", ")}]`;
+    // Denklem: otomatik çözüm. Birden çok sembol varsa ilk sembol
+    // çözülür; diğerleri parametre olarak bırakılır.
+    const solvedEquation = evalCasNode(equation, scope, budget);
+    if (isDateOrDurationNode(solvedEquation.lhs) || isDateOrDurationNode(solvedEquation.rhs)) {
+      fail("cas_operation_error", { operation: "solve" });
+    }
+    const solved = solveCall([solvedEquation], budget, "solve");
+    const rendered = nodeToString(solved);
     session.lastInfo = false;
     session.lastAssignment = null;
     if (query) {
@@ -3218,7 +4714,7 @@ export function evaluateCasStatement(session, text) {
   }
 
   // Düz ifade: ayrıştır, tek bir CAS işlemi ise doğrudan uygula.
-  const parsed = parseCasExpression(statement, scope, budget);
+  const parsed = parseCasText(statement, scope, budget);
   const isTransformCall = parsed.k === "fn" && TRANSFORM_OPERATIONS.has(parsed.name) &&
     !scope.functions.has(parsed.name);
   let resultNode;
@@ -3237,7 +4733,7 @@ export function evaluateCasStatement(session, text) {
 
   let rendered;
   if (typeof resultNode === "string") rendered = resultNode;
-  else rendered = nodeToString(resultNode);
+  else rendered = renderCasResult(resultNode);
   if (rendered.length > MAX_CAS_RESULT_LENGTH) fail("cas_limit", { limit: MAX_CAS_RESULT_LENGTH });
 
   session.lastAssignment = null;
@@ -3254,4 +4750,2127 @@ export function evaluateCasStatement(session, text) {
   }
   session.lastInfo = false;
   return value;
+}
+// ---------------------------------------------------------------------------
+// Matrisler (tam rasyonel girdilerle; SymPy ImmutableMatrix ile aynı metin)
+// ---------------------------------------------------------------------------
+
+const MATRIX_NODE = "mat";
+const isMat = (node) => !!node && node.k === MATRIX_NODE;
+const matNode = (rows) => ({ k: MATRIX_NODE, rows });
+const matDims = (m) => ({ rows: m.rows.length, cols: m.rows[0].length });
+
+function ratMatRows(node) {
+  if (!isMat(node)) return null;
+  const rows = [];
+  for (const row of node.rows) {
+    const converted = [];
+    for (const cell of row) {
+      const value = ratOfNode(cell);
+      if (!value) return null;
+      converted.push(value);
+    }
+    rows.push(converted);
+  }
+  return rows;
+}
+
+function ratMatFromRows(rows) {
+  return matNode(rows.map((row) => row.map((c) => R(c.n, c.d))));
+}
+
+function ratMatAdd(a, b) {
+  return a.map((row, i) => row.map((c, j) => ratAdd(c, b[i][j])));
+}
+
+function ratMatSub(a, b) {
+  return a.map((row, i) => row.map((c, j) => ratSub(c, b[i][j])));
+}
+
+function ratMatScale(a, factor) {
+  return a.map((row) => row.map((c) => ratMul(c, factor)));
+}
+
+function ratMatMul(a, b) {
+  const n = a.length;
+  const m = b[0].length;
+  const inner = b.length;
+  const out = [];
+  for (let i = 0; i < n; i += 1) {
+    const row = [];
+    for (let j = 0; j < m; j += 1) {
+      let sum = ZERO_RAT;
+      for (let k = 0; k < inner; k += 1) sum = ratAdd(sum, ratMul(a[i][k], b[k][j]));
+      row.push(sum);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function ratMatTranspose(a) {
+  return a[0].map((_, j) => a.map((row) => row[j]));
+}
+
+function ratMatIdentity(n) {
+  return Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j) => (i === j ? ONE_RAT : ZERO_RAT)),
+  );
+}
+
+function ratMatTrace(a) {
+  let sum = ZERO_RAT;
+  for (let i = 0; i < a.length; i += 1) sum = ratAdd(sum, a[i][i]);
+  return sum;
+}
+
+function ratMatDet(a) {
+  const n = a.length;
+  const work = a.map((row) => row.map((c) => ({ ...c })));
+  let determinant = ONE_RAT;
+  for (let col = 0; col < n; col += 1) {
+    let pivot = -1;
+    for (let row = col; row < n; row += 1) {
+      if (work[row][col].n !== 0n) { pivot = row; break; }
+    }
+    if (pivot < 0) return ZERO_RAT;
+    if (pivot !== col) {
+      [work[col], work[pivot]] = [work[pivot], work[col]];
+      determinant = ratNeg(determinant);
+    }
+    const pivotValue = work[col][col];
+    determinant = ratMul(determinant, pivotValue);
+    for (let row = col + 1; row < n; row += 1) {
+      if (work[row][col].n === 0n) continue;
+      const factor = ratDiv(work[row][col], pivotValue);
+      for (let c = col; c < n; c += 1) {
+        work[row][c] = ratSub(work[row][c], ratMul(factor, work[col][c]));
+      }
+    }
+  }
+  return determinant;
+}
+
+function ratMatRref(a) {
+  const rows = a.length;
+  const cols = a[0].length;
+  const work = a.map((row) => row.map((c) => ({ ...c })));
+  const pivots = [];
+  let lead = 0;
+  for (let r = 0; r < rows && lead < cols; r += 1) {
+    let i = r;
+    while (work[i][lead].n === 0n) {
+      i += 1;
+      if (i === rows) {
+        i = r;
+        lead += 1;
+        if (lead === cols) return { rows: work, pivots };
+      }
+    }
+    [work[r], work[i]] = [work[i], work[r]];
+    const pivotValue = work[r][lead];
+    work[r] = work[r].map((c) => ratDiv(c, pivotValue));
+    for (let j = 0; j < rows; j += 1) {
+      if (j === r || work[j][lead].n === 0n) continue;
+      const factor = work[j][lead];
+      work[j] = work[j].map((c, k) => ratSub(c, ratMul(factor, work[r][k])));
+    }
+    pivots.push(lead);
+    lead += 1;
+  }
+  return { rows: work, pivots };
+}
+
+function ratMatRank(a) {
+  return ratMatRref(a).pivots.length;
+}
+
+function ratMatInverse(a) {
+  const n = a.length;
+  const augmented = a.map((row, i) => {
+    const identity = Array.from({ length: n }, (_, j) => (i === j ? ONE_RAT : ZERO_RAT));
+    return [...row.map((c) => ({ ...c })), ...identity];
+  });
+  const { rows, pivots } = ratMatRref(augmented);
+  if (pivots.length !== n || pivots.some((p, i) => p !== i)) return null;
+  return rows.map((row) => row.slice(n));
+}
+
+function ratMatNullspace(a) {
+  const cols = a[0].length;
+  const { rows, pivots } = ratMatRref(a);
+  const free = [];
+  for (let j = 0; j < cols; j += 1) if (!pivots.includes(j)) free.push(j);
+  return free.map((freeColumn) => {
+    const vector = Array.from({ length: cols }, () => ZERO_RAT);
+    vector[freeColumn] = ONE_RAT;
+    pivots.forEach((pivotColumn, rowIndex) => {
+      vector[pivotColumn] = ratNeg(rows[rowIndex][freeColumn]);
+    });
+    return vector;
+  });
+}
+
+function ratMatPinv(a) {
+  const m = a.length;
+  const n = a[0].length;
+  const { pivots } = ratMatRref(a);
+  const rank = pivots.length;
+  if (rank === 0) return Array.from({ length: n }, () => Array.from({ length: m }, () => ZERO_RAT));
+  // A = C*R: C, bağımsız sütunlarından; R ise RREF'deki katsayılarından
+  // oluşan tam sıralı bir factorization. Bu, rank-deficient matrislerde de
+  // Moore–Penrose tersini verir.
+  const c = a.map((row) => pivots.map((column) => row[column]));
+  const augmented = c.map((row, i) => [...row, ...a[i]]);
+  const reduced = ratMatRref(augmented).rows;
+  const r = reduced.slice(0, rank).map((row) => row.slice(rank));
+  const ct = ratMatTranspose(c);
+  const rt = ratMatTranspose(r);
+  const ctcInverse = ratMatInverse(ratMatMul(ct, c));
+  const rrtInverse = ratMatInverse(ratMatMul(r, rt));
+  if (!ctcInverse || !rrtInverse) return null;
+  return ratMatMul(rt, ratMatMul(rrtInverse, ratMatMul(ctcInverse, ct)));
+}
+
+// Faddeev–LeVerrier: det(lambda*I - A) = lambda^n + c1*lambda^(n-1) + ... + cn
+function ratMatCharpoly(a) {
+  const n = a.length;
+  let b = ratMatIdentity(n);
+  const coefficients = [ONE_RAT];
+  for (let k = 1; k <= n; k += 1) {
+    const c = ratMatMul(a, b);
+    const ck = ratDiv(ratNeg(ratMatTrace(c)), { n: BigInt(k), d: 1n });
+    coefficients.push(ck);
+    b = c.map((row, i) => row.map((value, j) => (i === j ? ratAdd(value, ck) : value)));
+  }
+  return coefficients;
+}
+
+function ratMatPow(a, exponent) {
+  const n = a.length;
+  if (exponent === 0n) return ratMatIdentity(n);
+  if (exponent < 0n) {
+    const inverse = ratMatInverse(a);
+    if (!inverse) fail("cas_operation_error", { operation: "power" });
+    return ratMatPow(inverse, -exponent);
+  }
+  let result = ratMatIdentity(n);
+  let base = a;
+  let exp = exponent;
+  while (exp > 0n) {
+    if (exp & 1n) result = ratMatMul(result, base);
+    exp >>= 1n;
+    if (exp > 0n) base = ratMatMul(base, base);
+  }
+  return result;
+}
+
+function matAddNodes(a, b) {
+  if (!isMat(a) || !isMat(b)) fail("cas_operation_error", { operation: "+" });
+  if (a.rows.length !== b.rows.length || a.rows[0].length !== b.rows[0].length) {
+    fail("cas_operation_error", { operation: "+" });
+  }
+  return matNode(a.rows.map((row, i) => row.map((c, j) => mkAdd([c, b.rows[i][j]]))));
+}
+
+function matSubNodes(a, b) {
+  if (!isMat(a) || !isMat(b)) fail("cas_operation_error", { operation: "-" });
+  if (a.rows.length !== b.rows.length || a.rows[0].length !== b.rows[0].length) {
+    fail("cas_operation_error", { operation: "-" });
+  }
+  return matNode(a.rows.map((row, i) => row.map((c, j) => mkSub(c, b.rows[i][j]))));
+}
+
+function matNegNode(a) {
+  if (!isMat(a)) fail("cas_operation_error", { operation: "u-" });
+  return matNode(a.rows.map((row) => row.map((c) => mkMul([R(-1n), c]))));
+}
+
+function matMulNodes(a, b) {
+  const aMat = isMat(a);
+  const bMat = isMat(b);
+  if (!aMat && !bMat) return mkMul([a, b]);
+  if (aMat && !bMat) return matNode(a.rows.map((row) => row.map((c) => mkMul([c, b]))));
+  if (!aMat && bMat) return matNode(b.rows.map((row) => row.map((c) => mkMul([a, c]))));
+  if (a.rows[0].length !== b.rows.length) fail("cas_operation_error", { operation: "*" });
+  const rows = [];
+  for (let i = 0; i < a.rows.length; i += 1) {
+    const row = [];
+    for (let j = 0; j < b.rows[0].length; j += 1) {
+      let sum = R(0n);
+      for (let k = 0; k < b.rows.length; k += 1) sum = mkAdd([sum, mkMul([a.rows[i][k], b.rows[k][j]])]);
+      row.push(sum);
+    }
+    rows.push(row);
+  }
+  return matNode(rows);
+}
+
+function matScaleNodes(a, scalar) {
+  if (!isMat(a)) fail("cas_operation_error", { operation: "*" });
+  return matNode(a.rows.map((row) => row.map((c) => mkMul([c, scalar]))));
+}
+
+function matPowNodes(a, exponentNode) {
+  if (!isMat(a)) return mkPow(a, exponentNode);
+  const exponent = ratOfNode(exponentNode);
+  if (!exponent || !ratIsInteger(exponent)) fail("cas_operation_error", { operation: "**" });
+  if (a.rows.length !== a.rows[0].length) fail("cas_operation_error", { operation: "**" });
+  const power = exponent.n;
+  if (power < 0n) {
+    const inverse = matInverseNode(a);
+    return matPowNodes(inverse, R(-power));
+  }
+  let result = ratMatFromRows(ratMatIdentity(a.rows.length));
+  let base = a;
+  let remaining = power;
+  while (remaining > 0n) {
+    if (remaining & 1n) result = matMulNodes(result, base);
+    remaining >>= 1n;
+    if (remaining > 0n) base = matMulNodes(base, base);
+  }
+  return result;
+}
+
+function matDetNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) {
+    const determinant = ratMatDet(rows);
+    return R(determinant.n, determinant.d);
+  }
+  if (a.rows.length !== a.rows[0].length) fail("cas_function_error", { function: "det" });
+  if (a.rows.length === 1) return a.rows[0][0];
+  if (a.rows.length === 2) {
+    const [[p, q], [r, s]] = a.rows;
+    return mkSub(mkMul([p, s]), mkMul([q, r]));
+  }
+  let determinant = R(0n);
+  for (let column = 0; column < a.rows.length; column += 1) {
+    const minor = a.rows.slice(1).map((row) => row.filter((_, index) => index !== column));
+    const term = mkMul([a.rows[0][column], matDetNode(matNode(minor))]);
+    determinant = column % 2 === 0 ? mkAdd([determinant, term]) : mkSub(determinant, term);
+  }
+  return determinant;
+}
+
+function matTraceNode(a) {
+  if (a.rows.length !== a.rows[0].length) fail("cas_function_error", { function: "trace" });
+  return mkAdd(a.rows.map((row, index) => row[index]));
+}
+
+function matrixCellSimplify(cell) {
+  try { return simplifyNode(cell); } catch { return cell; }
+}
+
+function matrixCellZero(cell) {
+  const value = rationalValueOf(cell);
+  if (value) return value.n === 0n;
+  try {
+    const simplified = simplifyNode(cell);
+    const simplifiedValue = rationalValueOf(simplified);
+    return simplifiedValue ? simplifiedValue.n === 0n : nodeToString(simplified) === "0";
+  } catch {
+    return false;
+  }
+}
+
+function symbolicMatIdentityRows(n) {
+  return Array.from({ length: n }, (_, i) =>
+    Array.from({ length: n }, (_, j) => i === j ? R(1n) : R(0n)));
+}
+
+function symbolicMatTransposeRows(rows) {
+  return rows[0].map((_, column) => rows.map((row) => row[column]));
+}
+
+function symbolicMatMulRows(left, right) {
+  const result = [];
+  for (let i = 0; i < left.length; i += 1) {
+    const row = [];
+    for (let j = 0; j < right[0].length; j += 1) {
+      let sum = R(0n);
+      for (let k = 0; k < right.length; k += 1) {
+        sum = matrixCellSimplify(mkAdd([sum, mkMul([left[i][k], right[k][j]])]));
+      }
+      row.push(sum);
+    }
+    result.push(row);
+  }
+  return result;
+}
+
+function symbolicMatRrefRows(input) {
+  const rows = input.length;
+  const cols = input[0].length;
+  const work = input.map((row) => row.map(matrixCellSimplify));
+  const pivots = [];
+  let lead = 0;
+  for (let r = 0; r < rows && lead < cols; r += 1) {
+    let pivot = r;
+    while (pivot < rows && matrixCellZero(work[pivot][lead])) pivot += 1;
+    if (pivot === rows) { lead += 1; r -= 1; continue; }
+    [work[r], work[pivot]] = [work[pivot], work[r]];
+    const pivotValue = work[r][lead];
+    work[r] = work[r].map((cell) => matrixCellSimplify(mkDiv(cell, pivotValue)));
+    for (let other = 0; other < rows; other += 1) {
+      if (other === r || matrixCellZero(work[other][lead])) continue;
+      const factor = work[other][lead];
+      work[other] = work[other].map((cell, column) =>
+        matrixCellSimplify(mkSub(cell, mkMul([factor, work[r][column]]))));
+    }
+    pivots.push(lead);
+    lead += 1;
+  }
+  return { rows: work, pivots };
+}
+
+function symbolicMatInverseRows(input) {
+  const n = input.length;
+  const augmented = input.map((row, i) => [
+    ...row.map(matrixCellSimplify),
+    ...Array.from({ length: n }, (_, j) => i === j ? R(1n) : R(0n)),
+  ]);
+  const { rows, pivots } = symbolicMatRrefRows(augmented);
+  if (pivots.length !== n || pivots.some((pivot, index) => pivot !== index)) return null;
+  return rows.map((row) => row.slice(n));
+}
+
+function symbolicMatNullspaceRows(input) {
+  const cols = input[0].length;
+  const { rows, pivots } = symbolicMatRrefRows(input);
+  const free = [];
+  for (let column = 0; column < cols; column += 1) {
+    if (!pivots.includes(column)) free.push(column);
+  }
+  return free.map((freeColumn) => {
+    const vector = Array.from({ length: cols }, () => R(0n));
+    vector[freeColumn] = R(1n);
+    pivots.forEach((pivotColumn, rowIndex) => {
+      vector[pivotColumn] = matrixCellSimplify(mkMul([R(-1n), rows[rowIndex][freeColumn]]));
+    });
+    return vector;
+  });
+}
+
+function symbolicMatPinvRows(input) {
+  const m = input.length;
+  const n = input[0].length;
+  const { pivots } = symbolicMatRrefRows(input);
+  const rank = pivots.length;
+  if (rank === 0) return Array.from({ length: n }, () => Array.from({ length: m }, () => R(0n)));
+  const transpose = symbolicMatTransposeRows(input);
+  if (rank === n && m >= n) {
+    const inverse = symbolicMatInverseRows(symbolicMatMulRows(transpose, input));
+    if (inverse) return symbolicMatMulRows(inverse, transpose);
+  }
+  if (rank === m && m <= n) {
+    const inverse = symbolicMatInverseRows(symbolicMatMulRows(input, transpose));
+    if (inverse) return symbolicMatMulRows(transpose, inverse);
+  }
+  // Genel rank-deficient durum: A = C*R ayrıştırması.
+  const c = input.map((row) => pivots.map((column) => row[column]));
+  const augmented = c.map((row, i) => [...row, ...input[i]]);
+  const reduced = symbolicMatRrefRows(augmented).rows;
+  const r = reduced.slice(0, rank).map((row) => row.slice(rank));
+  const ct = symbolicMatTransposeRows(c);
+  const rt = symbolicMatTransposeRows(r);
+  const ctcInverse = symbolicMatInverseRows(symbolicMatMulRows(ct, c));
+  const rrtInverse = symbolicMatInverseRows(symbolicMatMulRows(r, rt));
+  if (!ctcInverse || !rrtInverse) return null;
+  return symbolicMatMulRows(rt, symbolicMatMulRows(rrtInverse, symbolicMatMulRows(ctcInverse, ct)));
+}
+
+function symbolicEigenvalues(a) {
+  const n = a.rows.length;
+  if (n !== a.rows[0].length) return null;
+  let diagonal = true;
+  for (let i = 0; i < n; i += 1) for (let j = 0; j < n; j += 1) {
+    if (i !== j && !matrixCellZero(a.rows[i][j])) diagonal = false;
+  }
+  if (diagonal) {
+    const entries = [];
+    for (let i = 0; i < n; i += 1) {
+      const value = matrixCellSimplify(a.rows[i][i]);
+      const existing = entries.find((entry) => nodeKey(entry.value) === nodeKey(value));
+      if (existing) existing.multiplicity += 1;
+      else entries.push({ value, multiplicity: 1 });
+    }
+    return entries;
+  }
+  if (n === 1) return [{ value: matrixCellSimplify(a.rows[0][0]), multiplicity: 1 }];
+  if (n === 2) {
+    const trace = matTraceNode(a);
+    const determinant = matDetNode(a);
+    const discriminant = matrixCellSimplify(mkSub(mkPow(trace, R(2n)), mkMul([R(4n), determinant])));
+    if (matrixCellZero(discriminant)) {
+      return [{ value: matrixCellSimplify(mkDiv(trace, R(2n))), multiplicity: 2 }];
+    }
+    const root = mkPow(discriminant, R(1n, 2n));
+    return [
+      { value: matrixCellSimplify(mkDiv(mkAdd([trace, root]), R(2n))), multiplicity: 1 },
+      { value: matrixCellSimplify(mkDiv(mkSub(trace, root), R(2n))), multiplicity: 1 },
+    ];
+  }
+  return null;
+}
+
+function matRankNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) return R(BigInt(ratMatRank(rows)));
+  return R(BigInt(symbolicMatRrefRows(a.rows).pivots.length));
+}
+
+function matTransposeNode(a) {
+  return matNode(a.rows[0].map((_, j) => a.rows.map((row) => row[j])));
+}
+
+function matInverseNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) {
+    const inverse = ratMatInverse(rows);
+    if (!inverse) fail("cas_operation_error", { operation: "inv" });
+    return ratMatFromRows(inverse);
+  }
+  const inverse = symbolicMatInverseRows(a.rows);
+  if (!inverse) fail("cas_operation_error", { operation: "inv" });
+  return matNode(inverse);
+}
+
+function matRrefNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) {
+    const { rows: reduced, pivots } = ratMatRref(rows);
+    return tupNode([ratMatFromRows(reduced), tupNode(pivots.map((p) => R(BigInt(p))))]);
+  }
+  const { rows: reduced, pivots } = symbolicMatRrefRows(a.rows);
+  return tupNode([matNode(reduced), tupNode(pivots.map((p) => R(BigInt(p))))]);
+}
+
+function matNullspaceNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) return listNode(ratMatNullspace(rows).map((vector) =>
+    matNode(vector.map((c) => [R(c.n, c.d)]))));
+  return listNode(symbolicMatNullspaceRows(a.rows).map((vector) => matNode(vector.map((cell) => [cell]))));
+}
+
+function matPinvNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) {
+    const pseudo = ratMatPinv(rows);
+    if (!pseudo) fail("cas_operation_error", { operation: "pinv" });
+    return ratMatFromRows(pseudo);
+  }
+  const pseudo = symbolicMatPinvRows(a.rows);
+  if (!pseudo) fail("cas_operation_error", { operation: "pinv" });
+  return matNode(pseudo);
+}
+
+function matNormNode(a) {
+  const rows = ratMatRows(a);
+  let sum = R(0n);
+  for (const row of a.rows) {
+    for (const cell of row) {
+      const term = rows ? cell : (cell.k === "rat" ? cell : mkFn("abs", [cell]));
+      sum = mkAdd([sum, mkMul([term, term])]);
+    }
+  }
+  return mkPow(sum, R(1n, 2n));
+}
+
+function symbolicMatCharpoly(a) {
+  const n = a.rows.length;
+  if (n !== a.rows[0].length) fail("cas_function_error", { function: "charpoly" });
+  let b = matNode(symbolicMatIdentityRows(n));
+  const coefficients = [R(1n)];
+  for (let k = 1; k <= n; k += 1) {
+    const c = matMulNodes(a, b);
+    const ck = matrixCellSimplify(mkDiv(mkMul([R(-1n), matTraceNode(c)]), R(BigInt(k))));
+    coefficients.push(ck);
+    b = matNode(c.rows.map((row, i) => row.map((value, j) =>
+      matrixCellSimplify(i === j ? mkAdd([value, ck]) : value))));
+  }
+  return coefficients;
+}
+
+function matCharpolyNode(a) {
+  const rows = ratMatRows(a);
+  if (rows) return charpolyNode(ratMatCharpoly(rows));
+  return charpolyNode(symbolicMatCharpoly(a));
+}
+
+function matrixEigenData(a) {
+  const n = a.rows.length;
+  if (n !== a.rows[0].length) fail("cas_function_error", { function: "eigenvals" });
+  const rows = ratMatRows(a);
+  let data = rows ? eigenvalsFromCharpoly(ratMatCharpoly(rows)) : null;
+  if (!data || data.reduce((sum, entry) => sum + entry.multiplicity, 0) !== n) {
+    data = symbolicEigenvalues(a);
+  }
+  if (!data) fail("cas_function_error", { function: "eigenvals" });
+  const normalized = data.map((entry) => ({
+    ...entry,
+    value: entry.value && entry.value.k ? entry.value : ratToNode(entry.value),
+  }));
+  if (normalized.every((entry) => numericValueOf(entry.value) !== null && freeSymbols(entry.value).size === 0)) {
+    normalized.sort((a, b) => numericValueOf(a.value) - numericValueOf(b.value));
+  }
+  return normalized;
+}
+
+function symbolicEigenvector2x2(a, lambda) {
+  if (a.rows.length !== 2 || a.rows[0].length !== 2) return null;
+  const [[a00, a01], [a10, a11]] = a.rows;
+  if (!matrixCellZero(a10)) {
+    return [matrixCellSimplify(mkSub(lambda, a11)), matrixCellSimplify(a10)];
+  }
+  if (!matrixCellZero(a01)) {
+    return [matrixCellSimplify(a01), matrixCellSimplify(mkSub(lambda, a00))];
+  }
+  return null;
+}
+
+function matEigenvalsNode(a) {
+  return dictNode(matrixEigenData(a).map((entry) => [entry.value, R(BigInt(entry.multiplicity))]));
+}
+
+function matEigenvectsNode(a) {
+  const data = matrixEigenData(a);
+  const rows = ratMatRows(a);
+  const result = [];
+  for (const { value: lambda, multiplicity } of data) {
+    let vectors;
+    if (rows && lambda.k === "rat") {
+      const rationalLambda = { n: lambda.n, d: lambda.d };
+      const shifted = rows.map((row, i) => row.map((cell, j) =>
+        i === j ? ratSub(cell, rationalLambda) : cell));
+      vectors = ratMatNullspace(shifted).map((vector) =>
+        matNode(vector.map((cell) => [R(cell.n, cell.d)])));
+    } else {
+      const direct = symbolicEigenvector2x2(a, lambda);
+      if (direct) {
+        vectors = [matNode(direct.map((cell) => [cell]))];
+      } else {
+        const shifted = a.rows.map((row, i) => row.map((cell, j) =>
+          i === j ? matrixCellSimplify(mkSub(cell, lambda)) : cell));
+        vectors = symbolicMatNullspaceRows(shifted).map((vector) =>
+          matNode(vector.map((cell) => [cell])));
+      }
+    }
+    result.push(tupNode([lambda, R(BigInt(multiplicity)), listNode(vectors)]));
+  }
+  return listNode(result);
+}
+
+function matDiagonalizeNode(a) {
+  const data = matrixEigenData(a);
+  const n = a.rows.length;
+  const rows = ratMatRows(a);
+  const columns = [];
+  const diagonal = [];
+  for (const { value: lambda, multiplicity } of data) {
+    let vectors;
+    if (rows && lambda.k === "rat") {
+      const rationalLambda = { n: lambda.n, d: lambda.d };
+      const shifted = rows.map((row, i) => row.map((cell, j) =>
+        i === j ? ratSub(cell, rationalLambda) : cell));
+      vectors = ratMatNullspace(shifted);
+    } else {
+      const direct = symbolicEigenvector2x2(a, lambda);
+      if (direct) vectors = [direct];
+      else {
+        const shifted = a.rows.map((row, i) => row.map((cell, j) =>
+          i === j ? matrixCellSimplify(mkSub(cell, lambda)) : cell));
+        vectors = symbolicMatNullspaceRows(shifted);
+      }
+    }
+    for (const vector of vectors) {
+      if (columns.length < n) columns.push(vector);
+      diagonal.push(lambda);
+    }
+    void multiplicity;
+  }
+  if (columns.length !== n) fail("cas_operation_error", { operation: "diagonalize" });
+  const p = matNode(columns[0].map((_, i) => columns.map((column) =>
+    column[i].k ? column[i] : R(column[i].n, column[i].d))));
+  const d = matNode(diagonal.map((value, i) =>
+    Array.from({ length: n }, (_, j) => i === j ? value : R(0n))));
+  return tupNode([p, d]);
+}
+
+function ratToNode(value) {
+  return R(value.n, value.d);
+}
+
+// Charpolisinin rasyonel kökleri; çözülemeyen dereceli kısımlar için ikinci
+// dereceden kök formülü. SymPy'nin RootOf/radikal gösterimleri web'de yoktur.
+function eigenvalsFromCharpoly(coefficients) {
+  // ratMatCharpoly döndürür: [1, c1, ..., cn] (azalan dereceler).
+  // Polinom yardımcıları ise [c0, c1, ...] (artan dereceler) bekler.
+  let poly = [...coefficients].reverse().map((c) => ({ ...c }));
+  while (poly.length > 1 && poly[poly.length - 1].n === 0n) poly.pop();
+  const roots = [];
+  const addRoot = (value, multiplicity) => {
+    const existing = roots.find((entry) => ratCompare(entry.value, value) === 0);
+    if (existing) existing.multiplicity += multiplicity;
+    else roots.push({ value, multiplicity });
+  };
+  let guard = 0;
+  while (poly.length > 2 && guard < 64) {
+    guard += 1;
+    const candidates = rationalRootCandidates(poly);
+    let found = null;
+    for (const candidate of candidates) {
+      const value = polyEvalRat(poly, candidate);
+      if (value.n === 0n) { found = candidate; break; }
+    }
+    if (!found) break;
+    addRoot(found, 1);
+    const { quotient } = polyDivideByLinear(poly, found);
+    poly = trimPoly(quotient);
+  }
+  if (poly.length === 2) {
+    addRoot(ratDiv(ratNeg(poly[0]), poly[1]), 1);
+    poly = [ONE_RAT];
+  } else if (poly.length === 3) {
+    const [c, b, a] = poly;
+    const discriminant = ratSub(ratMul(b, b), ratMul(R(4n), ratMul(a, c)));
+    if (discriminant.n >= 0n) {
+      const rootNum = perfectRoot(discriminant.n, 2n);
+      const rootDen = perfectRoot(discriminant.d, 2n);
+      if (rootNum !== null && rootDen !== null) {
+        const sqrtD = { n: rootNum, d: rootDen };
+        addRoot(ratDiv(ratAdd(ratNeg(b), sqrtD), ratMul(R(2n), a)), 1);
+        addRoot(ratDiv(ratSub(ratNeg(b), sqrtD), ratMul(R(2n), a)), 1);
+      }
+    }
+  }
+  const seen = new Set();
+  return roots
+    .filter((entry) => {
+      const key = `${entry.value.n}/${entry.value.d}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => ratCompare(a.value, b.value));
+}
+
+function renderMatrixNode(node) {
+  if (node.rows.length === 1) {
+    return `Matrix([[${node.rows[0].map((cell) => nodeToString(cell)).join(", ")}]])`;
+  }
+  const texts = node.rows.map((row) => row.map((cell) => nodeToString(cell)));
+  const cols = Math.max(...node.rows.map((row) => row.length));
+  const widths = Array.from({ length: cols }, (_, j) =>
+    Math.max(...texts.map((row) => (row[j] ?? "").length)),
+  );
+  const padded = node.rows.map((row, i) =>
+    row.map((_, j) => (texts[i][j] ?? "").padStart(widths[j])),
+  );
+  const body = padded.map((row) => `[${row.join(", ")}]`).join(",\n");
+  return `Matrix([\n${body}])`;
+}
+
+// Oturuma yeniden ayrıştırılabilir metin: tek satır matrix() biçiminde,
+// diğerleri satır dizisi literali.
+function matrixInputText(node) {
+  if (!isMat(node)) return nodeToString(node);
+  if (node.rows.length === 1) {
+    return `matrix(${node.rows[0].map((cell) => nodeToString(cell)).join(", ")})`;
+  }
+  return `(${node.rows.map((row) => `(${row.map((cell) => nodeToString(cell)).join(", ")})`).join(", ")})`;
+}
+
+// ---------------------------------------------------------------------------
+// Konteyner, permütasyon, polinom ve tarih düğümleri
+// ---------------------------------------------------------------------------
+
+const listNode = (items) => ({ k: "list", items });
+const tupNode = (items) => ({ k: "tuple", items });
+const dictNode = (entries) => ({ k: "dict", entries });
+const setNode = (items) => ({ k: "set", items });
+const familyNode = (expressions, varName) => ({ k: "family", expressions, varName });
+const condsetNode = (varName, equationText, domain = "Complexes") => ({
+  k: "condset",
+  varName,
+  equationText,
+  domain,
+});
+
+// PurePoly gösterimi: PurePoly(lambda^2 - 5*lambda - 2, lambda, domain='ZZ')
+function charpolyNode(coefficients) {
+  return { k: "poly", coefficients, variable: "lambda" };
+}
+
+function renderPolyTerm(coefficient, degree, first) {
+  const sign = coefficient.n < 0n ? "-" : first ? "" : "+";
+  const magnitude = coefficient.n < 0n ? { n: -coefficient.n, d: coefficient.d } : coefficient;
+  let factor;
+  if (degree === 0) {
+    factor = ratToString(magnitude);
+  } else if (ratIsOne(magnitude)) {
+    factor = "";
+  } else {
+    factor = `${ratToString(magnitude)}*`;
+  }
+  const variable = degree === 0 ? "" : degree === 1 ? "lambda" : `lambda^${degree}`;
+  return { sign, text: `${sign}${factor}${variable}` };
+}
+
+function renderSymbolicCharpolyNode(node) {
+  const coefficients = node.coefficients;
+  const degree = coefficients.length - 1;
+  const symbols = new Set();
+  for (const coefficient of coefficients) {
+    if (coefficient.k) coefficient && freeSymbols(coefficient).forEach((name) => symbols.add(name));
+  }
+  let body = "";
+  for (let index = 0; index <= degree; index += 1) {
+    const coefficient = coefficients[index];
+    if (matrixCellZero(coefficient)) continue;
+    const power = degree - index;
+    let negative = false;
+    let magnitude = coefficient;
+    if (coefficient.k === "rat" && coefficient.n < 0n) {
+      negative = true;
+      magnitude = R(-coefficient.n, coefficient.d);
+    } else {
+      const sign = splitSign(coefficient);
+      if (sign.negative && sign.body.k !== "add") {
+        negative = true;
+        magnitude = sign.body;
+      }
+    }
+    const variable = power === 0 ? "" : power === 1 ? "lambda" : `lambda^${power}`;
+    let term;
+    if (power === 0) {
+      term = magnitude.k === "add" ? `(${nodeToString(magnitude)})` : nodeToString(magnitude);
+    } else {
+      const one = rationalValueOf(magnitude);
+      const coefficientText = one && ratIsOne(one) ? "" :
+        `${magnitude.k === "add" ? `(${nodeToString(magnitude)})` : nodeToString(magnitude)}*`;
+      term = `${coefficientText}${variable}`;
+    }
+    if (!body) body = `${negative ? "- " : ""}${term}`;
+    else body += ` ${negative ? "-" : "+"} ${term}`;
+  }
+  if (!body) body = "0";
+  let domain;
+  if (symbols.size) domain = `ZZ[${[...symbols].sort().join(",")}]`;
+  else domain = coefficients.every((coefficient) => coefficient.k === "rat" && coefficient.d === 1n) ? "ZZ" : "QQ";
+  return `PurePoly(${body}, lambda, domain='${domain}')`;
+}
+
+function renderCharpolyNode(node) {
+  const coefficients = node.coefficients;
+  if (coefficients.some((coefficient) => coefficient.k)) return renderSymbolicCharpolyNode(node);
+  const degree = coefficients.length - 1;
+  let body = "";
+  for (let index = 0; index <= degree; index += 1) {
+    const coefficient = coefficients[index];
+    if (coefficient.n === 0n) continue;
+    const negative = coefficient.n < 0n;
+    const magnitude = negative ? { n: -coefficient.n, d: coefficient.d } : coefficient;
+    const power = degree - index;
+    let term;
+    if (power === 0) term = ratToString(magnitude);
+    else {
+      const variable = power === 1 ? "lambda" : `lambda^${power}`;
+      term = ratIsOne(magnitude) ? variable : `${ratToString(magnitude)}*${variable}`;
+    }
+    if (!body) body = `${negative ? "- " : ""}${term}`;
+    else body += ` ${negative ? "-" : "+"} ${term}`;
+  }
+  if (!body) body = "0";
+  const domain = coefficients.every((c) => ratIsInteger(c)) ? "ZZ" : "QQ";
+  return `PurePoly(${body}, lambda, domain='${domain}')`;
+}
+
+// Permütasyon: cycle listesi + dize biçimi. SymPy ile aynı çarpım sırası
+// (a*b: önce a, sonra b uygulanır).
+const permNode = (cycles, size) => ({ k: "perm", cycles, size });
+const permIdentity = () => permNode([], 0);
+
+function permFromCycles(cycles) {
+  const size = cycles.reduce((max, cycle) => Math.max(max, ...cycle), -1) + 1;
+  if (size > MAX_PERMUTATION_DEGREE) fail("cas_limit", { limit: MAX_PERMUTATION_DEGREE });
+  const array = Array.from({ length: size }, (_, i) => i);
+  for (const cycle of cycles) {
+    if (cycle.length < 2) continue;
+    for (let i = 0; i < cycle.length; i += 1) {
+      array[cycle[i]] = cycle[(i + 1) % cycle.length];
+    }
+  }
+  return { node: permNode(cycles, size), array };
+}
+
+function permFromArray(array) {
+  const seen = new Array(array.length).fill(false);
+  const cycles = [];
+  for (let i = 0; i < array.length; i += 1) {
+    if (seen[i] || array[i] === i) continue;
+    const cycle = [];
+    let cursor = i;
+    while (!seen[cursor]) {
+      seen[cursor] = true;
+      cycle.push(cursor);
+      cursor = array[cursor];
+    }
+    cycles.push(cycle);
+  }
+  return permNode(cycles, array.length);
+}
+
+function permMultiply(a, b) {
+  const left = isPerm(a) ? a : permFromCycles([a.cycles[0] ?? []]).node;
+  const right = isPerm(b) ? b : permFromCycles([b.cycles[0] ?? []]).node;
+  const size = Math.max(left.size, right.size);
+  const leftArray = permArray(left, size);
+  const rightArray = permArray(right, size);
+  const result = Array.from({ length: size }, (_, i) => rightArray[leftArray[i]]);
+  return permFromArray(result);
+}
+
+function permArray(node, size = node.size) {
+  const array = Array.from({ length: size }, (_, i) => i);
+  for (const cycle of node.cycles) {
+    for (let i = 0; i < cycle.length; i += 1) {
+      array[cycle[i]] = cycle[(i + 1) % cycle.length];
+    }
+  }
+  return array;
+}
+
+const isPerm = (node) => !!node && node.k === "perm";
+
+function renderPermNode(node) {
+  if (!node.cycles.length) return node.size > 0 ? `(${node.size - 1})` : "()";
+  return node.cycles.map((cycle) => `(${cycle.join(" ")})`).join("");
+}
+
+// Tarih / süre düğümleri (d"..." literalleri).
+function invalidDateInput() {
+  fail("calculator_input", { parameter: "date", expected: "a date, datetime, or duration" });
+}
+
+function dateNode(y, m, d) {
+  if (![y, m, d].every(Number.isInteger) || y < 1 || y > 9999 ||
+      m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) invalidDateInput();
+  return { k: "date", y, m, d };
+}
+
+function datetimeNode(y, m, d, H, M, S, microsecond = 0, tzOffset = null) {
+  dateNode(y, m, d);
+  if (![H, M, S, microsecond].every(Number.isInteger) ||
+      H < 0 || H > 23 || M < 0 || M > 59 || S < 0 || S > 59 ||
+      microsecond < 0 || microsecond >= 1000000 ||
+      (tzOffset !== null && (!Number.isInteger(tzOffset) || Math.abs(tzOffset) > 1439))) {
+    invalidDateInput();
+  }
+  return { k: "datetime", y, m, d, H, M, S, microsecond, tzOffset };
+}
+const MICROSECONDS_PER_SECOND = 1000000n;
+const MICROSECONDS_PER_DAY = 86400000000n;
+const DURATION_UNIT_FACTORS = Object.assign(Object.create(null), {
+  milliseconds: 1000n,
+  seconds: MICROSECONDS_PER_SECOND,
+  minutes: 60000000n,
+  hours: 3600000000n,
+  days: MICROSECONDS_PER_DAY,
+  weeks: 604800000000n,
+});
+const MAX_DURATION_DAYS = 999999999n;
+
+const durationFromMicros = (microseconds) => ({
+  k: "dur", seconds: Number(microseconds) / 1000000, microseconds,
+});
+
+function durationDayCount(microseconds) {
+  let days = microseconds / MICROSECONDS_PER_DAY;
+  if (microseconds < 0n && microseconds % MICROSECONDS_PER_DAY !== 0n) days -= 1n;
+  return days;
+}
+
+function durationInRange(microseconds) {
+  const days = durationDayCount(microseconds);
+  return days >= -MAX_DURATION_DAYS && days <= MAX_DURATION_DAYS;
+}
+
+function checkedDurationFromMicros(microseconds) {
+  if (!durationInRange(microseconds)) fail("overflow");
+  return durationFromMicros(microseconds);
+}
+
+const durationMicros = (node) => node.microseconds ?? roundMicroseconds(node.seconds);
+
+// CPython's timedelta constructor decomposes each float component into an
+// exact integer part and a fractional part, accumulates those in a fixed
+// unit order, and rounds the combined leftover microseconds half-to-even.
+// Keeping that detail matters at values such as 1.9999995 seconds.
+function cRound(value) {
+  return value < 0 ? -Math.round(-value) : Math.round(value);
+}
+
+function durationFromParts(parts) {
+  let total = 0n;
+  let leftover = 0;
+  for (const unit of ["milliseconds", "seconds", "minutes", "hours", "days", "weeks"]) {
+    if (!parts.has(unit)) continue;
+    const amount = parts.get(unit);
+    if (!Number.isFinite(amount)) return null;
+    const factor = DURATION_UNIT_FACTORS[unit];
+    const intpart = Math.trunc(amount);
+    const fracpart = amount - intpart;
+    try {
+      total += BigInt(intpart) * factor;
+    } catch {
+      return null;
+    }
+    if (fracpart === 0) continue;
+    const scaled = Number(factor) * fracpart;
+    const scaledInt = Math.trunc(scaled);
+    const scaledFrac = scaled - scaledInt;
+    try {
+      total += BigInt(scaledInt);
+    } catch {
+      return null;
+    }
+    leftover += scaledFrac;
+  }
+  if (leftover !== 0) {
+    let whole = cRound(leftover);
+    if (Math.abs(whole - leftover) === 0.5) {
+      const odd = (total & 1n) === 1n ? 1 : 0;
+      whole = 2 * cRound((leftover + odd) * 0.5) - odd;
+    }
+    if (!Number.isFinite(whole)) return null;
+    try {
+      total += BigInt(whole);
+    } catch {
+      return null;
+    }
+  }
+  if (!durationInRange(total)) return null;
+  return durationFromMicros(total);
+}
+
+function roundMicroseconds(seconds) {
+  const duration = durationFromParts(new Map([["seconds", Number(seconds)]]));
+  if (!duration) invalidDateInput();
+  return duration.microseconds;
+}
+const durationNode = (seconds) => durationFromMicros(roundMicroseconds(seconds));
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
+function renderDateNode(node) {
+  return `${String(node.y).padStart(4, "0")}-${pad2(node.m)}-${pad2(node.d)}`;
+}
+
+function renderDatetimeNode(node) {
+  const microsecond = node.microsecond ?? 0;
+  if (node.H === 0 && node.M === 0 && node.S === 0 && microsecond === 0 &&
+      (node.tzOffset === null || node.tzOffset === undefined)) return renderDateNode(node);
+  let text = `${renderDateNode(node)} ${pad2(node.H)}:${pad2(node.M)}:${pad2(node.S)}`;
+  if (microsecond) text += `.${String(microsecond).padStart(6, "0")}`;
+  if (node.tzOffset !== null && node.tzOffset !== undefined) {
+    const offset = Math.abs(node.tzOffset);
+    text += `${node.tzOffset < 0 ? "-" : "+"}${pad2(Math.floor(offset / 60))}:${pad2(offset % 60)}`;
+  }
+  return text;
+}
+
+function renderDurationNode(node) {
+  const total = durationMicros(node);
+  let days = total / MICROSECONDS_PER_DAY;
+  if (total < 0n && total % MICROSECONDS_PER_DAY !== 0n) days -= 1n;
+  let remaining = total - days * MICROSECONDS_PER_DAY;
+  const hours = remaining / 3600000000n;
+  remaining -= hours * 3600000000n;
+  const minutes = remaining / 60000000n;
+  remaining -= minutes * 60000000n;
+  const seconds = remaining / MICROSECONDS_PER_SECOND;
+  const microseconds = remaining % MICROSECONDS_PER_SECOND;
+  let timeText = `${hours}:${pad2(minutes)}:${pad2(seconds)}`;
+  if (microseconds) timeText += `.${String(microseconds).padStart(6, "0")}`;
+  if (days === 0n) return timeText;
+  return `${days} day${days === 1n || days === -1n ? "" : "s"}, ${timeText}`;
+}
+
+function isDateNode(node) {
+  return !!node && (node.k === "date" || node.k === "datetime");
+}
+
+function isDateOrDurationNode(node) {
+  return isDateNode(node) || isDurationNode(node);
+}
+
+function isDurationNode(node) {
+  return !!node && node.k === "dur";
+}
+
+function containsDurationLiteral(node) {
+  if (!node || typeof node !== "object") return false;
+  if (node.k === "dur") return true;
+  if (node.k === "add") return node.terms.some(containsDurationLiteral);
+  if (node.k === "mul") return node.factors.some(containsDurationLiteral);
+  if (node.k === "pow") return containsDurationLiteral(node.base) || containsDurationLiteral(node.exp);
+  if (node.k === "fn") return node.args.some(containsDurationLiteral);
+  return false;
+}
+
+function parseTimePart(text, allowTimezone = true) {
+  let body = String(text).trim().toLowerCase();
+  let tzOffset = null;
+  if (allowTimezone) {
+    const zone = /(z|[+-]\d{2}:?\d{2})\s*$/.exec(body);
+    if (zone) {
+      const suffix = zone[1];
+      if (suffix === "z") tzOffset = 0;
+      else {
+        const offset = /^([+-])(\d{2}):?(\d{2})$/.exec(suffix);
+        const hours = Number(offset[2]);
+        const minutes = Number(offset[3]);
+        if (hours > 23 || minutes > 59) invalidDateInput();
+        tzOffset = (offset[1] === "-" ? -1 : 1) * (hours * 60 + minutes);
+      }
+      body = body.slice(0, zone.index).trim();
+    }
+  }
+  // Python's reference grammar accepts AM/PM only on colon forms, not on
+  // dotted forms such as ``2.30pm``.
+  let match = /^(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(am|pm)?$/.exec(body);
+  const marker = match?.[4] ?? null;
+  if (!match) match = /^(\d{1,2})\.(\d{2})(?:\.(\d{2}))?$/.exec(body);
+  if (!match) return null;
+  let hour = Number(match[1]);
+  const minute = match[2] ? Number(match[2]) : 0;
+  const second = match[3] ? Number(match[3]) : 0;
+  if (marker) {
+    if (hour < 1 || hour > 12) invalidDateInput();
+    if (marker === "pm" && hour < 12) hour += 12;
+    else if (marker === "am" && hour === 12) hour = 0;
+  }
+  return { H: hour, M: minute, S: second, tzOffset };
+}
+
+function parseDateAndTime(text) {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T]+(.+))?$/.exec(text);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!match[4]) return dateNode(year, month, day);
+  const time = parseTimePart(match[4]);
+  if (!time) return null;
+  return datetimeNode(year, month, day, time.H, time.M, time.S, 0, time.tzOffset);
+}
+
+function dateMicroseconds(node) {
+  let total = BigInt(dateToEpochDay(node)) * MICROSECONDS_PER_DAY;
+  if (node.k === "date") return total;
+  total += BigInt(node.H) * 3600000000n;
+  total += BigInt(node.M) * 60000000n;
+  total += BigInt(node.S) * MICROSECONDS_PER_SECOND;
+  total += BigInt(node.microsecond ?? 0);
+  total -= BigInt(node.tzOffset ?? 0) * 60000000n;
+  return total;
+}
+
+function dateFromMicroseconds(total, tzOffset = null) {
+  let days = total / MICROSECONDS_PER_DAY;
+  if (total < 0n && total % MICROSECONDS_PER_DAY !== 0n) days -= 1n;
+  let within = total - days * MICROSECONDS_PER_DAY;
+  const { y, m, d } = epochDayToDate(Number(days));
+  const H = Number(within / 3600000000n);
+  within -= BigInt(H) * 3600000000n;
+  const M = Number(within / 60000000n);
+  within -= BigInt(M) * 60000000n;
+  const S = Number(within / MICROSECONDS_PER_SECOND);
+  const microsecond = Number(within % MICROSECONDS_PER_SECOND);
+  if (H === 0 && M === 0 && S === 0 && microsecond === 0 && tzOffset === null) {
+    return dateNode(y, m, d);
+  }
+  return datetimeNode(y, m, d, H, M, S, microsecond, tzOffset);
+}
+
+function numericDurationFromDays(node) {
+  const value = numericValueOf(node);
+  if (value === null || !Number.isFinite(value)) fail("overflow");
+  const duration = durationFromParts(new Map([["days", value]]));
+  if (!duration) fail("overflow");
+  return duration;
+}
+
+function addDurationToDate(node, duration) {
+  if (!durationInRange(durationMicros(duration))) fail("overflow");
+  const offset = BigInt(node.tzOffset ?? 0) * 60000000n;
+  let result;
+  try {
+    result = dateFromMicroseconds(dateMicroseconds(node) + durationMicros(duration) + offset,
+      node.tzOffset ?? null);
+  } catch (error) {
+    if (error instanceof CalcError && error.code === "calculator_input") fail("overflow");
+    throw error;
+  }
+  if (node.tzOffset !== null && node.tzOffset !== undefined) result.tzOffset = node.tzOffset;
+  return result;
+}
+
+function dateDifference(left, right) {
+  const aware = (node) => node.k === "datetime" && node.tzOffset !== null && node.tzOffset !== undefined;
+  if (aware(left) !== aware(right)) fail("overflow");
+  return R(dateMicroseconds(left) - dateMicroseconds(right), MICROSECONDS_PER_DAY);
+}
+
+function dateToEpochDay(node) {
+  // UTC takvimi; yerel saat dilimi tarih aritmetiğini etkilemez.
+  const value = new Date(0);
+  value.setUTCHours(0, 0, 0, 0);
+  value.setUTCFullYear(node.y, node.m - 1, node.d);
+  return Math.floor(value.getTime() / 86400000);
+}
+
+function epochDayToDate(day) {
+  const value = new Date(day * 86400000);
+  return { y: value.getUTCFullYear(), m: value.getUTCMonth() + 1, d: value.getUTCDate() };
+}
+
+function dateAddDays(node, days) {
+  const { y, m, d } = epochDayToDate(dateToEpochDay(node) + Math.trunc(days));
+  return dateNode(y, m, d);
+}
+
+// ---------------------------------------------------------------------------
+// Matris ve permütasyon fonksiyonları
+// ---------------------------------------------------------------------------
+
+function applyMatrixFunction(name, args) {
+  const arity = (min, max = min) => {
+    if (args.length < min || args.length > max) {
+      fail("cas_function_arguments", { function: name });
+    }
+  };
+  switch (name) {
+    case "matrix": {
+      if (args.length === 1 && isMat(args[0])) return args[0];
+      if (args.length > MAX_CAS_MATRIX_DIMENSION) fail("cas_limit", { limit: MAX_CAS_MATRIX_DIMENSION });
+      if (args.some((arg) => isMat(arg))) fail("cas_function_error", { function: name });
+      return matNode([args]);
+    }
+    case "det": arity(1); return matDetNode(args[0]);
+    case "trace": arity(1); return matTraceNode(args[0]);
+    case "rank": arity(1); return matRankNode(args[0]);
+    case "inv": case "inverse": arity(1); return matInverseNode(args[0]);
+    case "eigenvals": arity(1); return matEigenvalsNode(args[0]);
+    case "eigenvects": arity(1); return matEigenvectsNode(args[0]);
+    case "charpoly": arity(1); return matCharpolyNode(args[0]);
+    case "rref": arity(1); return matRrefNode(args[0]);
+    case "nullspace": arity(1); return matNullspaceNode(args[0]);
+    case "pinv": arity(1); return matPinvNode(args[0]);
+    case "norm": arity(1); return matNormNode(args[0]);
+    case "diagonalize": arity(1); return matDiagonalizeNode(args[0]);
+    case "transpose": arity(1); return matTransposeNode(args[0]);
+    default: fail("cas_unknown_function", { function: name });
+  }
+}
+
+function applyPermFunction(name, args) {
+  if (args.length < 2) fail("cas_function_arguments", { function: name });
+  const numbers = [];
+  for (const arg of args) {
+    const value = ratOfNode(arg);
+    if (!value || !ratIsInteger(value) || value.n < 0n) {
+      fail("cas_function_error", { function: name });
+    }
+    numbers.push(Number(value.n));
+  }
+  if (new Set(numbers).size !== numbers.length) {
+    fail("cas_function_error", { function: name });
+  }
+  if (Math.max(...numbers) >= MAX_PERMUTATION_DEGREE) {
+    fail("cas_limit", { limit: MAX_PERMUTATION_DEGREE });
+  }
+  return permFromCycles([numbers]).node;
+}
+
+// ---------------------------------------------------------------------------
+// Özel fonksiyonlar (SymPy ile aynı tam değerler; diğerleri gösterimsiz)
+// ---------------------------------------------------------------------------
+
+function factorialBigInt(value) {
+  let result = 1n;
+  for (let k = 2n; k <= value; k += 1n) result *= k;
+  return result;
+}
+
+function binomialBigInt(n, k) {
+  if (k < 0n || k > n) return 0n;
+  let result = 1n;
+  for (let i = 1n; i <= k; i += 1n) result = (result * (n - k + i)) / i;
+  return result;
+}
+
+// Akiyama–Tanigawa: SymPy'nin B1 = +1/2 konvansiyonu.
+function bernoulliList(count) {
+  const values = [R(1n)];
+  for (let m = 1; m < count; m += 1) {
+    let sum = R(0n);
+    for (let k = 0; k < m; k += 1) {
+      sum = ratAdd(sum, ratMul(R(binomialBigInt(BigInt(m + 1), BigInt(k))), values[k]));
+    }
+    const value = ratNeg(ratDiv(sum, R(BigInt(m + 1))));
+    values.push(value);
+  }
+  return values;
+}
+
+const BERNOULLI = bernoulliList(64);
+
+function bernoulliValue(n) {
+  if (n < 0 || n >= BERNOULLI.length) return null;
+  // SymPy B1 = +1/2; iç yineleme B1 = -1/2 kullanır.
+  return n === 1 ? ratNeg(BERNOULLI[n]) : BERNOULLI[n];
+}
+
+function fibonacciBigInt(n) {
+  let a = 0n;
+  let b = 1n;
+  for (let i = 0n; i < n; i += 1n) [a, b] = [b, a + b];
+  return a;
+}
+
+function lucasBigInt(n) {
+  let a = 2n;
+  let b = 1n;
+  for (let i = 0n; i < n; i += 1n) [a, b] = [b, a + b];
+  return a;
+}
+
+function harmonicValue(n) {
+  let sum = ZERO_RAT;
+  for (let k = 1n; k <= BigInt(n); k += 1n) sum = ratAdd(sum, { n: 1n, d: k });
+  return sum;
+}
+
+// zeta(2m) = (-1)^(m+1) B_{2m} (2pi)^(2m) / (2 (2m)!)
+function zetaEven(m) {
+  const b = bernoulliValue(2 * m);
+  const sign = m % 2 === 0 ? -1n : 1n;
+  const numerator = b.n * sign * (2n ** BigInt(2 * m));
+  const denominator = 2n * factorialBigInt(BigInt(2 * m)) * b.d;
+  const coefficient = rat(numerator, denominator);
+  const power = mkPow(C("pi"), R(BigInt(2 * m)));
+  return mkMul([R(coefficient.n, coefficient.d), power]);
+}
+
+function zetaNegative(n) {
+  // zeta(-n) = -B_{n+1}/(n+1)
+  const b = bernoulliValue(n + 1);
+  const value = ratDiv(ratNeg(b), R(BigInt(n + 1)));
+  return R(value.n, value.d);
+}
+
+function gammaRational(value) {
+  if (ratIsInteger(value)) {
+    const n = value.n;
+    if (n <= 0n) return C("zoo");
+    return R(factorialBigInt(n - 1n));
+  }
+  if (value.d === 2n) {
+    const twice = value.n; // 2*x
+    if (twice > 0n) {
+      const m = (twice - 1n) / 2n; // x = m + 1/2
+      const coefficient = ratDiv(
+        { n: factorialBigInt(2n * m), d: 1n },
+        { n: (4n ** m) * factorialBigInt(m), d: 1n },
+      );
+      return mkMul([R(coefficient.n, coefficient.d), mkPow(C("pi"), R(1n, 2n))]);
+    }
+    // gamma(x+1) = x*gamma(x) -> gamma(x) = gamma(x+1)/x
+    const shifted = gammaRational({ n: value.n + 2n, d: 2n });
+    if (shifted.k === "const" && shifted.name === "zoo") return shifted;
+    return mkDiv(shifted, R(value.n, value.d));
+  }
+  return null;
+}
+
+function zetaValue(value) {
+  if (!ratIsInteger(value)) return null;
+  const n = value.n;
+  if (n === 1n) return C("zoo");
+  if (n === 0n) return R(-1n, 2n);
+  if (n > 0n && n % 2n === 0n) return zetaEven(Number(n / 2n));
+  if (n < 0n && (-n) % 2n === 1n) return zetaNegative(Number(-n));
+  if (n < 0n && (-n) % 2n === 0n) return R(0n);
+  return null;
+}
+
+function evalSpecialFunction(name, args) {
+  const arity = (min, max = min) => {
+    if (args.length < min || args.length > max) {
+      fail("cas_function_arguments", { function: name });
+    }
+  };
+  const unevaluated = () => ({ k: "fn", name, args });
+  switch (name) {
+    case "gamma": {
+      arity(1);
+      const value = ratOfNode(args[0]);
+      if (!value) return unevaluated();
+      const result = gammaRational(value);
+      return result ?? unevaluated();
+    }
+    case "factorial2": {
+      arity(1);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value) || value.n < -1n) return unevaluated();
+      let result = 1n;
+      for (let k = value.n; k > 0n; k -= 2n) result *= k;
+      return R(result);
+    }
+    case "erf": case "erfc": case "erfi": {
+      arity(1);
+      const arg = args[0];
+      if (arg.k === "const" && arg.name === "oo") {
+        if (name === "erf") return R(1n);
+        if (name === "erfc") return R(0n);
+        return C("oo");
+      }
+      if (arg.k === "const" && arg.name === "zoo") {
+        if (name === "erf") return R(-1n);
+        if (name === "erfc") return R(2n);
+        return C("zoo");
+      }
+      const value = ratOfNode(arg);
+      if (value && value.n === 0n) {
+        if (name === "erfc") return R(1n);
+        return R(0n);
+      }
+      if (value && value.n < 0n && name !== "erfc") {
+        return mkMul([R(-1n), mkFn(name, [R(-value.n, value.d)])]);
+      }
+      if (value && value.n < 0n && name === "erfc") {
+        return mkSub(R(2n), mkFn("erfc", [R(-value.n, value.d)]));
+      }
+      return unevaluated();
+    }
+    case "besselj": case "besseli": case "besselk": case "bessely": {
+      arity(2);
+      const order = ratOfNode(args[0]);
+      const point = ratOfNode(args[1]);
+      if (order && point && point.n === 0n) {
+        if (order.n === 0n) {
+          if (name === "besselj" || name === "besseli") return R(1n);
+          if (name === "besselk") return C("oo");
+          return mkMul([R(-1n), C("oo")]);
+        }
+        if (order.n > 0n) {
+          if (name === "bessely") return C("zoo");
+          return R(0n);
+        }
+      }
+      return unevaluated();
+    }
+    case "airyai": case "airybi": {
+      arity(1);
+      const point = ratOfNode(args[0]);
+      if (point && point.n === 0n) {
+        if (name === "airyai") {
+          return mkDiv(mkPow(R(3n), R(1n, 3n)), mkMul([R(3n), mkFn("gamma", [R(2n, 3n)])]));
+        }
+        return mkDiv(mkPow(R(3n), R(5n, 6n)), mkMul([R(3n), mkFn("gamma", [R(2n, 3n)])]));
+      }
+      return unevaluated();
+    }
+    case "zeta": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (!value) return unevaluated();
+      return zetaValue(value) ?? unevaluated();
+    }
+    case "loggamma": {
+      arity(1);
+      const value = ratOfNode(args[0]);
+      if (value && ratIsInteger(value) && value.n >= 1n) {
+        return mkFn("log", [R(factorialBigInt(value.n - 1n))]);
+      }
+      if (value && ratIsInteger(value) && value.n <= 0n) return C("oo");
+      return unevaluated();
+    }
+    case "stieltjes": {
+      arity(1, 2);
+      const order = ratOfNode(args[0]);
+      if (order && order.n === 0n) return C("EulerGamma");
+      return unevaluated();
+    }
+    case "digamma": {
+      arity(1);
+      const value = ratOfNode(args[0]);
+      if (value && ratIsInteger(value) && value.n >= 1n) {
+        const h = harmonicValue(Number(value.n) - 1);
+        return mkAdd([R(h.n, h.d), mkMul([R(-1n), C("EulerGamma")])]);
+      }
+      return { k: "fn", name: "polygamma", args: [R(0n), ...args] };
+    }
+    case "polygamma": {
+      arity(2);
+      const order = ratOfNode(args[0]);
+      const point = ratOfNode(args[1]);
+      if (order && point && ratIsInteger(order) && order.n >= 0n &&
+          ratIsInteger(point) && point.n >= 1n) {
+        const m = Number(order.n);
+        const n = Number(point.n);
+        if (m === 0) {
+          const h = harmonicValue(n - 1);
+          return mkAdd([R(h.n, h.d), mkMul([R(-1n), C("EulerGamma")])]);
+        }
+        const zeta = zetaValue(R(BigInt(m + 1))) ?? mkFn("zeta", [R(BigInt(m + 1))]);
+        let generalizedHarmonic = R(0n);
+        for (let k = 1; k < n; k += 1) {
+          generalizedHarmonic = ratAdd(generalizedHarmonic,
+            ratPowInt(R(BigInt(k)), -BigInt(m + 1)));
+        }
+        const sign = m % 2 === 1 ? 1n : -1n;
+        const coefficient = ratMul(R(sign), R(factorialBigInt(BigInt(m))));
+        return mkMul([R(coefficient.n, coefficient.d), mkSub(zeta, R(generalizedHarmonic.n, generalizedHarmonic.d))]);
+      }
+      return unevaluated();
+    }
+    case "beta": {
+      arity(2);
+      const a = ratOfNode(args[0]);
+      const b = ratOfNode(args[1]);
+      if (a && b) {
+        const ga = gammaRational(a);
+        const gb = gammaRational(b);
+        const gab = gammaRational(ratAdd(a, b));
+        if (ga && gb && gab && [ga, gb, gab].every((value) => value.k === "rat")) {
+          return mkDiv(mkMul([ga, gb]), gab);
+        }
+      }
+      return unevaluated();
+    }
+    case "bernoulli": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value)) return unevaluated();
+      const result = bernoulliValue(Number(value.n));
+      return result ? R(result.n, result.d) : unevaluated();
+    }
+    case "fibonacci": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value) || value.n < 0n) return unevaluated();
+      return R(fibonacciBigInt(value.n));
+    }
+    case "lucas": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value) || value.n < 0n) return unevaluated();
+      return R(lucasBigInt(value.n));
+    }
+    case "harmonic": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value) || value.n < 0n) return unevaluated();
+      const sum = harmonicValue(Number(value.n));
+      return R(sum.n, sum.d);
+    }
+    case "chebyshevt": case "chebyshevu": case "legendre": case "hermite": case "laguerre": {
+      arity(name === "laguerre" ? 2 : 2);
+      const n = ratOfNode(args[0]);
+      if (!n || !ratIsInteger(n) || n.n < 0n) return unevaluated();
+      return orthogonalPolynomial(name, Number(n.n), args[1]);
+    }
+    case "assoc_legendre": {
+      arity(3);
+      const n = ratOfNode(args[0]);
+      const m = ratOfNode(args[1]);
+      if (!n || !m || !ratIsInteger(n) || !ratIsInteger(m)) return unevaluated();
+      if (args[2].k !== "sym") return unevaluated();
+      return assocLegendre(Number(n.n), Number(m.n), args[2], args[2].name);
+    }
+    case "min": case "max": {
+      if (args.length < 1) fail("cas_function_arguments", { function: name });
+      const values = args.map(ratOfNode);
+      if (values.every((value) => value)) {
+        let best = values[0];
+        for (const value of values.slice(1)) {
+          if ((name === "min" && ratCompare(value, best) < 0) || (name === "max" && ratCompare(value, best) > 0)) best = value;
+        }
+        return R(best.n, best.d);
+      }
+      return unevaluated();
+    }
+    case "factorint": {
+      arity(1);
+      const value = ratOfNode(args[0]);
+      if (!value || !ratIsInteger(value)) fail("integer_expected");
+      const factors = factorintBigInt(value.n);
+      if (value.n < 0n) factors.unshift([-1n, 1]);
+      return dictNode(factors.map(([prime, exponent]) => [R(prime), R(BigInt(exponent))]));
+    }
+    case "nsimplify": {
+      arity(1, 2);
+      if (args[0].k === "const" && args[0].name === "pi") return C("pi");
+      const value = ratOfNode(args[0]);
+      if (value) {
+        const reconstructed = approximateRational(value);
+        return reconstructed ? R(reconstructed.n, reconstructed.d) : R(value.n, value.d);
+      }
+      return args[0];
+    }
+    case "chop": {
+      arity(1, 2);
+      const value = ratOfNode(args[0]);
+      if (value && value.n === 0n) return R(0n);
+      return args[0];
+    }
+    case "resultant": {
+      arity(3);
+      return resultantNode(args[0], args[1], requireSymbol(args[2], "resultant"));
+    }
+    case "periodicity": {
+      arity(2);
+      const period = periodicityOf(args[0], requireSymbol(args[1], "periodicity"));
+      if (period === null) fail("cas_function_error", { function: name });
+      return period;
+    }
+    default:
+      return unevaluated();
+  }
+}
+
+function approximateRational(value) {
+  const target = Number(value.n) / Number(value.d);
+  if (!Number.isFinite(target) || Math.abs(target) > 1e12) return null;
+  let x = target;
+  let previousNumerator = 0n;
+  let numerator = 1n;
+  let previousDenominator = 1n;
+  let denominator = 0n;
+  for (let iteration = 0; iteration < 24; iteration += 1) {
+    const digit = Math.floor(x);
+    if (!Number.isFinite(digit) || Math.abs(digit) > 1e9) break;
+    const nextNumerator = BigInt(digit) * numerator + previousNumerator;
+    const nextDenominator = BigInt(digit) * denominator + previousDenominator;
+    if (nextDenominator > 1000000n || nextDenominator <= 0n) break;
+    const candidate = rat(nextNumerator, nextDenominator);
+    const error = Math.abs(target - Number(candidate.n) / Number(candidate.d));
+    if (error <= 1e-12 * Math.max(1, Math.abs(target))) return candidate;
+    previousNumerator = numerator;
+    numerator = nextNumerator;
+    previousDenominator = denominator;
+    denominator = nextDenominator;
+    const fraction = x - digit;
+    if (Math.abs(fraction) < 1e-15) break;
+    x = 1 / fraction;
+  }
+  return null;
+}
+
+function factorintBigInt(value) {
+  let n = value < 0n ? -value : value;
+  const factors = [];
+  for (let p = 2n; p * p <= n && p < 1000000n; p += 1n) {
+    if (n % p !== 0n) continue;
+    let exponent = 0;
+    while (n % p === 0n) { n /= p; exponent += 1; }
+    factors.push([p, exponent]);
+  }
+  if (n > 1n) factors.push([n, 1]);
+  return factors;
+}
+
+function orthogonalPolynomial(name, n, x) {
+  // T0=1, T1=x; U0=1, U1=2x; P0=1, P1=x; H0=1, H1=2x; L0=1, L1=1-x
+  let a = R(1n);
+  let b = R(1n);
+  if (n === 0) return b;
+  if (name === "chebyshevt") b = x;
+  else if (name === "chebyshevu") b = mkMul([R(2n), x]);
+  else if (name === "legendre") b = x;
+  else if (name === "hermite") b = mkMul([R(2n), x]);
+  else b = mkSub(R(1n), x);
+  if (n === 1) return b;
+  for (let k = 1; k < n; k += 1) {
+    let next;
+    if (name === "chebyshevt") next = mkSub(mkMul([R(2n), x, b]), a);
+    else if (name === "chebyshevu") next = mkSub(mkMul([R(2n), x, b]), a);
+    else if (name === "legendre") next = mkDiv(mkSub(mkMul([R(2n * BigInt(k) + 1n), x, b]), mkMul([R(BigInt(k)), a])), R(BigInt(k + 1)));
+    else if (name === "hermite") next = mkSub(mkMul([R(2n), x, b]), mkMul([R(2n * BigInt(k)), a]));
+    else next = mkDiv(mkSub(mkMul([R(2n * BigInt(k) + 1n), x, b]), mkMul([R(BigInt(k + 1)), a])), R(BigInt(k + 1)));
+    a = b;
+    b = next;
+  }
+  return b;
+}
+
+function assocLegendre(n, m, x, variable = "x") {
+  // P_n^m(x) = (-1)^m (1-x^2)^(m/2) d^m/dx^m P_n(x)
+  if (m < 0 || m > n) return R(0n);
+  let result = orthogonalPolynomial("legendre", n, x);
+  for (let k = 0; k < m; k += 1) result = diffNode(result, variable);
+  const sign = m % 2 === 1 ? R(-1n) : R(1n);
+  return mkMul([sign, mkPow(mkSub(R(1n), mkPow(x, R(2n))), R(BigInt(m), 2n)), result]);
+}
+
+function resultantNode(p, q, varName) {
+  const polyP = polyFromNode(p, varName);
+  const polyQ = polyFromNode(q, varName);
+  if (!polyP || !polyQ) fail("cas_function_error", { function: "resultant" });
+  const m = polyP.length - 1;
+  const n = polyQ.length - 1;
+  if (m < 0 || n < 0) fail("cas_function_error", { function: "resultant" });
+  const size = m + n;
+  const matrix = Array.from({ length: size }, () => Array.from({ length: size }, () => ZERO_RAT));
+  const fill = (coefficients, degree, startRow, rows) => {
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < degree + 1; c += 1) {
+        matrix[startRow + r][r + c] = coefficients[degree - c];
+      }
+    }
+  };
+  fill(polyP, m, 0, n);
+  fill(polyQ, n, n, m);
+  return R(ratMatDet(matrix).n, ratMatDet(matrix).d);
+}
+
+function polyFromNode(node, varName) {
+  const vars = [varName];
+  const poly = nodeToPoly(node, vars);
+  if (!poly) return null;
+  return polyUnivariate(poly, varName);
+}
+
+function periodicityOf(node, varName) {
+  // sin(a*x+b), cos(a*x+b), tan(a*x+b) için periyot.
+  if (node.k !== "fn" || !["sin", "cos", "tan"].includes(node.name)) return null;
+  const arg = node.args[0];
+  const slope = linearSlope(arg, varName);
+  if (!slope) return null;
+  const slopeRat = ratOfNode(slope);
+  if (!slopeRat || slopeRat.n === 0n) return null;
+  const periodSlope = slopeRat.n < 0n ? R(-slopeRat.n, slopeRat.d) : slope;
+  if (node.name === "tan") return mkDiv(C("pi"), periodSlope);
+  return mkDiv(mkMul([R(2n), C("pi")]), periodSlope);
+}
+
+// ---------------------------------------------------------------------------
+// Kaynak hazırlama: LaTeX, tarih, matris, permütasyon ve sınırlı çağrılar
+// ---------------------------------------------------------------------------
+
+function splitTopLevelText(text, separator) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  let index = 0;
+  while (index < text.length) {
+    const ch = text[index];
+    if (ch === '"') {
+      index += 1;
+      while (index < text.length && text[index] !== '"') index += 1;
+    } else if (ch === "(" || ch === "[") {
+      depth += 1;
+    } else if (ch === ")" || ch === "]") {
+      depth -= 1;
+    } else if (ch === separator && depth === 0) {
+      parts.push(text.slice(start, index));
+      start = index + 1;
+    }
+    index += 1;
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function matrixRowsFromText(source) {
+  const stripped = source.trim();
+  if (stripped.length < 6 || stripped[0] !== "(" || stripped[stripped.length - 1] !== ")") {
+    return null;
+  }
+  const rowParts = splitTopLevelText(stripped.slice(1, -1), ",");
+  if (rowParts.length < 2) return null;
+  const rows = [];
+  for (const row of rowParts) {
+    const trimmed = row.trim();
+    if (trimmed.length < 2 || trimmed[0] !== "(" || trimmed[trimmed.length - 1] !== ")") {
+      return null;
+    }
+    const cells = splitTopLevelText(trimmed.slice(1, -1), ",");
+    if (!cells.length || cells.some((cell) => !cell.trim())) fail("cas_invalid_matrix");
+    rows.push(cells.map((cell) => cell.trim()));
+  }
+  if (rows.some((row) => row.length !== rows[0].length)) fail("cas_matrix_shape");
+  if (rows.length > MAX_CAS_MATRIX_DIMENSION || rows[0].length > MAX_CAS_MATRIX_DIMENSION) {
+    fail("cas_limit", { limit: MAX_CAS_MATRIX_DIMENSION });
+  }
+  return rows;
+}
+
+function freshPlaceholder(prefix, scope, text, nodes) {
+  let index = 0;
+  let placeholder = `${prefix}_${index}`;
+  const taken = new Set([...Object.keys(scope.values), ...(scope.nodes ? [...scope.nodes.keys()] : [])]);
+  while (taken.has(placeholder) || nodes.has(placeholder) || text.toLowerCase().includes(placeholder)) {
+    index += 1;
+    placeholder = `${prefix}_${index}`;
+  }
+  return placeholder;
+}
+
+function mergeNodes(scope, additions) {
+  const merged = new Map(scope.nodes ? [...scope.nodes] : []);
+  for (const [key, value] of additions) merged.set(key, value);
+  return merged;
+}
+
+function replaceMatrixLiterals(source, scope, budget) {
+  const candidates = [];
+  const stack = [];
+  let index = 0;
+  while (index < source.length) {
+    const ch = source[index];
+    if (ch === '"') {
+      index += 1;
+      while (index < source.length && source[index] !== '"') index += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === "(") {
+      const isCall = /[A-Za-z_][A-Za-z0-9_]*\s*$/.test(source.slice(0, index));
+      stack.push({ index, isCall });
+    } else if (ch === ")" && stack.length) {
+      const opening = stack.pop();
+      if (opening.isCall) { index += 1; continue; }
+      const start = opening.index;
+      const rows = matrixRowsFromText(source.slice(start, index + 1));
+      if (rows) {
+        while (candidates.length && candidates[candidates.length - 1].start > start) candidates.pop();
+        candidates.push({ start, end: index + 1, rows });
+      }
+    }
+    index += 1;
+  }
+  if (!candidates.length) return { text: source, nodes: new Map() };
+  let text = source;
+  const nodes = new Map();
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const candidate = candidates[i];
+    const placeholder = freshPlaceholder("casmatrix", scope, text, nodes);
+    const cellScope = { ...scope, nodes: mergeNodes(scope, nodes) };
+    const rows = candidate.rows.map((row) =>
+      row.map((cell) => parseCasText(cell, cellScope, budget)),
+    );
+    nodes.set(placeholder, matNode(rows));
+    text = text.slice(0, candidate.start) + placeholder + text.slice(candidate.end);
+  }
+  return { text, nodes };
+}
+
+const MONTH_NAMES = Object.assign(Object.create(null), {
+  january: 1, jan: 1, february: 2, feb: 2, march: 3, mar: 3,
+  april: 4, apr: 4, may: 5, june: 6, jun: 6, july: 7, jul: 7,
+  august: 8, aug: 8, september: 9, sep: 9, sept: 9,
+  october: 10, oct: 10, november: 11, nov: 11, december: 12, dec: 12,
+  ocak: 1, "şubat": 2, subat: 2, mart: 3, nisan: 4, "mayıs": 5, mayis: 5,
+  haziran: 6, temmuz: 7, "ağustos": 8, agustos: 8, "eylül": 9, eylul: 9,
+  ekim: 10, "kasım": 11, kasim: 11, "aralık": 12, aralik: 12,
+});
+
+const WEEKDAY_NAMES = Object.assign(Object.create(null), {
+  monday: 1, mon: 1, pazartesi: 1,
+  tuesday: 2, tue: 2, tues: 2, "salı": 2, sali: 2,
+  wednesday: 3, wed: 3, "çarşamba": 3, carsamba: 3,
+  thursday: 4, thu: 4, thur: 4, thurs: 4, "perşembe": 4, persembe: 4,
+  friday: 5, fri: 5, cuma: 5,
+  saturday: 6, sat: 6, cumartesi: 6,
+  sunday: 0, sun: 0, pazar: 0,
+});
+
+function todayParts() {
+  const now = new Date();
+  return { y: now.getUTCFullYear(), m: now.getUTCMonth() + 1, d: now.getUTCDate() };
+}
+
+function nowParts() {
+  const now = new Date();
+  return { ...todayParts(), H: now.getUTCHours(), M: now.getUTCMinutes(), S: now.getUTCSeconds(),
+    microsecond: now.getUTCMilliseconds() * 1000 };
+}
+
+function parseDateText(text) {
+  // ISO and numeric date regexes are case-sensitive in the Python reference:
+  // uppercase T is a separator, lowercase t is not. Keep that original text
+  // for those formats; use the folded copy for names and relative phrases.
+  const literalSource = String(text).trim().normalize("NFC").replace(/İ/g, "i");
+  const source = literalSource.toLowerCase().replace(/i̇/g, "i");
+  if (!source) invalidDateInput();
+  const today = todayParts();
+  const midnight = () => dateNode(today.y, today.m, today.d);
+  const currentDateTime = () => {
+    const now = nowParts();
+    return datetimeNode(now.y, now.m, now.d, now.H, now.M, now.S, now.microsecond);
+  };
+
+  if (["today", "bugun", "bugün"].includes(source)) return midnight();
+  if (["tomorrow", "yarin", "yarın"].includes(source)) return dateAddDays(midnight(), 1);
+  if (["yesterday", "dun", "dün"].includes(source)) return dateAddDays(midnight(), -1);
+  if (["now", "simdi", "şimdi"].includes(source)) return currentDateTime();
+  if (["next week", "a week", "gelecek hafta", "bir hafta"].includes(source)) return dateAddDays(midnight(), 7);
+  if (["last week", "gecen hafta", "geçen hafta"].includes(source)) return dateAddDays(midnight(), -7);
+  if (["next month", "gelecek ay", "bir ay"].includes(source)) return shiftDate(today, 1, "month", 1);
+  if (["last month", "gecen ay", "geçen ay"].includes(source)) return shiftDate(today, 1, "month", -1);
+
+  const weekday = /^(next|last|gelecek|geçen)\s+([a-zçğıöşü]+)$/.exec(source);
+  if (weekday && Object.hasOwn(WEEKDAY_NAMES, weekday[2])) {
+    const current = new Date(Date.UTC(today.y, today.m - 1, today.d)).getUTCDay();
+    const target = WEEKDAY_NAMES[weekday[2]];
+    const forward = ["next", "gelecek"].includes(weekday[1]);
+    const delta = forward ? (target - current + 7) % 7 || 7 : -((current - target + 7) % 7 || 7);
+    return dateAddDays(midnight(), delta);
+  }
+
+  let relative = /^(?:in|after)\s+(.+)$/.exec(source);
+  let sign = 1;
+  if (!relative) { relative = /^(.+?)\s+(?:ago|once|önce)$/.exec(source); sign = -1; }
+  if (!relative) { relative = /^(.+?)\s+sonra$/.exec(source); sign = 1; }
+  if (relative) {
+    let body = relative[1].trim();
+    if (["a", "an", "bir"].includes(body)) body = "1 day";
+    const duration = parseDurationText(body);
+    if (duration) {
+      const micros = durationMicros(duration);
+      const wholeDays = micros > 0n && micros % MICROSECONDS_PER_DAY === 0n;
+      try {
+        return addDurationToDate(wholeDays ? midnight() : currentDateTime(),
+          checkedDurationFromMicros(BigInt(sign) * micros));
+      } catch (error) {
+        if (error instanceof CalcError && error.code === "overflow") invalidDateInput();
+        throw error;
+      }
+    }
+  }
+
+  const iso = parseDateAndTime(literalSource);
+  if (iso) return iso;
+
+  let match = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:[ T]+(.+))?$/.exec(literalSource);
+  if (match) {
+    let year = Number(match[3]);
+    if (year < 100) year += year < 70 ? 2000 : 1900;
+    const time = match[4] ? parseTimePart(match[4]) : null;
+    if (match[4] && !time) invalidDateInput();
+    return time ? datetimeNode(year, Number(match[2]), Number(match[1]), time.H, time.M, time.S, 0, time.tzOffset)
+      : dateNode(year, Number(match[2]), Number(match[1]));
+  }
+
+  match = /^(\d{1,2})\s+([a-zçğıöşü]+)\s+(\d{4})(?:\s+(.+))?$/.exec(source);
+  if (match && Object.hasOwn(MONTH_NAMES, match[2])) {
+    const time = match[4] ? parseTimePart(match[4]) : null;
+    if (match[4] && !time) invalidDateInput();
+    return time ? datetimeNode(Number(match[3]), MONTH_NAMES[match[2]], Number(match[1]), time.H, time.M, time.S, 0, time.tzOffset)
+      : dateNode(Number(match[3]), MONTH_NAMES[match[2]], Number(match[1]));
+  }
+  match = /^([a-zçğıöşü]+)\s+(\d{1,2}),?\s+(\d{4})(?:\s+(.+))?$/.exec(source);
+  if (match && Object.hasOwn(MONTH_NAMES, match[1])) {
+    const time = match[4] ? parseTimePart(match[4]) : null;
+    if (match[4] && !time) invalidDateInput();
+    return time ? datetimeNode(Number(match[3]), MONTH_NAMES[match[1]], Number(match[2]), time.H, time.M, time.S, 0, time.tzOffset)
+      : dateNode(Number(match[3]), MONTH_NAMES[match[1]], Number(match[2]));
+  }
+
+  const bareTime = parseTimePart(source, false);
+  if (bareTime) {
+    const now = nowParts();
+    return datetimeNode(now.y, now.m, now.d, bareTime.H, bareTime.M, bareTime.S);
+  }
+
+  const duration = parseDurationText(source);
+  if (duration !== null) return duration;
+  invalidDateInput();
+}
+
+function shiftDate(parts, amount, unit, sign) {
+  const delta = sign * amount;
+  if (unit === "day") return dateAddDays(dateNode(parts.y, parts.m, parts.d), delta);
+  if (unit === "week") return dateAddDays(dateNode(parts.y, parts.m, parts.d), delta * 7);
+  if (unit === "month") {
+    const total = parts.y * 12 + (parts.m - 1) + delta;
+    const y = Math.floor(total / 12);
+    const m = (total % 12) + 1;
+    return dateNode(y, m, Math.min(parts.d, daysInMonth(y, m)));
+  }
+  return dateNode(parts.y + delta, parts.m, parts.d);
+}
+
+function daysInMonth(y, m) {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || m < 1 || m > 12) return 0;
+  if (m === 2) return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 29 : 28;
+  return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+}
+
+const DURATION_UNITS = Object.assign(Object.create(null), {
+  day: "days", days: "days", "gün": "days", gun: "days",
+  week: "weeks", weeks: "weeks", hafta: "weeks",
+  hour: "hours", hours: "hours", saat: "hours",
+  minute: "minutes", minutes: "minutes", min: "minutes", dakika: "minutes",
+  second: "seconds", seconds: "seconds", sec: "seconds", saniye: "seconds",
+  millisecond: "milliseconds", milliseconds: "milliseconds", ms: "milliseconds", milisaniye: "milliseconds",
+});
+
+function parseDurationText(text) {
+  const source = String(text).trim().toLowerCase().replace(/İ/g, "i").replace(/i̇/g, "i");
+  const pattern = /(\d+(?:\.\d+)?)\s*([a-zçğıöşü]+)/g;
+  const parts = new Map();
+  let matched = false;
+  let covered = 0;
+  for (const match of source.matchAll(pattern)) {
+    if (source.slice(covered, match.index).replace(/^[ ,]+|[ ,]+$/g, "")) return null;
+    const unit = DURATION_UNITS[match[2]];
+    if (unit === undefined) return null;
+    const amount = Number(match[1]);
+    if (!Number.isFinite(amount)) return null;
+    const total = (parts.get(unit) ?? 0) + amount;
+    if (!Number.isFinite(total)) return null;
+    parts.set(unit, total);
+    matched = true;
+    covered = match.index + match[0].length;
+  }
+  if (!matched || source.slice(covered).replace(/^[ ,]+|[ ,]+$/g, "")) return null;
+  return durationFromParts(parts);
+}
+
+function parseLatexNode(source, scope, budget) {
+  let converted;
+  try {
+    converted = latexToCas(source);
+  } catch {
+    fail("invalid_expression");
+  }
+  return parseCasText(converted, scope, budget);
+}
+
+function replaceLatexSegments(source, scope, budget) {
+  let text = "";
+  let cursor = 0;
+  let index = 0;
+  const nodes = new Map();
+  while (index < source.length) {
+    if (source[index] !== "$" || source[index - 1] === "\\") { index += 1; continue; }
+    const double = source[index + 1] === "$";
+    const delimiter = double ? "$$" : "$";
+    const start = index + delimiter.length;
+    let end = source.indexOf(delimiter, start);
+    if (end < 0) { index += 1; continue; }
+    const content = source.slice(start, end);
+    if (!content.trim()) { index = end + delimiter.length; continue; }
+    const value = parseLatexNode(content, scope, budget);
+    const placeholder = freshPlaceholder("caslatex", scope, source, nodes);
+    nodes.set(placeholder, value);
+    text += source.slice(cursor, index) + placeholder;
+    index = end + delimiter.length;
+    cursor = index;
+  }
+  text += source.slice(cursor);
+  return { text, nodes };
+}
+
+function replaceParseLatexCalls(source, scope, budget) {
+  let text = source;
+  const nodes = new Map();
+  // Çift ve tek tırnaklı parse_latex("...") / parse_latex('...') çağrıları.
+  const patterns = [
+    /\bparse_latex\s*\(\s*"((?:\\.|[^"\\])*)"\s*\)/gi,
+    /\bparse_latex\s*\(\s*'((?:\\.|[^'\\])*)'\s*\)/gi,
+  ];
+  for (const pattern of patterns) {
+    let match;
+    while ((match = pattern.exec(text))) {
+      const raw = match[1];
+      const content = raw.replace(/\\(["'\\])/g, "$1");
+      const value = parseLatexNode(content, scope, budget);
+      const placeholder = freshPlaceholder("caslatexcall", scope, text, nodes);
+      nodes.set(placeholder, value);
+      text = text.slice(0, match.index) + placeholder + text.slice(match.index + match[0].length);
+      pattern.lastIndex = match.index + placeholder.length;
+    }
+  }
+  return { text, nodes };
+}
+
+function replaceDatetimeLiterals(source, scope, budget) {
+  let text = "";
+  let index = 0;
+  let cursor = 0;
+  const nodes = new Map();
+  while (index < source.length) {
+    const ch = source[index];
+    const isLiteral = (ch === "d" || ch === "D") && source[index + 1] === '"' &&
+      (index === 0 || !/[a-z0-9_]/i.test(source[index - 1]));
+    if (!isLiteral) {
+      index += 1;
+      continue;
+    }
+    let end = index + 2;
+    while (end < source.length && source[end] !== '"') end += 1;
+    if (end >= source.length) break;
+    const content = source.slice(index + 2, end);
+    const value = parseDateText(content);
+    const placeholder = freshPlaceholder("casdatetime", scope, source, nodes);
+    nodes.set(placeholder, value);
+    text += source.slice(cursor, index) + placeholder;
+    index = end + 1;
+    cursor = index;
+  }
+  text += source.slice(cursor);
+  return { text, nodes };
+}
+
+function replacePermutationCycles(source, scope) {
+  const pattern = /\((\d+(?:\s+\d+)+)\)/g;
+  let text = "";
+  let cursor = 0;
+  let previousEnd = -1;
+  const nodes = new Map();
+  for (const match of source.matchAll(pattern)) {
+    const numbers = match[1].trim().split(/\s+/).map(Number);
+    if (new Set(numbers).size !== numbers.length) {
+      fail("cas_function_error", { function: "permutation" });
+    }
+    if (Math.max(...numbers) >= MAX_PERMUTATION_DEGREE) {
+      fail("cas_limit", { limit: MAX_PERMUTATION_DEGREE });
+    }
+    const placeholder = freshPlaceholder("casperm", scope, source, nodes);
+    nodes.set(placeholder, permFromCycles([numbers]).node);
+    text += source.slice(cursor, match.index);
+    if (match.index === previousEnd) text += "*";
+    text += placeholder;
+    cursor = match.index + match[0].length;
+    previousEnd = cursor;
+  }
+  text += source.slice(cursor);
+  return { text, nodes };
+}
+
+function prepareSource(source, scope, budget) {
+  let text = convertCasSquareBrackets(source);
+  let nodes = new Map();
+  const apply = (result) => {
+    text = result.text;
+    nodes = mergeNodes({ nodes }, result.nodes);
+  };
+  apply(replaceParseLatexCalls(text, scope, budget));
+  apply(replaceLatexSegments(text, scope, budget));
+  apply(replaceDatetimeLiterals(text, scope, budget));
+  apply(replacePermutationCycles(text, scope));
+  apply(replaceMatrixLiterals(text, scope, budget));
+  return { text, scope: { ...scope, nodes: mergeNodes(scope, nodes) } };
+}
+
+function parseCasText(text, scope, budget = null) {
+  const prepared = prepareSource(text, scope, budget);
+  return parseCasExpression(prepared.text, prepared.scope, budget);
 }
